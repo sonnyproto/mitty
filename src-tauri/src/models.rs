@@ -1,0 +1,196 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Video,
+    Image,
+    Audio,
+}
+
+impl MediaKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MediaKind::Video => "video",
+            MediaKind::Image => "image",
+            MediaKind::Audio => "audio",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "image" => MediaKind::Image,
+            "audio" => MediaKind::Audio,
+            _ => MediaKind::Video,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetStatus {
+    Pending,
+    ThumbReady,
+    Ready,
+    Error,
+}
+
+impl AssetStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AssetStatus::Pending => "pending",
+            AssetStatus::ThumbReady => "thumb_ready",
+            AssetStatus::Ready => "ready",
+            AssetStatus::Error => "error",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "thumb_ready" => AssetStatus::ThumbReady,
+            "ready" => AssetStatus::Ready,
+            "error" => AssetStatus::Error,
+            _ => AssetStatus::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asset {
+    pub id: String,
+    pub rel_path: String,
+    pub name: String,
+    pub media_kind: MediaKind,
+    pub status: AssetStatus,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub fps: Option<f64>,
+    pub size_bytes: u64,
+    pub mtime_ms: i64,
+    pub thumb_file: Option<String>,
+    pub proxy_file: Option<String>,
+    pub audio_file: Option<String>,
+    pub waveform: Option<Vec<f32>>,
+    pub canvas_x: f64,
+    pub canvas_y: f64,
+    pub picked: bool,
+    pub note: String,
+    pub srt_text: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Editorial metadata persisted in plain-text `.mitty/board.yaml`
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AssetEditorial {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub picked: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardManifest {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub assets: BTreeMap<String, AssetEditorial>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl Default for BoardManifest {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            assets: BTreeMap::new(),
+        }
+    }
+}
+
+/// Plain-text multi-track timeline (`cut.yaml`) supporting J-cut & L-cut via `link_id`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineClip {
+    pub id: String,
+    /// "v1", "a1", or "a2"
+    pub track: String,
+    /// Shared link group id between paired video + audio clips (None if unlinked)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<String>,
+    pub asset_id: String,
+    pub asset_rel_path: String,
+    pub start_sec: f64,
+    pub in_sec: f64,
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutTimeline {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub clips: Vec<TimelineClip>,
+}
+
+impl Default for CutTimeline {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            clips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeInfo {
+    pub id: String,
+    pub label: String,
+    pub acts: Vec<String>,
+    /// True when the project puts `acts/` directly at root without `episodes/`
+    pub implicit_root: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStructure {
+    pub characters: Vec<String>,
+    pub environments: Vec<String>,
+    pub episodes: Vec<EpisodeInfo>,
+    pub has_unsorted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStats {
+    pub total: usize,
+    pub ready: usize,
+    pub thumb_ready: usize,
+    pub pending: usize,
+    pub errored: usize,
+    pub rss_mb: f64,
+    pub project_root: Option<String>,
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSnapshot {
+    pub project_root: String,
+    pub structure: ProjectStructure,
+    pub assets: Vec<Asset>,
+    pub stats: PipelineStats,
+}
+
+pub fn asset_id_for_rel_path(rel_path: &str) -> String {
+    let hash = blake3::hash(rel_path.as_bytes());
+    hash.to_hex()[..16].to_string()
+}
