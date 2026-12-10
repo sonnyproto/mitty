@@ -90,15 +90,3 @@ export type NavSection =
   | { kind: "generations" }
   | { kind: "act"; episodeId: string; act: string }
   | { kind: "cut"; episodeId: string };
-
-export interface AgentChunkEvent {
-  runId: string;
-  text: string;
-  isErr: boolean;
-}
-
-export interface AgentDoneEvent {
-  runId: string;
-  ok: boolean;
-  error: string | null;
-}

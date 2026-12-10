@@ -9,13 +9,14 @@ Local-first, ultra-low-memory AI-native media canvas & NLE built with **Rust + T
 ```text
 my-film/
 ├── assets/
-│   ├── characters/<name>/       # Visual refs + voice tracks (.png/.mp4/.wav/.mp3)
+│   ├── characters/<name>/       # Visual refs (visuals/) + voice tracks (voices/)
 │   └── environments/<name>/     # Location / atmosphere refs
-├── acts/                        # Single-episode layout (Episode switcher auto-hidden)
-│   └── act-01/
-├── episodes/                    # Multi-episode layout (Episode switcher auto-shown when > 1)
-│   └── ep-01/
-│       ├── acts/act-01/
+├── episodes/
+│   └── ep-01/                   # Episode switcher hidden in UI when <= 1 episode
+│       ├── acts/
+│       │   └── act-01/          # Act switcher hidden in UI when <= 1 act
+│       │       ├── draft.md     # Plain-text script draft
+│       │       └── generations/ # Archived takes (+ sidecar .srt for selected clips)
 │       └── cut.yaml             # Plain-text 3-track timeline (v1, a1, a2; J/L-cut via linkId)
 └── .mitty/
     ├── board.yaml               # Plain-text source of truth (positions & picks)

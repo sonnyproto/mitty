@@ -25,4 +25,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process
 walkdir = "2"
 blake3 = "1"
 http = "1"
+portable-pty = "0.9"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }

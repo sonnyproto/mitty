@@ -13,12 +13,12 @@
     "macOSPrivateApi": false,
     "windows": [
       {
-        "title": "Mitty — Negative Assets",
+        "title": "Mitty",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
         "minHeight": 640,
-        "backgroundColor": "#ffffff",
+        "backgroundColor": "#f0f4f9",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       }

@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AgentChunkEvent,
-  AgentDoneEvent,
   Asset,
   CutTimeline,
   PipelineStats,
@@ -33,6 +31,9 @@ export function audioUrl(filename: string | null): string | null {
 }
 
 export const api = {
+  getDefaultLocation(): Promise<string> {
+    return invoke("get_default_location");
+  },
   createNewProject(path: string): Promise<ProjectSnapshot> {
     return invoke("create_new_project", { path });
   },
@@ -121,18 +122,32 @@ export const api = {
       implicitRoot: implicitRoot ?? null,
     });
   },
-  checkAgentCli(): Promise<boolean> {
-    return invoke("check_agent_cli");
+  renameBucket(
+    kind: "character" | "environment" | "act" | "episode",
+    oldName: string,
+    newName: string,
+    episodeId?: string,
+    implicitRoot?: boolean
+  ): Promise<ProjectSnapshot> {
+    return invoke("rename_bucket", {
+      kind,
+      oldName,
+      newName,
+      episodeId: episodeId ?? null,
+      implicitRoot: implicitRoot ?? null,
+    });
   },
-  runAgentPrompt(
-    runId: string,
-    prompt: string,
-    contextSummary: string
-  ): Promise<void> {
-    return invoke("run_agent_prompt", { runId, prompt, contextSummary });
+  ptySpawn(cols: number, rows: number): Promise<void> {
+    return invoke("pty_spawn", { cols, rows });
   },
-  cancelAgent(): Promise<void> {
-    return invoke("cancel_agent");
+  ptyWrite(data: string): Promise<void> {
+    return invoke("pty_write", { data });
+  },
+  ptyResize(cols: number, rows: number): Promise<void> {
+    return invoke("pty_resize", { cols, rows });
+  },
+  ptyKill(): Promise<void> {
+    return invoke("pty_kill");
   },
   onAssetUpdated(cb: (asset: Asset) => void): Promise<UnlistenFn> {
     return listen<Asset>("mitty:asset-updated", (e) => cb(e.payload));
@@ -157,11 +172,11 @@ export const api = {
   onStats(cb: (stats: PipelineStats) => void): Promise<UnlistenFn> {
     return listen<PipelineStats>("mitty:stats", (e) => cb(e.payload));
   },
-  onAgentChunk(cb: (ev: AgentChunkEvent) => void): Promise<UnlistenFn> {
-    return listen<AgentChunkEvent>("mitty:agent-chunk", (e) => cb(e.payload));
+  onPtyData(cb: (bytes: number[]) => void): Promise<UnlistenFn> {
+    return listen<number[]>("mitty:pty-data", (e) => cb(e.payload));
   },
-  onAgentDone(cb: (ev: AgentDoneEvent) => void): Promise<UnlistenFn> {
-    return listen<AgentDoneEvent>("mitty:agent-done", (e) => cb(e.payload));
+  onPtyExit(cb: () => void): Promise<UnlistenFn> {
+    return listen("mitty:pty-exit", () => cb());
   },
 };
 

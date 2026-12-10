@@ -195,17 +195,7 @@ fn list_subdirs(dir: &Path) -> Vec<String> {
 }
 
 fn humanize_slug(slug: &str) -> String {
-    slug.split(['-', '_'])
-        .filter(|s| !s.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                None => String::new(),
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    slug.to_string()
 }
 
 /// Discovers `assets/characters/*`, `assets/environments/*`, `episodes/*/acts/*`,

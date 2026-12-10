@@ -1,4 +1,4 @@
-import { Search, PanelRight, Plus, X } from "lucide-react";
+import { Search, Terminal, Plus, X } from "lucide-react";
 import type { ActTab, CharacterTab } from "../types";
 
 interface TopBarProps {
@@ -174,10 +174,10 @@ export function TopBar({
           type="button"
           className={`tb-btn${agentOpen ? " is-active" : ""}`}
           onClick={onToggleAgent}
-          title="Toggle Claude Code agent panel"
+          title="Toggle embedded terminal (Claude Code / agy)"
         >
-          <PanelRight size={13} />
-          <span>Agent</span>
+          <Terminal size={13} />
+          <span>Terminal</span>
         </button>
       </div>
     </header>

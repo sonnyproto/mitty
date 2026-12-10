@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import type {
   ActTab,
@@ -18,7 +18,7 @@ import { Canvas } from "./components/Canvas";
 import { VoiceStrip } from "./components/VoiceStrip";
 import { DraftView } from "./components/DraftView";
 import { CutView } from "./components/CutView";
-import { AgentPanel } from "./components/AgentPanel";
+import { TerminalPanel } from "./components/TerminalPanel";
 import { StatusHud } from "./components/StatusHud";
 
 const INITIAL_CAMERA: Camera = { x: 24, y: 20, zoom: 1 };
@@ -440,22 +440,20 @@ export function App() {
     [applySnapshot, recordRecent]
   );
 
-  const handleNewProject = useCallback(async () => {
-    try {
-      setErrorBanner(null);
-      const target = await save({
-        title: "Create New Project",
-        defaultPath: "untitled-film",
-      });
-      if (!target) return;
-      const snapshot = await api.createNewProject(target);
-      applySnapshot(snapshot);
-      recordRecent(target);
-      setActTab("draft");
-    } catch (err) {
-      setErrorBanner(String(err));
-    }
-  }, [applySnapshot, recordRecent]);
+  const handleCreateProject = useCallback(
+    async (fullPath: string) => {
+      try {
+        setErrorBanner(null);
+        const snapshot = await api.createNewProject(fullPath);
+        applySnapshot(snapshot);
+        recordRecent(fullPath);
+        setActTab("draft");
+      } catch (err) {
+        setErrorBanner(String(err));
+      }
+    },
+    [applySnapshot, recordRecent]
+  );
 
   const handleOpenFolder = useCallback(async () => {
     try {
@@ -493,30 +491,30 @@ export function App() {
       name: string
     ) => {
       try {
+        const clean = name
+          .trim()
+          .replace(/[/\\:*?"<>|]/g, "")
+          .replace(/^\.+/, "")
+          .trim();
+        if (!clean) return;
         const nextStruct = await api.createBucket(
           kind,
-          name,
+          clean,
           activeEpisode?.id,
           activeEpisode?.implicitRoot
         );
         setStructure(nextStruct);
-        const slug = name
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9-_]/g, "-")
-          .replace(/^-+|-+$/g, "");
-        if (!slug) return;
         if (kind === "character") {
-          setNav({ kind: "character", name: slug });
+          setNav({ kind: "character", name: clean });
         } else if (kind === "environment") {
-          setNav({ kind: "environment", name: slug });
+          setNav({ kind: "environment", name: clean });
         } else if (kind === "episode") {
-          setActiveEpisodeId(slug);
-          setNav({ kind: "act", episodeId: slug, act: "act-01" });
-          setActTab("generations");
+          setActiveEpisodeId(clean);
+          setNav({ kind: "act", episodeId: clean, act: "act-01" });
+          setActTab("draft");
         } else if (kind === "act" && activeEpisode) {
-          setNav({ kind: "act", episodeId: activeEpisode.id, act: slug });
-          setActTab("generations");
+          setNav({ kind: "act", episodeId: activeEpisode.id, act: clean });
+          setActTab("draft");
         }
         setCamera(INITIAL_CAMERA);
       } catch (err) {
@@ -524,6 +522,57 @@ export function App() {
       }
     },
     [activeEpisode]
+  );
+
+  const handleRenameBucket = useCallback(
+    async (
+      kind: "character" | "environment" | "act" | "episode",
+      oldName: string,
+      newName: string
+    ) => {
+      try {
+        const clean = newName
+          .trim()
+          .replace(/[/\\:*?"<>|]/g, "")
+          .replace(/^\.+/, "")
+          .trim();
+        if (!clean || clean === oldName) return;
+        const snapshot = await api.renameBucket(
+          kind,
+          oldName,
+          clean,
+          activeEpisode?.id,
+          activeEpisode?.implicitRoot
+        );
+        setAssets(snapshot.assets);
+        setStructure(snapshot.structure);
+        setStats(snapshot.stats);
+        if (kind === "character" && nav.kind === "character" && nav.name === oldName) {
+          setNav({ kind: "character", name: clean });
+        } else if (
+          kind === "environment" &&
+          nav.kind === "environment" &&
+          nav.name === oldName
+        ) {
+          setNav({ kind: "environment", name: clean });
+        } else if (kind === "episode") {
+          if (activeEpisodeId === oldName) setActiveEpisodeId(clean);
+          if (nav.kind === "act" && nav.episodeId === oldName) {
+            setNav({ ...nav, episodeId: clean });
+          } else if (nav.kind === "cut" && nav.episodeId === oldName) {
+            setNav({ kind: "cut", episodeId: clean });
+          }
+        } else if (kind === "act") {
+          if (archiveTargetAct === oldName) setArchiveTargetAct(clean);
+          if (nav.kind === "act" && nav.act === oldName) {
+            setNav({ ...nav, act: clean });
+          }
+        }
+      } catch (err) {
+        setErrorBanner(String(err));
+      }
+    },
+    [activeEpisode, activeEpisodeId, archiveTargetAct, nav]
   );
 
   const handleSelectEpisode = useCallback(
@@ -681,26 +730,20 @@ export function App() {
     setActiveDecoders(decoders);
   }, []);
 
-  const { breadcrumb, contextLabel, contextSummary, emptyHint } = useMemo(() => {
+  const { breadcrumb, emptyHint } = useMemo(() => {
     if (!stats.projectRoot) {
       return {
         breadcrumb: "Mitty",
-        contextLabel: "no-project",
-        contextSummary: "",
         emptyHint: "",
       };
     }
-    const sel = assets.find((a) => a.id === selectedId);
-    const selNote = sel ? `\nSelected asset: ${sel.relPath}` : "";
     const showEp = structure.episodes.length > 1;
     const epPrefix = showEp && activeEpisode ? `${activeEpisode.label} / ` : "";
     const showMultiActs = (activeEpisode?.acts.length ?? 0) > 1;
 
-      if (nav.kind === "character") {
+    if (nav.kind === "character") {
       return {
         breadcrumb: `Characters / ${nav.name}`,
-        contextLabel: `characters/${nav.name}`,
-        contextSummary: `Viewing character: assets/characters/${nav.name}/ (${characterVisuals.length} visual refs, ${characterVoices.length} voice refs)${selNote}`,
         emptyHint:
           characterTab === "voices"
             ? `Import or drop multiple voice references (.wav/.mp3/.m4a) into assets/characters/${nav.name}/voices/`
@@ -710,8 +753,6 @@ export function App() {
     if (nav.kind === "environment") {
       return {
         breadcrumb: `Environments / ${nav.name}`,
-        contextLabel: `environments/${nav.name}`,
-        contextSummary: `Viewing environment folder: assets/environments/${nav.name}/${selNote}`,
         emptyHint: `Drop environment references into assets/environments/${nav.name}/`,
       };
     }
@@ -722,11 +763,6 @@ export function App() {
       const actTitle = showMultiActs ? nav.act : "Board";
       return {
         breadcrumb: `${epPrefix}${actTitle}`,
-        contextLabel: actTab === "draft" ? `${folder}draft.md` : `${actTitle}:${actTab}`,
-        contextSummary:
-          actTab === "draft"
-            ? `Editing Act script draft: ${folder}draft.md`
-            : `Viewing ${actTitle} (${actTab} tab) in ${folder}${selNote}`,
         emptyHint:
           actTab === "selects"
             ? `No clips selected into ${actTitle} yet — switch to Generations tab and promote clips.`
@@ -734,34 +770,23 @@ export function App() {
       };
     }
     if (nav.kind === "cut") {
-      const cutFile = activeEpisode?.implicitRoot
-        ? ".mitty/cut.yaml"
-        : `episodes/${nav.episodeId}/cut.yaml`;
       return {
         breadcrumb: `${epPrefix}Cut`,
-        contextLabel: cutFile,
-        contextSummary: `Editing Cut timeline: ${cutFile} (${cut.clips.length} clips across v1/a1/a2)`,
         emptyHint: "",
       };
     }
     return {
       breadcrumb: "Generations",
-      contextLabel: "generations",
-      contextSummary: `Viewing unarchived Generations inbox (click → Act to archive takes into an Act)${selNote}`,
-      emptyHint: "Drop raw AI generations anywhere in your folder or generations/.",
+      emptyHint:
+        "Drop raw AI generations anywhere in your folder or generations/.",
     };
   }, [
     stats.projectRoot,
     nav,
     actTab,
     characterTab,
-    characterVisuals.length,
-    characterVoices.length,
     activeEpisode,
     structure.episodes.length,
-    assets,
-    selectedId,
-    cut.clips.length,
   ]);
 
   const showMultiActs = (activeEpisode?.acts.length ?? 0) > 1;
@@ -784,7 +809,7 @@ export function App() {
         recent={recentProjects}
         errorBanner={errorBanner}
         onDismissError={() => setErrorBanner(null)}
-        onNewProject={handleNewProject}
+        onCreateProject={handleCreateProject}
         onOpenFolder={handleOpenFolder}
         onOpenRecent={handleOpenByPath}
         onRemoveRecent={handleRemoveRecent}
@@ -804,6 +829,7 @@ export function App() {
         onSelectEpisode={handleSelectEpisode}
         onNavigate={handleNavigate}
         onCreateBucket={handleCreateBucket}
+        onRenameBucket={handleRenameBucket}
       />
 
       <div className="main-column">
@@ -929,13 +955,10 @@ export function App() {
             />
           </main>
 
-          {agentOpen && (
-            <AgentPanel
-              projectRoot={stats.projectRoot}
-              contextLabel={contextLabel}
-              contextSummary={contextSummary}
-            />
-          )}
+          <TerminalPanel
+            projectRoot={stats.projectRoot}
+            visible={agentOpen}
+          />
         </div>
       </div>
     </div>

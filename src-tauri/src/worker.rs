@@ -743,4 +743,130 @@ impl ProjectRuntime {
         }
         self.snapshot()
     }
+
+    /// Renames a Character, Environment, Act, or Episode directory cleanly on disk,
+    /// migrating cache files (zero re-encode), board.yaml keys, SQLite rows, and cut.yaml paths.
+    pub fn rename_folder_prefix(
+        self: &Arc<Self>,
+        old_rel_dir: &str,
+        new_rel_dir: &str,
+        app: &AppHandle,
+    ) -> Result<ProjectSnapshot, String> {
+        let old_clean = old_rel_dir.trim_matches('/');
+        let new_clean = new_rel_dir.trim_matches('/');
+        if old_clean == new_clean {
+            return self.snapshot();
+        }
+        let old_abs = self.root.join(old_clean);
+        let new_abs = self.root.join(new_clean);
+        if !old_abs.is_dir() {
+            return Err(format!("folder not found: {old_clean}"));
+        }
+        if new_abs.exists() {
+            return Err(format!("target already exists: {new_clean}"));
+        }
+
+        std::fs::rename(&old_abs, &new_abs)
+            .map_err(|e| format!("failed to rename folder: {e}"))?;
+
+        let old_prefix = format!("{old_clean}/");
+        let new_prefix = format!("{new_clean}/");
+
+        // 1. Migrate board.yaml keys
+        {
+            let mut guard = self.manifest.lock().map_err(|e| e.to_string())?;
+            let matching_keys: Vec<String> = guard
+                .assets
+                .keys()
+                .filter(|k| k.starts_with(&old_prefix))
+                .cloned()
+                .collect();
+            for old_k in matching_keys {
+                if let Some(ed) = guard.assets.remove(&old_k) {
+                    let new_k = format!("{new_prefix}{}", &old_k[old_prefix.len()..]);
+                    guard.assets.insert(new_k, ed);
+                }
+            }
+        }
+        let _ = self.persist_manifest();
+
+        // 2. Migrate cached media filenames & SQLite records (zero ffmpeg re-encode)
+        let all_assets = self.db.list_assets(None, false)?;
+        for asset in all_assets {
+            if !asset.rel_path.starts_with(&old_prefix) {
+                continue;
+            }
+            let new_rel = format!("{new_prefix}{}", &asset.rel_path[old_prefix.len()..]);
+            let new_id = asset_id_for_rel_path(&new_rel);
+
+            let new_thumb = asset.thumb_file.as_ref().and_then(|old_name| {
+                let candidate = format!("{new_id}_{}.jpg", asset.mtime_ms);
+                let old_p = manifest::thumbs_dir(&self.root).join(old_name);
+                let new_p = manifest::thumbs_dir(&self.root).join(&candidate);
+                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
+                    Some(candidate)
+                } else {
+                    Some(old_name.clone())
+                }
+            });
+            let new_proxy = asset.proxy_file.as_ref().and_then(|old_name| {
+                let candidate = format!("{new_id}_{}.mp4", asset.mtime_ms);
+                let old_p = manifest::proxies_dir(&self.root).join(old_name);
+                let new_p = manifest::proxies_dir(&self.root).join(&candidate);
+                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
+                    Some(candidate)
+                } else {
+                    Some(old_name.clone())
+                }
+            });
+            let new_audio = asset.audio_file.as_ref().and_then(|old_name| {
+                let candidate = format!("{new_id}_{}.m4a", asset.mtime_ms);
+                let old_p = manifest::audio_cache_dir(&self.root).join(old_name);
+                let new_p = manifest::audio_cache_dir(&self.root).join(&candidate);
+                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
+                    Some(candidate)
+                } else {
+                    Some(old_name.clone())
+                }
+            });
+
+            let old_id = asset.id.clone();
+            let _ = self.db.remove_by_rel_path(&asset.rel_path);
+            let moved = Asset {
+                id: new_id,
+                rel_path: new_rel,
+                thumb_file: new_thumb,
+                proxy_file: new_proxy,
+                audio_file: new_audio,
+                ..asset
+            };
+            let _ = self.db.upsert_discovered(&moved);
+            let _ = app.emit("mitty:asset-removed", old_id);
+            let _ = app.emit("mitty:asset-updated", &moved);
+        }
+
+        // 3. Rewrite matching assetRelPath & assetId inside any cut.yaml
+        let structure = self.structure()?;
+        for ep in &structure.episodes {
+            let mut cut = manifest::load_cut(&self.root, &ep.id, ep.implicit_root);
+            let mut changed = false;
+            for clip in &mut cut.clips {
+                if clip.asset_rel_path.starts_with(&old_prefix) {
+                    let new_rel = format!(
+                        "{new_prefix}{}",
+                        &clip.asset_rel_path[old_prefix.len()..]
+                    );
+                    clip.asset_id = asset_id_for_rel_path(&new_rel);
+                    clip.asset_rel_path = new_rel;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = manifest::save_cut(&self.root, &ep.id, ep.implicit_root, &cut);
+            }
+        }
+
+        let _ = app.emit("mitty:structure-updated", &structure);
+        self.snapshot()
+    }
 }

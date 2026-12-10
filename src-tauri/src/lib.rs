@@ -1,26 +1,26 @@
-mod agent;
 mod db;
 mod manifest;
 mod media;
 mod memory;
 mod models;
+mod pty;
 mod watcher;
 mod worker;
 
 use crate::memory::current_process_rss_mb;
 use crate::models::{Asset, CutTimeline, PipelineStats, ProjectSnapshot, ProjectStructure};
+use crate::pty::PtySession;
 use crate::worker::ProjectRuntime;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 struct AppState {
     runtime: Mutex<Option<Arc<ProjectRuntime>>>,
-    agent_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pty: Mutex<Option<Arc<PtySession>>>,
 }
 
 impl AppState {
@@ -148,19 +148,51 @@ fn serve_cached_media(
 }
 
 #[tauri::command]
+fn get_default_location() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let videos = PathBuf::from(&profile).join("Videos");
+            if videos.is_dir() {
+                return videos.to_string_lossy().to_string();
+            }
+            return profile;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let movies = PathBuf::from(&home).join("Movies");
+            if movies.is_dir() {
+                return movies.to_string_lossy().to_string();
+            }
+            return home;
+        }
+    }
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 fn create_new_project(
     path: String,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<ProjectSnapshot, String> {
     let root = PathBuf::from(&path);
+    let act01 = root
+        .join("episodes")
+        .join("ep-01")
+        .join("acts")
+        .join("act-01");
     std::fs::create_dir_all(root.join("assets").join("characters"))
         .map_err(|e| format!("failed to create project dirs: {e}"))?;
     std::fs::create_dir_all(root.join("assets").join("environments"))
         .map_err(|e| format!("failed to create project dirs: {e}"))?;
-    std::fs::create_dir_all(root.join("acts").join("act-01").join("generations"))
+    std::fs::create_dir_all(act01.join("generations"))
         .map_err(|e| format!("failed to create project dirs: {e}"))?;
-    let draft = root.join("acts").join("act-01").join("draft.md");
+    let draft = act01.join("draft.md");
     if !draft.exists() {
         let _ = std::fs::write(&draft, "");
     }
@@ -169,6 +201,11 @@ fn create_new_project(
 
 #[tauri::command]
 fn close_project(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.pty.lock() {
+        if let Some(prev) = guard.take() {
+            prev.kill();
+        }
+    }
     if let Ok(mut guard) = state.runtime.lock() {
         if let Some(prev) = guard.take() {
             prev.shutdown();
@@ -437,6 +474,19 @@ fn import_media_files(
     Ok(imported)
 }
 
+fn sanitize_folder_name(raw: &str) -> Result<String, String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return Err("invalid folder name".to_string());
+    }
+    Ok(cleaned)
+}
+
 #[tauri::command]
 fn create_bucket(
     kind: String,
@@ -448,43 +498,36 @@ fn create_bucket(
     let Some(rt) = state.current_runtime() else {
         return Err("no active project".to_string());
     };
-    let slug: String = name
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let slug = slug.trim_matches('-').to_string();
-    if slug.is_empty() {
-        return Err("invalid folder name".to_string());
-    }
+    let folder = sanitize_folder_name(&name)?;
 
     let target = match kind.as_str() {
-        "character" => rt.root.join("assets").join("characters").join(&slug),
-        "environment" => rt.root.join("assets").join("environments").join(&slug),
+        "character" => rt.root.join("assets").join("characters").join(&folder),
+        "environment" => rt.root.join("assets").join("environments").join(&folder),
         "act" => {
-            if implicit_root.unwrap_or(true) {
-                rt.root.join("acts").join(&slug)
+            if implicit_root.unwrap_or(false) {
+                rt.root.join("acts").join(&folder).join("generations")
             } else {
                 let ep = episode_id.unwrap_or_else(|| "ep-01".to_string());
-                rt.root.join("episodes").join(ep).join("acts").join(&slug)
+                rt.root
+                    .join("episodes")
+                    .join(ep)
+                    .join("acts")
+                    .join(&folder)
+                    .join("generations")
             }
         }
         "episode" => {
-            // If transitioning from implicit root `acts/` to multi-episode, preserve `ep-01`
             let ep_dir = rt.root.join("episodes");
             if !ep_dir.exists() && rt.root.join("acts").exists() {
                 std::fs::create_dir_all(ep_dir.join("ep-01"))
                     .map_err(|e| format!("failed to migrate ep-01: {e}"))?;
                 let _ = std::fs::rename(rt.root.join("acts"), ep_dir.join("ep-01").join("acts"));
             }
-            ep_dir.join(&slug).join("acts").join("act-01")
+            ep_dir
+                .join(&folder)
+                .join("acts")
+                .join("act-01")
+                .join("generations")
         }
         _ => return Err(format!("unknown bucket kind: {kind}")),
     };
@@ -494,38 +537,96 @@ fn create_bucket(
 }
 
 #[tauri::command]
-fn check_agent_cli() -> bool {
-    agent::check_claude_available()
+fn rename_bucket(
+    kind: String,
+    old_name: String,
+    new_name: String,
+    episode_id: Option<String>,
+    implicit_root: Option<bool>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ProjectSnapshot, String> {
+    let Some(rt) = state.current_runtime() else {
+        return Err("no active project".to_string());
+    };
+    let clean_new = sanitize_folder_name(&new_name)?;
+    let (old_rel, new_rel) = match kind.as_str() {
+        "character" => (
+            format!("assets/characters/{old_name}"),
+            format!("assets/characters/{clean_new}"),
+        ),
+        "environment" => {
+            let old_env = rt.root.join("assets/environments").join(&old_name);
+            let base = if old_env.is_dir() {
+                "assets/environments"
+            } else {
+                "assets/scenes"
+            };
+            (format!("{base}/{old_name}"), format!("{base}/{clean_new}"))
+        }
+        "act" => {
+            if implicit_root.unwrap_or(false) {
+                (format!("acts/{old_name}"), format!("acts/{clean_new}"))
+            } else {
+                let ep = episode_id.unwrap_or_else(|| "ep-01".to_string());
+                (
+                    format!("episodes/{ep}/acts/{old_name}"),
+                    format!("episodes/{ep}/acts/{clean_new}"),
+                )
+            }
+        }
+        "episode" => (
+            format!("episodes/{old_name}"),
+            format!("episodes/{clean_new}"),
+        ),
+        _ => return Err(format!("unknown bucket kind: {kind}")),
+    };
+    rt.rename_folder_prefix(&old_rel, &new_rel, &app)
 }
 
 #[tauri::command]
-fn run_agent_prompt(
-    run_id: String,
-    prompt: String,
-    context_summary: String,
+fn pty_spawn(
+    cols: u16,
+    rows: u16,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
     let Some(rt) = state.current_runtime() else {
         return Err("open a project folder first".to_string());
     };
-    let cancel = Arc::new(AtomicBool::new(false));
-    if let Ok(mut guard) = state.agent_cancel.lock() {
+    if let Ok(mut guard) = state.pty.lock() {
         if let Some(prev) = guard.take() {
-            prev.store(true, Ordering::Relaxed);
+            prev.kill();
         }
-        *guard = Some(cancel.clone());
+        let session = PtySession::spawn(rt.root.clone(), cols, rows, app)?;
+        *guard = Some(session);
     }
-    let _ = agent::format_project_hint(&rt.root);
-    agent::spawn_agent_run(run_id, rt.root.clone(), prompt, context_summary, cancel, app);
     Ok(())
 }
 
 #[tauri::command]
-fn cancel_agent(state: State<'_, AppState>) {
-    if let Ok(mut guard) = state.agent_cancel.lock() {
-        if let Some(flag) = guard.take() {
-            flag.store(true, Ordering::Relaxed);
+fn pty_write(data: String, state: State<'_, AppState>) -> Result<(), String> {
+    let session = state.pty.lock().ok().and_then(|g| g.clone());
+    let Some(pty) = session else {
+        return Ok(());
+    };
+    pty.write(&data)
+}
+
+#[tauri::command]
+fn pty_resize(cols: u16, rows: u16, state: State<'_, AppState>) -> Result<(), String> {
+    let session = state.pty.lock().ok().and_then(|g| g.clone());
+    let Some(pty) = session else {
+        return Ok(());
+    };
+    pty.resize(cols, rows)
+}
+
+#[tauri::command]
+fn pty_kill(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.pty.lock() {
+        if let Some(prev) = guard.take() {
+            prev.kill();
         }
     }
 }
@@ -540,6 +641,7 @@ pub fn run() {
             serve_cached_media(state.current_runtime(), request)
         })
         .invoke_handler(tauri::generate_handler![
+            get_default_location,
             create_new_project,
             open_project,
             close_project,
@@ -556,9 +658,11 @@ pub fn run() {
             archive_asset_to_act,
             import_media_files,
             create_bucket,
-            check_agent_cli,
-            run_agent_prompt,
-            cancel_agent,
+            rename_bucket,
+            pty_spawn,
+            pty_write,
+            pty_resize,
+            pty_kill,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mitty");
