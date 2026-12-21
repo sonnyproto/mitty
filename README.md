@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  <strong>AI native video editor for AI filmmakers</strong><br>
+  <strong>AI native creative engine for AI filmmakers</strong><br>
   Write scripts, compare takes, and cut episodes in one project folder.
 </p>
 
