@@ -1,5 +1,7 @@
 # Mitty desktop guide
 
+> **Development preview.** This guide covers the upcoming editor. For the current desktop build, see the [quick start](../README.md#quick-start).
+
 [Mitty overview and setup](../README.md) · [CLI guide](CLI.md) · [Keyboard shortcuts](#keyboard-shortcuts) · [Project folder layout](#project-folder-layout)
 
 To make a first cut, open an act, import a take into **Generations**, click **Select**, then open **Selects** and click **+** on the take. Open **Act cut** to play the edit or **Episode cut** to watch the acts in sequence.

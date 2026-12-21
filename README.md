@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>A local-first video editor for AI filmmakers.</strong><br>
-  Write scripts, compare takes, and cut episodes from the desktop or the command line.
+  Write scripts, compare takes, and cut episodes in one project folder.
 </p>
 
 <p align="center">
@@ -18,16 +18,17 @@
 
 [![Mitty editing the opening of Age of Cats, with the episode outline, selected takes, video preview, two audio tracks, and a terminal](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
 
-<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Editing a speech with a separate voice track</sub></p>
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Preview of the upcoming editor</sub></p>
+
+The [quick start](#quick-start) covers the current desktop build on `main`. The screenshot and guides preview the next version, which adds character profiles, separate act timelines, and a CLI.
 
 ## From takes to an episode
 
-Bring footage from your preferred generator or camera. Each act has its own script, takes, and timeline. Characters and locations carry their references across episodes.
+Bring footage from your preferred generator or camera. Each act has its own script and takes. Keep character artwork, voices, and location references together across episodes.
 
-- **Keep characters consistent.** Put a character’s profile, artwork, and voice samples on one canvas. Images start as **Core**. Reject a draft to exclude it from future reference queries.
-- **Compare takes.** Hover for a silent preview, open a take with sound, and collect the strongest versions in **Selects**. Keep alternate takes on disk for later.
-- **Cut one act at a time.** Trim picture and dialogue independently, add a voiceover, and layer images or muted video over a shot. Reorder acts to change the episode without recutting scenes.
-- **Render locally.** Preview lightweight copies while you edit. Mitty uses the original files to export an act or a full episode as a 1080p MP4 at 24 fps.
+- **Compare takes.** Hover for a silent preview and collect the strongest versions in **Selects**. Keep alternate takes on disk for later.
+- **Edit the episode.** Trim picture and dialogue independently and add a voiceover on a second audio track.
+- **Render locally.** Preview lightweight copies while you edit. Mitty uses the original files to export the episode as a 1080p MP4 at 24 fps.
 
 ## Quick start
 
@@ -42,14 +43,18 @@ pnpm tauri dev
 
 ### Make your first cut
 
-1. Click **New Project**, enter a name and location, then click **Create**. Open **Episode 01 → Act 01 → Generations**.
-2. Click **Import**, choose a video, then click **Select** on its card.
-3. Open **Act cut** and click **+** beside the take in **Picks & Voices**. Press <kbd>Space</kbd> to preview the timeline.
-4. Choose **Export act** to save the MP4. As you add acts, open **Episode cut** to preview and export them in order.
+1. Click **New Project**, enter a name and location, then click **Create**.
+2. Open **Board → Generations**. Click **Import** and choose a video.
+3. Open **Cut** and click **+** beside the take in **Picks & Voices**. Press <kbd>Space</kbd> to preview the timeline.
+4. Choose **Export** to save the MP4.
 
 [Desktop guide](docs/Desktop.md) · [Keyboard shortcuts](docs/Desktop.md#keyboard-shortcuts) · [Project folder layout](docs/Desktop.md#project-folder-layout)
 
-## Edit from the command line
+## Preview the next version
+
+The upcoming editor lets you keep a profile beside each character’s artwork and voices, choose **Core** reference images, and assemble an episode from individual **Act cut** timelines. The CLI example below requires that development build. The CLI installer is not yet on `main`.
+
+### Edit from the command line
 
 The desktop app and CLI share a Rust engine. With the project open, commands reach the running editor. With it closed, you can still import media, change a cut, and render an episode.
 
@@ -81,11 +86,11 @@ Scripts, profiles, and notes are Markdown files. Each act stores its timeline in
 
 The [React and TypeScript interface](src/) runs in Tauri. The [Rust engine](src-tauri/src/) manages project files, media indexing, timeline edits, and FFmpeg exports.
 
-To check a change, run the Rust tests and the desktop workflow from the repository root. The desktop test opens an isolated window with temporary media.
+To check a change, build the frontend and run the Rust tests from the repository root.
 
 ```sh
+pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
-pnpm test:desktop
 ```
 
 - **[Report a bug](https://github.com/sonnyproto/mitty/issues/new)** with your operating system, steps to reproduce, and the expected and actual results. For playback or export issues, include the source format and your FFmpeg version.

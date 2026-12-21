@@ -1,5 +1,7 @@
 # Make an animated episode with the Mitty CLI
 
+> **Development preview.** The CLI is part of the upcoming editor. For the current desktop build, see the [quick start](../README.md#quick-start).
+
 You can edit the same project from the desktop app and the command line. All project commands work with the app closed. Open the app when you want to preview the cut, play a take or have someone review the footage.
 
 ## Install the CLI and explore commands
