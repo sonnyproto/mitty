@@ -23,7 +23,7 @@
 
 ## Why Mitty?
 
-We named Mitty after *The Secret Life of Walter Mitty*. Walter spends years caring for other people's photographs before he sets out on an adventure of his own. We love the care he brings to both.
+I named Mitty after *The Secret Life of Walter Mitty*. Walter spends years caring for other people's photographs before he sets out on an adventure of his own. I love the care he brings to both.
 
 Filmmaking takes that same devotion to craft. Sometimes it means moving a cut by two frames so a joke lands. Sometimes it means coming back to a film you nearly gave up on.
 
