@@ -81,7 +81,7 @@ pub struct CutHistory {
 struct Resident {
     path: PathBuf,
     history: Timeline,
-    text: String,
+    yaml: manifest::CutYaml,
     cut: Arc<CutTimeline>,
     revision: String,
 }
@@ -97,6 +97,7 @@ struct Timeline {
 /// resident model. Other edits only retain their YAML difference.
 struct Step {
     yaml: Splice<u8>,
+    indexed: bool,
     clips: Option<Splice<TimelineClip>>,
     revision: String,
 }
@@ -104,16 +105,14 @@ struct Step {
 impl Step {
     fn reverse(item: &Resident, cut: &CutTimeline, text: &str) -> Self {
         let before = &item.cut;
-        let clips = if before.version == cut.version
-            && before.extra == cut.extra
-            && before.subtitles == cut.subtitles
-        {
+        let clips = if before.same_metadata(cut) {
             Splice::between(&cut.clips, &before.clips, MAX_RESTORED_CLIPS)
         } else {
             None
         };
         Self {
-            yaml: Splice::between(text.as_bytes(), item.text.as_bytes(), usize::MAX).unwrap(),
+            yaml: Splice::between(text.as_bytes(), item.yaml.text.as_bytes(), usize::MAX).unwrap(),
+            indexed: item.yaml.indexed(),
             clips,
             revision: item.revision.clone(),
         }
@@ -219,8 +218,14 @@ impl Resident {
         }
     }
 
-    fn write(&mut self, cut: CutTimeline, revision: String, text: String) -> Result<Step, String> {
-        let reverse = Step::reverse(self, &cut, &text);
+    fn write(
+        &mut self,
+        cut: CutTimeline,
+        revision: String,
+        yaml: manifest::CutYaml,
+    ) -> Result<Step, String> {
+        let text = &yaml.text;
+        let reverse = Step::reverse(self, &cut, text);
         // The editor lease does not exclude external text editors.
         if self.history.head != Revision::read(&self.path)? {
             return Err("revision conflict: the cut changed during the edit".into());
@@ -229,7 +234,7 @@ impl Resident {
             .map_err(|e| format!("failed to create cut dir: {e}"))?;
         manifest::atomic_write(&self.path, text.as_bytes())?;
         self.history.head = Revision::new(&self.path, blake3::hash(text.as_bytes()));
-        self.text = text;
+        self.yaml = yaml;
         self.cut = Arc::new(cut);
         self.revision = revision;
         Ok(reverse)
@@ -265,7 +270,7 @@ impl CutHistory {
         Ok(Resident {
             path: path.to_owned(),
             history,
-            text,
+            yaml: manifest::CutYaml::external(text),
             revision: project::revision(&cut),
             cut: Arc::new(cut),
         })
@@ -278,7 +283,11 @@ impl CutHistory {
     }
 
     fn fits(&self, additional: usize) -> bool {
-        let used: usize = self.recent.iter().map(|item| item.text.capacity()).sum();
+        let used: usize = self
+            .recent
+            .iter()
+            .map(|item| item.yaml.text.capacity())
+            .sum();
         self.recent.len() <= MAX_RESIDENT_CUTS && used + additional <= MAX_RESIDENT_YAML
     }
 
@@ -302,7 +311,7 @@ impl CutHistory {
         let item = self.load(path)?;
         let cut = Arc::clone(&item.cut);
         if self.recent.is_empty()
-            || (self.recent.len() < MAX_RESIDENT_CUTS && self.fits(item.text.capacity()))
+            || (self.recent.len() < MAX_RESIDENT_CUTS && self.fits(item.yaml.text.capacity()))
         {
             self.recent.push_back(item);
         } else {
@@ -365,8 +374,8 @@ impl CutHistory {
         if revision == item.revision {
             return Ok(item.state(false));
         }
-        let text = manifest::cut_text(&cut)?;
-        let reverse = item.write(cut, revision, text)?;
+        let yaml = item.yaml.edited(&item.cut, &cut)?;
+        let reverse = item.write(cut, revision, yaml)?;
         item.history.undo.push_back(reverse);
         if item.history.undo.len() > MAX_EDITS {
             item.history.undo.pop_front();
@@ -405,7 +414,7 @@ impl CutHistory {
             return Ok(item.state(false));
         };
         // Byte splice boundaries can be inside a UTF-8 code point.
-        let text = String::from_utf8(step.yaml.apply(item.text.as_bytes()))
+        let text = String::from_utf8(step.yaml.apply(item.yaml.text.as_bytes()))
             .map_err(|e| format!("invalid cut history: {e}"))?;
         let (restored, revision) = step.restore(item, &text)?;
         edit::validate(&restored)?;
@@ -417,7 +426,12 @@ impl CutHistory {
                 return Err(format!("Cannot restore missing cut source: {source}"));
             }
         }
-        let reverse = item.write(restored, revision, text)?;
+        let yaml = if step.indexed {
+            manifest::CutYaml::generated(text, &restored)
+        } else {
+            manifest::CutYaml::external(text)
+        };
+        let reverse = item.write(restored, revision, yaml)?;
         match direction {
             Direction::Undo => {
                 item.history.undo.pop_back();

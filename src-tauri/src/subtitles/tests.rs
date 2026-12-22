@@ -127,6 +127,82 @@ fn derive_only_visible_v1_fragments_including_repeated_sources_and_overlaps() {
 }
 
 #[test]
+fn indexed_sidecars_preserve_valid_block_ids_and_trimmed_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("take.srt"),
+        concat!(
+            "not a time --> 00:00:03,000\ninvalid\n\n",
+            "8\n00:00:04,200 --> 00:00:08,000\nlater\n\n",
+            "3\n00:00:00,000 --> 00:00:12,000\nlong\n\n",
+            "4\n00:00:02,000 --> 00:00:04,500\nends at trim\n\n",
+            "7\n00:00:05,000 --> 00:00:05,500\nnested\n\n",
+            "9\n00:00:07,000 --> 00:00:08,000\nstarts at end"
+        ),
+    )
+    .unwrap();
+    let timeline = cut(&[
+        ("cover", "v1", "cover.mov", 2.5, 0., 0.5),
+        ("base", "v1", "take.mov", 1., 4.5, 2.5),
+        ("repeat", "v1", "take.mov", 5., 4.5, 0.5),
+    ]);
+    let track = effective(dir.path(), &timeline);
+    let items: Vec<_> = track
+        .cues
+        .iter()
+        .map(|c| (c.id.as_str(), c.text.as_str(), c.start_sec, c.end_sec))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("srt:base:0:0", "later", 1., 2.5),
+            ("srt:base:0:1", "long", 1., 2.5),
+            ("srt:base:0:3", "nested", 1.5, 2.),
+            ("srt:base:1:0", "later", 3., 3.5),
+            ("srt:base:1:1", "long", 3., 3.5),
+            ("srt:repeat:0:0", "later", 5., 5.5),
+            ("srt:repeat:0:1", "long", 5., 5.5),
+        ]
+    );
+    let playback = timeline.playback_plan();
+    let desktop = effective_with_playback(dir.path(), &timeline, Some(&playback));
+    assert_eq!(*desktop, track);
+}
+
+#[test]
+fn distant_fragments_skip_unrelated_cues_even_with_a_long_overlap() {
+    use std::cell::Cell;
+    let mut cues: Vec<_> = (0..32_768)
+        .map(|ordinal| SourceCue {
+            ordinal,
+            start_sec: ordinal as f64,
+            end_sec: if ordinal == 0 {
+                32_768.
+            } else {
+                ordinal as f64 + 1.
+            },
+            text: String::new(),
+            latest_end: 0.,
+        })
+        .collect();
+    SourceCue::index(&mut cues);
+    let checks = Cell::new(0);
+    let mut hits = Vec::new();
+    for index in 1..=1024 {
+        let slot = index * 31;
+        let at = |t| {
+            checks.set(checks.get() + 1);
+            t - slot as f64
+        };
+        SourceCue::intersect(&cues, 0, 0., 1., at, &mut hits);
+        assert_eq!(hits, [0, slot]);
+        hits.clear();
+    }
+    // Count projected timestamps instead of relying on machine speed.
+    assert!(checks.get() < 200 * 1024, "{} checks", checks.get());
+}
+
+#[test]
 fn assembling_follows_act_order_and_media_boundaries_with_styles_and_hidden_tails() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -220,7 +296,7 @@ fn assembling_follows_act_order_and_media_boundaries_with_styles_and_hidden_tail
             .read(root, &ep)
             .unwrap()
             .subtitles,
-        Some(changed)
+        Some(changed.into())
     );
 }
 

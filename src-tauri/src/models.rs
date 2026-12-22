@@ -1,6 +1,10 @@
 use mitty_timeline::playback::{visible_spans, GainEnvelope, Span};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,10 +131,47 @@ impl Default for BoardManifest {
     }
 }
 
-/// Plain-text multi-track timeline (`cut.yaml`) supporting J-cut & L-cut via `link_id`
+/// An edit owns its candidate and shares every untouched clip with readers.
+/// Keep the wrapper transparent in both the YAML and the JSON revision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TimelineClip(Arc<ClipData>);
+
+impl TimelineClip {
+    pub(crate) fn shares_data(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<ClipData> for TimelineClip {
+    fn from(clip: ClipData) -> Self {
+        Self(Arc::new(clip))
+    }
+}
+
+impl Deref for TimelineClip {
+    type Target = ClipData;
+
+    fn deref(&self) -> &ClipData {
+        &self.0
+    }
+}
+
+impl DerefMut for TimelineClip {
+    fn deref_mut(&mut self) -> &mut ClipData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for TimelineClip {
+    fn eq(&self, other: &Self) -> bool {
+        self.shares_data(other) || self.0 == other.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TimelineClip {
+pub struct ClipData {
     #[serde(default, skip_serializing_if = "crate::layers::Composition::empty")]
     pub composition: crate::layers::Composition,
     // Retain extension fields written by agents and newer compatible editors.
@@ -163,21 +204,21 @@ fn is_zero(value: &f64) -> bool {
 pub struct CutTimeline {
     // Retain extension fields written by agents and newer compatible editors.
     #[serde(flatten, default)]
-    pub extra: BTreeMap<String, serde_json::Value>,
+    pub extra: Arc<BTreeMap<String, serde_json::Value>>,
     #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default)]
     pub clips: Vec<TimelineClip>,
     /// Absent follows V1 sidecars. An authored empty track stays empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subtitles: Option<crate::subtitles::SubtitleTrack>,
+    pub subtitles: Option<Arc<crate::subtitles::SubtitleTrack>>,
 }
 
 impl Default for CutTimeline {
     fn default() -> Self {
         Self {
             version: 1,
-            extra: BTreeMap::new(),
+            extra: Default::default(),
             clips: Vec::new(),
             subtitles: None,
         }
@@ -199,6 +240,25 @@ pub(crate) struct PlaybackPlan {
 }
 
 impl CutTimeline {
+    /// The clip writer may reuse these fields verbatim only if neither was
+    /// replaced. Pointer equality also distinguishes signed zeros in extras.
+    pub(crate) fn shares_metadata(&self, other: &Self) -> bool {
+        self.version == other.version
+            && Arc::ptr_eq(&self.extra, &other.extra)
+            && match (&self.subtitles, &other.subtitles) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
+    pub(crate) fn same_metadata(&self, other: &Self) -> bool {
+        self.shares_metadata(other)
+            || (self.version == other.version
+                && self.extra == other.extra
+                && self.subtitles == other.subtitles)
+    }
+
     pub(crate) fn track_spans(&self, track: &str) -> Vec<Span> {
         visible_spans(
             self.clips

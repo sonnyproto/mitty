@@ -479,8 +479,9 @@ fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
     assert!(!f.text().contains("subtitles:"));
     let before = f.text();
     let mut track = moved.subtitles;
-    track.cues[0].text = "independent".into();
-    track.cues[0].style = Some(crate::subtitles::SubtitleStyle {
+    let cue = &mut Arc::make_mut(&mut track).cues[0];
+    cue.text = "independent".into();
+    cue.style = Some(crate::subtitles::SubtitleStyle {
         color: "#0088CC".into(),
         ..Default::default()
     });
@@ -493,7 +494,12 @@ fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
     );
     let saved = f.text();
     write("third");
-    assert_eq!(desktop(f.read()).subtitles, track);
+    let authored = desktop(f.read());
+    assert!(Arc::ptr_eq(
+        &authored.subtitles,
+        authored.state.cut.subtitles.as_ref().unwrap()
+    ));
+    assert_eq!(authored.subtitles, track);
     let undone = desktop(f.step(Undo).unwrap());
     assert!(undone.state.can_redo && undone.state.cut.subtitles.is_none());
     assert_eq!(undone.subtitles.cues[0].text, "third");
@@ -801,13 +807,13 @@ fn localized_history_keeps_small_splices_and_full_rewrites_restore_exact_utf8() 
             c
         })
         .collect();
-    cut.extra.insert("title".into(), json!("夜景🐈"));
+    Arc::make_mut(&mut cut.extra).insert("title".into(), json!("夜景🐈"));
     manifest::save_cut_file(&f.path, &cut).unwrap();
     let original = f.text();
     let mut history = f.rt.edit_lock().unwrap();
     history
         .edit_shared(&f.path, None, |cut| {
-            cut.extra.insert("title".into(), json!("夜景🐉"));
+            Arc::make_mut(&mut cut.extra).insert("title".into(), json!("夜景🐉"));
             Ok(())
         })
         .unwrap();
@@ -855,4 +861,129 @@ fn localized_history_keeps_small_splices_and_full_rewrites_restore_exact_utf8() 
             );
         }
     }
+}
+
+#[test]
+#[ignore = "measure in release mode on a disposable project"]
+fn compare_resident_fade_writers() {
+    use crate::subtitles::{SubtitleCue, SubtitleTrack};
+    use std::time::Instant;
+    let f = Fixture::new();
+    let mut cut = f.read().cut;
+    let templates = std::mem::take(&mut cut.clips);
+    for pair in 0..2000 {
+        for base in &templates {
+            let mut clip = base.clone();
+            clip.id = format!("{}-{pair}", base.id);
+            clip.link_id = Some(format!("pair-{pair}"));
+            clip.start_sec = 3. * pair as f64;
+            clip.composition = Default::default();
+            cut.clips.push(clip);
+        }
+    }
+    let mut track = SubtitleTrack::default();
+    for i in 0..1000 {
+        track.cues.push(SubtitleCue {
+            id: format!("cue-{i}"),
+            start_sec: 3. * i as f64,
+            end_sec: 3. * i as f64 + 1.,
+            text: format!("Caption {i}"),
+            ..Default::default()
+        });
+    }
+    cut.subtitles = Some(Arc::new(track));
+    manifest::save_cut_file(&f.path, &cut).unwrap();
+    let apply = |duration| {
+        f.rt.edit_cut_shared(&f.ep, &f.target, &fade("v-1000", duration, 0.25), &[], None)
+            .unwrap()
+    };
+    let mut previous = apply(0.25);
+    let mut times = [Vec::new(), Vec::new()];
+    // Alternate two edits with each writer so both serialize identical states.
+    for i in 0..80 {
+        let full = i % 4 < 2;
+        {
+            let mut history = f.rt.edit_lock().unwrap();
+            let yaml = &mut history.recent.back_mut().unwrap().yaml;
+            assert!(yaml.indexed());
+            if full {
+                *yaml = manifest::CutYaml::external(std::mem::take(&mut yaml.text));
+            }
+        }
+        let start = Instant::now();
+        let next = apply(if i % 2 == 0 { 0.5 } else { 0.25 });
+        times[full as usize].push(start.elapsed());
+        assert!(next.changed && next.cut.shares_metadata(&previous.cut));
+        assert_eq!(
+            next.cut
+                .clips
+                .iter()
+                .zip(&previous.cut.clips)
+                .filter(|(a, b)| !a.shares_data(b))
+                .count(),
+            1
+        );
+        previous = next;
+    }
+    assert_eq!(f.text(), manifest::cut_text(&previous.cut).unwrap());
+    for (writer, mut samples) in ["incremental", "full"].into_iter().zip(times) {
+        samples.sort();
+        eprintln!(
+            "{writer}: n={} median={:?} p95={:?} bytes={}",
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100 - 1],
+            f.text().len()
+        );
+    }
+}
+
+#[test]
+fn resident_clip_edits_share_untouched_data_and_retain_the_exact_revision_on_disk() {
+    let f = Fixture::new();
+    let mut previous = f.rt.read_cut_shared(&f.ep, &f.target, None).unwrap();
+    let mut documents = vec![f.text()];
+    for op in [
+        move_pair(3.),
+        fade("v", 0.125, 0.375),
+        fade("a", 0.5, 0.),
+        move_pair(1.),
+    ] {
+        let next =
+            f.rt.edit_cut_shared(&f.ep, &f.target, &op, &[], Some(&previous.revision))
+                .unwrap();
+        assert!(next.changed);
+        assert!(previous.cut.shares_metadata(&next.cut));
+        if let Edit::Fade { ref clip, .. } = op {
+            for (a, b) in previous.cut.clips.iter().zip(&next.cut.clips) {
+                assert_eq!(a.shares_data(b), a.id != *clip);
+            }
+        }
+        let raw = f.text();
+        assert_eq!(raw, manifest::cut_text(&next.cut).unwrap());
+        assert_eq!(
+            next.revision,
+            project::revision(&manifest::parse_cut(&f.path, &raw).unwrap())
+        );
+        documents.push(raw);
+        previous = next;
+    }
+    assert!(f
+        .rt
+        .edit_cut_shared(&f.ep, &f.target, &move_pair(f64::MAX), &[], None)
+        .is_err());
+    assert_eq!(f.text(), *documents.last().unwrap());
+    for expected in documents.iter().rev().skip(1) {
+        f.step(Undo).unwrap();
+        assert_eq!(f.text(), *expected);
+    }
+    for expected in documents.iter().skip(1) {
+        f.step(Redo).unwrap();
+        assert_eq!(f.text(), *expected);
+    }
+    let changed = format!("{}# External note\n", f.text());
+    fs::write(&f.path, &changed).unwrap();
+    f.edit(fade("v", 0., 0.));
+    assert!(!f.step(Undo).unwrap().can_undo);
+    assert_eq!(f.text(), changed);
 }

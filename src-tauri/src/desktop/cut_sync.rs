@@ -37,7 +37,7 @@ pub(crate) struct DesktopCutState {
     #[cfg(target_os = "macos")]
     #[serde(flatten)]
     native: Option<crate::native_playback::Registration>,
-    pub(crate) subtitles: subtitles::SubtitleTrack,
+    pub(crate) subtitles: std::sync::Arc<subtitles::SubtitleTrack>,
     highlights: subtitles::HighlightMap,
 }
 
@@ -100,11 +100,7 @@ struct Patch<'a> {
 // still match. Structural edits, extensions and replacement tracks use the
 // full reader. Never guess which clips an edit (or a connected CLI) touched.
 fn changed_clips(old: &CutTimeline, new: &CutTimeline) -> Option<Vec<usize>> {
-    if old.version != new.version
-        || old.extra != new.extra
-        || old.subtitles != new.subtitles
-        || old.clips.len() != new.clips.len()
-    {
+    if old.clips.len() != new.clips.len() || !old.same_metadata(new) {
         return None;
     }
     let mut changed = vec![];
@@ -208,7 +204,13 @@ impl DesktopCutState {
                     envelopes.push(i);
                 }
             }
-            plan.duration_sec = cut.duration_sec();
+            if changed.iter().any(|&i| {
+                let a = &old.cut.clips[i];
+                let b = &cut.clips[i];
+                a.start_sec + a.duration_sec != b.start_sec + b.duration_sec
+            }) {
+                plan.duration_sec = cut.duration_sec();
+            }
         }
         // Authored S1 is fixed in cut time. Sidecars always use the default
         // non-highlighted style, so timing changes leave highlight maps intact.
@@ -225,7 +227,9 @@ impl DesktopCutState {
             || state.can_redo != old.can_redo
             || !cues.is_empty();
         #[cfg(target_os = "macos")]
-        let modified = if !changed.is_empty() || sources_changed {
+        let modified = if sources_changed
+            || crate::native_playback::needs_registration(&old.cut, cut, &changed)
+        {
             let native = rt
                 .native_plans
                 .register(rt, cut, &self.playback, &self.layers);

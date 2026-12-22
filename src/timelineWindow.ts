@@ -19,36 +19,123 @@ function end(item: Item) {
   return "endSec" in item ? item.endSec : item.startSec + item.durationSec;
 }
 
+// Keep geometry in document positions, separate from the current item
+// objects. A fade can reuse the entire tree while returning the new clip.
+interface Geometry {
+  positions: Map<string, number>;
+  order: number[];
+  latest: Int32Array;
+  top: Int32Array;
+}
+
+function buildTree(items: readonly Item[], tree: Geometry, first = 0, last = items.length - 1) {
+  const { order, latest, top } = tree;
+  // Cache the latest ending item (overlap queries and preview duration)
+  // and the topmost painted item (dense Fit views) in each subtree.
+  const visit = (lo: number, hi: number) => {
+    const mid = (lo + hi) >>> 1;
+    if (lo > last || hi <= first) return mid;
+    let rightmost = order[mid];
+    let highest = rightmost;
+    if (lo < mid) {
+      const left = visit(lo, mid);
+      if (end(items[latest[left]]) > end(items[rightmost])) rightmost = latest[left];
+      highest = Math.max(highest, top[left]);
+    }
+    if (mid + 1 < hi) {
+      const right = visit(mid + 1, hi);
+      if (end(items[latest[right]]) > end(items[rightmost])) rightmost = latest[right];
+      highest = Math.max(highest, top[right]);
+    }
+    latest[mid] = rightmost;
+    top[mid] = highest;
+    return mid;
+  };
+  if (items.length) visit(0, items.length);
+}
+
+function geometry(items: readonly Item[]): Geometry {
+  const positions = new Map<string, number>();
+  items.forEach((item, i) => positions.set(key(item), i));
+  const order = items.map((_, i) => i).sort((a, b) => items[a].startSec - items[b].startSec);
+  const tree = { positions, order, latest: new Int32Array(items.length), top: new Int32Array(items.length) };
+  buildTree(items, tree);
+  return tree;
+}
+
+function rank(items: readonly Item[], order: number[], position: number) {
+  const start = items[position].startSec;
+  let lo = 0, hi = order.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const other = items[order[mid]].startSec;
+    if (other < start || (other === start && order[mid] < position)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 // One immutable index per saved lane. A binary search on start alone misses
 // long clips that start many screens earlier and arbitrary nested overlaps.
-// Store the latest end for each subtree of the start-sorted array.
 export class TimelineIndex<T extends Item> {
   readonly items: readonly T[];
-  private readonly positions = new Map<string, number>();
-  private readonly sorted: T[];
-  private readonly ends: Float64Array;
-  private readonly top: Int32Array;
+  private readonly tree: Geometry;
 
-  constructor(items: readonly T[]) {
+  constructor(items: readonly T[], tree = geometry(items)) {
     this.items = items;
-    items.forEach((item, i) => this.positions.set(key(item), i));
-    this.sorted = items.slice().sort((a, b) => a.startSec - b.startSec);
-    this.ends = new Float64Array(items.length);
-    this.top = new Int32Array(items.length);
-    const build = (lo: number, hi: number) => {
+    this.tree = tree;
+  }
+
+  // Only for same-ID replacements. On a move, repair the affected range in
+  // stable start order and its ancestors. A trim may only touch one path.
+  replace(changes: readonly T[]): TimelineIndex<T> {
+    if (!changes.length) return this;
+    const items = this.items.slice();
+    let tree = this.tree;
+    let first = items.length, last = -1;
+    for (const item of changes) {
+      const position = this.position(key(item));
+      const prior = items[position];
+      if (item.startSec === prior.startSec && end(item) === end(prior)) {
+        items[position] = item;
+        continue;
+      }
+      if (tree === this.tree) tree = { ...tree, latest: tree.latest.slice(), top: tree.top.slice() };
+      const from = rank(items, tree.order, position);
+      items[position] = item;
+      let to = from;
+      if (prior.startSec !== item.startSec) {
+        if (tree.order === this.tree.order) tree.order = tree.order.slice();
+        tree.order.splice(from, 1);
+        to = rank(items, tree.order, position);
+        tree.order.splice(to, 0, position);
+      }
+      first = Math.min(first, from, to);
+      last = Math.max(last, from, to);
+    }
+    if (last >= 0) buildTree(items, tree, first, last);
+    return new TimelineIndex(items, tree);
+  }
+
+  // A drag overrides only its candidates. Unaffected subtrees answer in O(1).
+  durationExcept(excluded: ReadonlySet<string>) {
+    const visit = (lo: number, hi: number): number => {
+      if (lo >= hi) return 0;
       const mid = (lo + hi) >>> 1;
-      const item = this.sorted[mid];
-      const left = lo < mid ? build(lo, mid) : -1;
-      const right = mid + 1 < hi ? build(mid + 1, hi) : -1;
-      this.ends[mid] = Math.max(end(item), this.ends[left] ?? 0, this.ends[right] ?? 0);
-      this.top[mid] = Math.max(this.position(key(item)), this.top[left] ?? -1, this.top[right] ?? -1);
-      return mid;
+      const latest = this.items[this.tree.latest[mid]];
+      if (!excluded.has(key(latest))) return end(latest);
+      const item = this.sorted(mid);
+      return Math.max(excluded.has(key(item)) ? 0 : end(item), visit(lo, mid), visit(mid + 1, hi));
     };
-    if (items.length) build(0, items.length);
+    return visit(0, this.items.length);
+  }
+
+  private sorted(i: number) {
+    return this.items[this.tree.order[i]];
   }
 
   position(id: string) {
-    return this.positions.get(id) ?? -1;
+    return this.tree.positions.get(id) ?? -1;
   }
 
   get(id?: string | null): T | undefined {
@@ -64,10 +151,10 @@ export class TimelineIndex<T extends Item> {
     if (item === previous) {
       return { index, count: this.items.length, before: this.items[index - 1], after: this.items[index + 1] };
     }
-    let lo = 0, hi = this.sorted.length;
+    let lo = 0, hi = this.items.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      const other = this.sorted[mid];
+      const other = this.sorted(mid);
       if (other.startSec < item.startSec || (other.startSec === item.startSec &&
           (!previous || this.position(key(other)) < index))) lo = mid + 1;
       else hi = mid;
@@ -75,8 +162,8 @@ export class TimelineIndex<T extends Item> {
     return {
       index: previous && previous.startSec < item.startSec ? lo - 1 : lo,
       count: this.items.length + Number(!previous),
-      before: this.sorted[lo - (previous && this.sorted[lo - 1] === previous ? 2 : 1)],
-      after: this.sorted[lo + (previous && this.sorted[lo] === previous ? 1 : 0)],
+      before: this.sorted(lo - (previous && this.sorted(lo - 1) === previous ? 2 : 1)),
+      after: this.sorted(lo + (previous && this.sorted(lo) === previous ? 1 : 0)),
     };
   }
 
@@ -85,21 +172,22 @@ export class TimelineIndex<T extends Item> {
     const visit = (lo: number, hi: number) => {
       if (lo >= hi) return;
       const mid = (lo + hi) >>> 1;
-      const first = this.sorted[lo].startSec;
-      if (this.ends[mid] <= start || first > stop) return;
+      const first = this.sorted(lo).startSec;
+      const last = end(this.items[this.tree.latest[mid]]);
+      if (last <= start || first > stop) return;
       // At Fit, thousands of subpixel items can occupy the exact same
       // rounded pixel. Keep the top painted item. Selection, keyboard focus,
       // gestures and monitor lookup always use the full-resolution index.
-      if (scale && Math.round(first * scale) === Math.round(this.ends[mid] * scale)) {
-        result.push(this.items[this.top[mid]]);
+      if (scale && Math.round(first * scale) === Math.round(last * scale)) {
+        result.push(this.items[this.tree.top[mid]]);
         return;
       }
       visit(lo, mid);
-      const item = this.sorted[mid];
+      const item = this.sorted(mid);
       if (item.startSec <= stop && end(item) > start) result.push(item);
       visit(mid + 1, hi);
     };
-    visit(0, this.sorted.length);
+    visit(0, this.items.length);
     return result;
   }
 
@@ -147,33 +235,66 @@ export class TimelineIndex<T extends Item> {
   }
 }
 
-export function indexClips(clips: TimelineClip[]) {
-  const byId = new Map<string, TimelineClip>();
-  const links = new Map<string, TimelineClip[]>();
-  const tracks: Record<TimelineClip["track"], TimelineClip[]> = { v1: [], a1: [], a2: [] };
-  for (const clip of clips) {
-    byId.set(clip.id, clip);
+type Track = TimelineClip["track"];
+type Lanes = Record<Track, TimelineIndex<TimelineClip>>;
+
+export interface ClipIndex extends Lanes {
+  byId: { get(id: string): TimelineClip | undefined; has(id: string): boolean };
+  linked(clip: TimelineClip): TimelineClip[];
+  duration(preview: readonly TimelineClip[]): number;
+  replace(clips: TimelineClip[], changes: [number, TimelineClip][]): ClipIndex;
+}
+
+// IDs and link groups address document positions so replacing one clip does
+// not copy the maps or leave a linked drag pointing at an old object.
+function bindClips(clips: TimelineClip[], positions: Map<string, number>, links: Map<string, number[]>, lanes: Lanes): ClipIndex {
+  return {
+    ...lanes,
+    byId: {
+      get(id) { return clips[positions.get(id) ?? -1]; },
+      has(id) { return positions.has(id); },
+    },
+    linked(clip) {
+      return clip.linkId != null ? links.get(clip.linkId)!.map(i => clips[i]) : [clip];
+    },
+    duration(preview) {
+      const changed = new Set(preview.map(c => c.id));
+      const saved = Math.max(lanes.v1.durationExcept(changed), lanes.a1.durationExcept(changed), lanes.a2.durationExcept(changed));
+      return preview.reduce((max, c) => Math.max(max, end(c)), saved);
+    },
+    replace(next, changes) {
+      if (!changes.length) return this;
+      const updated: Record<Track, TimelineClip[]> = { v1: [], a1: [], a2: [] };
+      for (const [i, clip] of changes) {
+        const old = clips[i];
+        if (old.id !== clip.id || old.track !== clip.track || old.linkId !== clip.linkId) return indexClips(next);
+        updated[clip.track].push(clip);
+      }
+      return bindClips(next, positions, links, {
+        v1: lanes.v1.replace(updated.v1),
+        a1: lanes.a1.replace(updated.a1),
+        a2: lanes.a2.replace(updated.a2),
+      });
+    },
+  };
+}
+
+export function indexClips(clips: TimelineClip[]): ClipIndex {
+  const positions = new Map<string, number>();
+  const links = new Map<string, number[]>();
+  const tracks: Record<Track, TimelineClip[]> = { v1: [], a1: [], a2: [] };
+  clips.forEach((clip, i) => {
+    positions.set(clip.id, i);
     tracks[clip.track].push(clip);
     if (clip.linkId != null) {
       const linked = links.get(clip.linkId) ?? [];
-      linked.push(clip);
+      linked.push(i);
       links.set(clip.linkId, linked);
     }
-  }
-  const latest = clips.slice().sort((a, b) => end(b) - end(a));
-  return {
-    byId,
+  });
+  return bindClips(clips, positions, links, {
     v1: new TimelineIndex(tracks.v1),
     a1: new TimelineIndex(tracks.a1),
     a2: new TimelineIndex(tracks.a2),
-    linked(clip: TimelineClip) {
-      return clip.linkId != null ? links.get(clip.linkId)! : [clip];
-    },
-    // Only candidates can have moved away from the previous rightmost edge.
-    duration(preview: readonly TimelineClip[]) {
-      const changed = new Set(preview.map(c => c.id));
-      const last = latest.find(c => !changed.has(c.id));
-      return preview.reduce((max, c) => Math.max(max, end(c)), last ? end(last) : 0);
-    },
-  };
+  });
 }

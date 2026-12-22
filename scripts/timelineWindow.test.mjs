@@ -117,3 +117,77 @@ test("a new or moving S1 cue retains its inspector position and neighbours witho
     }
   }
 });
+
+test("fades reuse timing and link lookups, trims repair only the affected tree path", () => {
+  let reads = 0;
+  const clips = Array.from({ length: 30_000 }, (_, i) => ({
+    id: String(i), linkId: String(i >>> 1), track: i % 2 ? "a1" : "v1",
+    get startSec() { reads++; return i; }, durationSec: 1,
+  }));
+  const first = indexClips(clips);
+  const next = clips.slice();
+  const i = 12_000;
+  const faded = next[i] = { ...next[i], fadeOutSec: 0.7 };
+  reads = 0;
+  const second = first.replace(next, [[i, faded]]);
+  assert.ok(reads < 5, "a fade must not read other clips' times");
+  assert.equal(second.a1, first.a1);
+  assert.equal(second.a2, first.a2);
+  assert.equal(second.v1.get(faded.id), faded);
+  assert.equal(second.v1.at(i)[0], faded);
+  assert.equal(second.v1.visible(timelineWindow(i * 10, 700, 10)).find(c => c.id === faded.id), faded);
+  assert.equal(first.v1.at(i)[0], clips[i]);
+  assert.equal(second.byId.get(faded.id), faded);
+  assert.equal(second.linked(next[i + 1])[0], faded);
+  assert.equal(first.linked(clips[i + 1])[0], clips[i]);
+
+  const trimmed = next.slice();
+  const longer = trimmed[i] = { ...faded, durationSec: 25_000 };
+  reads = 0;
+  const third = second.replace(trimmed, [[i, longer]]);
+  assert.ok(reads < 200, `${reads} timing reads for a trim`);
+  assert.equal(third.duration([]), 37_000);
+  assert.equal(third.duration([faded]), 30_000);
+  assert.equal(third.v1.hit(longer, i, 100), longer);
+  assert.deepEqual(third.v1.at(32_000), [longer]);
+  assert.deepEqual(second.v1.at(32_000), []);
+  assert.equal(third.a1, second.a1);
+});
+
+test("sparse linked moves, ties and crossed overlaps agree with a cold index", () => {
+  const clips = Array.from({ length: 192 }, (_, i) => ({
+    ...clip(String(i), (i * 13) % 29, 0.5 + (i % 11), ["v1", "a1", "a2"][i % 3]),
+    linkId: String(Math.floor(i / 3)),
+  }));
+  let items = clips, index = indexClips(items);
+  for (let n = 0; n < 60; n++) {
+    const next = items.slice();
+    const changes = [n, 140 - n, 190 - n].map((i, k) => {
+      next[i] = { ...items[i], startSec: (n + k * 11) % 31, durationSec: 1 + n % 5 };
+      return [i, next[i]];
+    });
+    const cold = indexClips(next);
+    const updated = index.replace(next, changes);
+    for (const track of ["v1", "a1", "a2"]) {
+      for (const scale of [0.12, 120]) {
+        const viewport = timelineWindow(10 * scale, 800, scale);
+        assert.deepEqual(updated[track].visible(viewport), cold[track].visible(viewport));
+      }
+      for (let at = 0; at < 40; at += 0.5) {
+        assert.deepEqual(updated[track].at(at), cold[track].at(at));
+      }
+    }
+    const preview = updated.linked(next[n]).map(c => ({ ...c, startSec: 0 }));
+    const skip = new Set(preview.map(c => c.id));
+    assert.equal(updated.duration(preview), Math.max(...next.filter(c => !skip.has(c.id)).concat(preview)
+      .map(c => c.startSec + c.durationSec)));
+    items = next;
+    index = updated;
+  }
+  const unlinked = items.slice();
+  unlinked[1] = { ...items[1], linkId: null };
+  const final = index.replace(unlinked, [[1, unlinked[1]]]);
+  assert.deepEqual(final.linked(unlinked[0]), [unlinked[0], unlinked[2]]);
+  assert.deepEqual(final.linked(unlinked[1]), [unlinked[1]]);
+  assert.deepEqual(index.linked(items[0]), items.slice(0, 3));
+});

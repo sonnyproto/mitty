@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::{AssetEditorial, AssetStatus, BoardManifest, CutTimeline, TimelineClip};
+use crate::models::{AssetEditorial, AssetStatus, BoardManifest, ClipData, CutTimeline};
 use tokio::process::Command;
 
 #[test]
@@ -279,7 +279,9 @@ async fn end_to_end_pipeline_and_jcut_export() {
         .join(video.thumb_file.as_ref().unwrap())
         .is_file());
     assert!(video.audio_file.is_none());
-    let waveform = media::extract_waveform(&shot1, 48).await.unwrap();
+    let waveform = media::extract_waveform(&shot1, 48, &std::sync::atomic::AtomicBool::new(false))
+        .await
+        .unwrap();
     assert_eq!(video.waveform.as_ref(), Some(&waveform));
     let voice = rt.db.get_by_rel_path(&rels[2]).unwrap().unwrap();
     assert!(manifest::audio_cache_dir(&tmp)
@@ -311,7 +313,7 @@ async fn end_to_end_pipeline_and_jcut_export() {
         version: 1,
         subtitles: None,
         clips: vec![
-            TimelineClip {
+            ClipData {
                 composition: Default::default(),
                 extra: Default::default(),
                 id: "v1".into(),
@@ -324,8 +326,9 @@ async fn end_to_end_pipeline_and_jcut_export() {
                 start_sec: 0.0,
                 in_sec: 0.0,
                 duration_sec: 1.2,
-            },
-            TimelineClip {
+            }
+            .into(),
+            ClipData {
                 composition: Default::default(),
                 extra: Default::default(),
                 id: "v2".into(),
@@ -338,8 +341,9 @@ async fn end_to_end_pipeline_and_jcut_export() {
                 start_sec: 1.2,
                 in_sec: 0.2,
                 duration_sec: 1.0,
-            },
-            TimelineClip {
+            }
+            .into(),
+            ClipData {
                 composition: Default::default(),
                 extra: Default::default(),
                 id: "a1".into(),
@@ -352,8 +356,9 @@ async fn end_to_end_pipeline_and_jcut_export() {
                 start_sec: 0.0,
                 in_sec: 0.0,
                 duration_sec: 1.2,
-            },
-            TimelineClip {
+            }
+            .into(),
+            ClipData {
                 composition: Default::default(),
                 extra: Default::default(),
                 id: "a2".into(),
@@ -366,7 +371,8 @@ async fn end_to_end_pipeline_and_jcut_export() {
                 start_sec: 0.8, // J-cut: enters 0.4s before v2
                 in_sec: 0.0,
                 duration_sec: 1.0,
-            },
+            }
+            .into(),
         ],
     };
     manifest::save_cut(&tmp, "ep-01", true, &cut).unwrap();

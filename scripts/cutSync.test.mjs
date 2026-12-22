@@ -45,6 +45,11 @@ test("a move across shots splices Rust spans and sidecars without rebuilding oth
   });
   const next = await session.receive(async () => update, noRead, active);
   assert.equal(next.cut.clips[0], clip);
+  assert.equal(next.clipIndex.byId.get(clip.id), clip);
+  assert.equal(next.clipIndex.v1.at(8)[0], clip);
+  assert.equal(first.clipIndex.v1.at(0)[0], first.cut.clips[0]);
+  assert.equal(next.clipIndex.a1, first.clipIndex.a1);
+  assert.equal(next.clipIndex.a2, first.clipIndex.a2);
   assert.equal(next.cut.clips[1], first.cut.clips[1]);
   assert.equal(next.playback.durationSec, 9);
   assert.deepEqual(next.playback.v1, [[1, 2, 1], [2, 3, 2], [8, 9, 0]]);
@@ -56,7 +61,7 @@ test("a move across shots splices Rust spans and sidecars without rebuilding oth
   assert.equal(next.cut.subtitles, undefined);
   assert.equal(next.nativePlan, undefined);
   assert.equal(next.nativeAudioOnly, undefined);
-  assert.deepEqual(first, initial());
+  assert.deepEqual(first.cut, initial().cut);
   assert.equal(await session.receive(async () => ({ unchanged: "b" }), noRead, active), next);
 });
 
@@ -78,11 +83,14 @@ test("queued undo uses the acknowledged revision and clears only the edited fade
   })));
   const saved = await write;
   assert.equal(saved.nativePlan, "new");
+  assert.equal(saved.clipIndex.v1.get("second"), fade);
+  assert.equal(saved.clipIndex.a1, first.clipIndex.a1);
   assert.deepEqual(saved.playback.envelopes.second, [[0, 1], [1, 0]]);
   assert.equal(saved.playback.v1, first.playback.v1);
   assert.equal(saved.subtitles, first.subtitles);
   const restored = await undo;
   assert.equal(restored.playback.envelopes, undefined);
+  assert.equal(restored.clipIndex.v1.get("second"), original);
   assert.equal(restored.canRedo, true);
   assert.equal(restored.canUndo, false);
   assert.deepEqual(sent, [{ snapshot: "a", revision: "file-A" }, { snapshot: "b", revision: "file-B" }]);
@@ -91,6 +99,7 @@ test("queued undo uses the acknowledged revision and clears only the edited fade
   }));
   assert.equal(history.canRedo, false);
   assert.equal(history.cut, restored.cut);
+  assert.equal(history.clipIndex, restored.clipIndex);
   assert.equal(history.playback, restored.playback);
 });
 
@@ -108,10 +117,10 @@ test("missing bases and inconsistent coordinates trigger one full read without r
     let writes = 0, reads = 0;
     const next = await session.receive(async () => { writes++; return invalid; },
       async () => { reads++; return full; }, active);
-    assert.equal(next, full);
+    assert.equal(next.cut, full.cut);
     assert.equal(writes, 1);
     assert.equal(reads, 1);
-    assert.deepEqual(first, initial());
+    assert.deepEqual(first.cut, initial().cut);
   }
 });
 

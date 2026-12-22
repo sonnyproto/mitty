@@ -254,3 +254,27 @@ fn source_changes_do_not_require_an_authored_revision_and_misses_are_full() {
         json!({"unchanged":authored["snapshot"]})
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn video_opacity_keeps_the_native_handle_until_a_source_revision_changes() {
+    if std::env::var_os("MITTY_DISABLE_NATIVE_PLAYBACK").as_deref() == Some("1".as_ref()) {
+        return;
+    }
+    let f = Fixture::new();
+    let mut cut = CutTimeline::default();
+    cut.clips.push(clip(0, "v1", 0.));
+    cut.clips.push(clip(0, "a1", 0.));
+    let initial = f.reply(Target::Original, state(cut.clone()), &Value::Null);
+    assert!(initial["nativePlan"].is_string());
+    cut.clips[0].fade_in_sec = 0.25;
+    let faded = f.reply(Target::Original, state(cut.clone()), &initial);
+    assert_eq!(faded["nativePlan"], initial["nativePlan"]);
+    assert_eq!(faded["envelopes"][0][1][1], json!([0.25, 1.]));
+    fs::write(f.rt.root.join("take.mov"), b"new revision").unwrap();
+    f.rt.full_scan(false).unwrap();
+    cut.clips[0].fade_in_sec = 0.5;
+    let replaced = f.reply(Target::Original, state(cut), &faded);
+    assert!(replaced["nativePlan"].is_string());
+    assert_ne!(replaced["nativePlan"], faded["nativePlan"]);
+}

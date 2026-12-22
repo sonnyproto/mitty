@@ -4,6 +4,7 @@ import { thumbUrl } from "../api";
 import type { Asset, TimelineClip } from "../types";
 import type { TimelineIndex, TimelineWindow } from "../timelineWindow";
 import { timelineTimeAtX } from "../timeline";
+import { useTimelineEvent } from "./useTimelineEvent";
 import { useLaneItems } from "./useLaneItems";
 import { FadeRamps } from "./TimelineFades";
 import { VideoPlayButton } from "./VideoPreview";
@@ -27,19 +28,21 @@ export const ClipLane = memo(function ClipLane({ track, index, assets, viewport,
     clip.track === "v1" && assets.get(clip.assetId)?.mediaKind === "video", [assets]);
   const { items, ...focus } = useLaneItems(index, viewport, selected, focusable);
   const active = new Set(selected);
-  const resolve = useCallback((e: MouseEvent, clip: TimelineClip) => {
+  function resolve(e: MouseEvent, clip: TimelineClip) {
     if (clip.durationSec * viewport.scale >= 1) return clip;
     const el = e.currentTarget.closest<HTMLElement>(".tl-scroll")!;
     return index.hit(clip, timelineTimeAtX(e.clientX, el, viewport.scale), viewport.scale);
-  }, [index, viewport.scale]);
-  const drag = useCallback<Actions["startDrag"]>((e, clip, mode) => {
+  }
+  // Always hit-test the latest committed index without invalidating every
+  // mounted clip's memoized actions when just one clip changes.
+  const drag = useTimelineEvent<Parameters<Actions["startDrag"]>>((e, clip, mode) => {
     startDrag(e, resolve(e, clip), mode);
-  }, [resolve, startDrag]);
-  const doubleClick = useCallback((e: MouseEvent, clip: TimelineClip) => {
+  });
+  const doubleClick = useTimelineEvent((e: MouseEvent, clip: TimelineClip) => {
     if (e.target !== e.currentTarget) return;
     const source = assets.get(resolve(e, clip).assetId);
     if (source?.mediaKind === "video") playVideo(source);
-  }, [assets, resolve, playVideo]);
+  });
   return <div className={`tl-track ${track === "v1" ? "tl-row-v" : "tl-row-a"}`} onPointerDown={scrub} {...focus}>
     {items.map(clip => <Clip key={clip.id} clip={clip} asset={assets.get(clip.assetId)} selected={active.has(clip)}
       scale={viewport.scale} startDrag={drag} playVideo={playVideo} doubleClick={doubleClick} />)}

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
@@ -364,13 +364,72 @@ fn timestamp(raw: &str) -> Option<f64> {
     Some(f64::from(((h * 60 + m) * 60 + s) * 1000 + ms) / 1000.)
 }
 
-fn parse_srt(raw: &str) -> Vec<SubtitleCue> {
-    let raw = raw
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+// A source cue has no authored style or extension fields. Keep its position
+// among valid SRT blocks for stable IDs even if the file is out of order.
+struct SourceCue {
+    ordinal: usize,
+    start_sec: f64,
+    end_sec: f64,
+    text: String,
+    latest_end: f64,
+}
+
+impl SourceCue {
+    // A balanced interval tree in the start-sorted slice. Each midpoint
+    // records the latest end in its subtree, including long overlapping cues.
+    fn index(cues: &mut [Self]) -> f64 {
+        if cues.is_empty() {
+            return 0.;
+        }
+        let (left, rest) = cues.split_at_mut(cues.len() / 2);
+        let (cue, right) = rest.split_first_mut().unwrap();
+        cue.latest_end = cue.end_sec.max(Self::index(left)).max(Self::index(right));
+        cue.latest_end
+    }
+
+    fn intersect(
+        cues: &[Self],
+        offset: usize,
+        start: f64,
+        end: f64,
+        at: impl Fn(f64) -> f64 + Copy,
+        hits: &mut Vec<usize>,
+    ) {
+        let middle = cues.len() / 2;
+        let Some(cue) = cues.get(middle) else { return };
+        // Use the same mapping as the final trim. Inverting it can introduce
+        // a different rounding error near an exact cut boundary.
+        if at(cues[0].start_sec) >= end || at(cue.latest_end) <= start {
+            return;
+        }
+        Self::intersect(&cues[..middle], offset, start, end, at, hits);
+        if at(cue.start_sec) < end {
+            if at(cue.end_sec) > start {
+                hits.push(offset + middle);
+            }
+            Self::intersect(
+                &cues[middle + 1..],
+                offset + middle + 1,
+                start,
+                end,
+                at,
+                hits,
+            );
+        }
+    }
+}
+
+fn parse_srt(raw: &str) -> Vec<SourceCue> {
+    let raw = raw.trim_start_matches('\u{feff}');
+    let normalized;
+    let raw = if raw.contains('\r') {
+        normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        raw
+    };
     let lines: Vec<_> = raw.lines().map(str::trim).collect();
-    lines
+    let mut cues: Vec<_> = lines
         .split(|line| line.is_empty())
         .filter_map(|block| {
             let mut lines = block.iter();
@@ -378,31 +437,44 @@ fn parse_srt(raw: &str) -> Vec<SubtitleCue> {
             let start_sec = timestamp(start)?;
             let end_sec = timestamp(end.split_whitespace().next()?)?;
             let text = lines.as_slice().join("\n");
-            (end_sec > start_sec && valid_text(&text)).then_some(SubtitleCue {
-                start_sec,
-                end_sec,
-                text,
-                ..Default::default()
-            })
+            (end_sec > start_sec && valid_text(&text)).then_some((start_sec, end_sec, text))
         })
-        .collect()
+        .enumerate()
+        .map(|(ordinal, (start_sec, end_sec, text))| SourceCue {
+            ordinal,
+            start_sec,
+            end_sec,
+            text,
+            latest_end: end_sec,
+        })
+        .collect();
+    cues.sort_unstable_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    SourceCue::index(&mut cues);
+    cues
 }
 
 pub fn effective(root: &Path, cut: &CutTimeline) -> SubtitleTrack {
-    effective_with_playback(root, cut, None)
+    cut.subtitles
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| sidecars(root, cut, None))
 }
 
 pub(crate) fn effective_with_playback(
     root: &Path,
     cut: &CutTimeline,
     playback: Option<&PlaybackPlan>,
-) -> SubtitleTrack {
-    if let Some(track) = &cut.subtitles {
-        return track.clone();
-    }
+) -> Arc<SubtitleTrack> {
+    cut.subtitles
+        .clone()
+        .unwrap_or_else(|| Arc::new(sidecars(root, cut, playback)))
+}
+
+fn sidecars(root: &Path, cut: &CutTimeline, playback: Option<&PlaybackPlan>) -> SubtitleTrack {
     let mut track = SubtitleTrack::default();
     let mut cache = HashMap::new();
     let mut fragments = HashMap::new();
+    let mut hits = Vec::new();
     // The desktop already resolved V1 for this snapshot. Headless callers
     // only need V1 when projecting sidecars into a cut without authored S1.
     let video;
@@ -421,16 +493,31 @@ pub(crate) fn effective_with_playback(
                 .map(|s| parse_srt(&s))
                 .unwrap_or_default()
         });
+        if source.is_empty() {
+            continue;
+        }
         // The same file can occur in several clips. A higher priority V1
         // shot can also split one occurrence into multiple visible fragments.
         let fragment = fragments.entry(&clip.id).or_insert(0usize);
-        for (index, cue) in source.iter().enumerate() {
-            let at = |t| clip.start_sec + (t - clip.in_sec);
+        let at = |t| clip.start_sec + (t - clip.in_sec);
+        SourceCue::intersect(source, 0, start, end, at, &mut hits);
+        // V1 spans are ordered and disjoint. Only sort this fragment's hits,
+        // preserving file order when the trim makes multiple starts coincide.
+        hits.sort_unstable_by(|&a, &b| {
+            let a = &source[a];
+            let b = &source[b];
+            start
+                .max(at(a.start_sec))
+                .total_cmp(&start.max(at(b.start_sec)))
+                .then(a.ordinal.cmp(&b.ordinal))
+        });
+        for index in hits.drain(..) {
+            let cue = &source[index];
             let start_sec = start.max(at(cue.start_sec));
             let end_sec = end.min(at(cue.end_sec));
             if end_sec - start_sec > 1e-9 {
                 track.cues.push(SubtitleCue {
-                    id: format!("srt:{}:{fragment}:{index}", clip.id),
+                    id: format!("srt:{}:{fragment}:{}", clip.id, cue.ordinal),
                     start_sec,
                     end_sec,
                     text: cue.text.clone(),
@@ -440,9 +527,6 @@ pub(crate) fn effective_with_playback(
         }
         *fragment += 1;
     }
-    track
-        .cues
-        .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     track
 }
 

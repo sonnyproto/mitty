@@ -42,7 +42,7 @@ Right-edge previews use indexed source durations. When a known audio or video as
 
 ### Long timelines
 
-The [lane index](../src/timelineWindow.ts) belongs to a saved cut. It answers visibility queries in timeline seconds, including clips that start before the viewport and overlap it. During a drag, overlay the changed items on the saved results. Rebuild the index when the saved items change. Keep the scale and scroll width tied to the entire timeline.
+The [lane index](../src/timelineWindow.ts) belongs to a saved cut. It answers visibility queries in timeline seconds, including clips that start before the viewport and overlap it. During a drag, overlay the changed items on the saved results. A fade changes clip data while leaving the timing index valid. A move or trim can change the geometry of both the selected lane and a linked lane. Keep the scale and scroll width tied to the entire timeline.
 
 Render a margin around the viewport so a small scroll can reuse the mounted items. When several entries collapse onto one pixel, the overview can use a representative item. Keep the selected, focused and moving items available. Only the full cut and Rust playback intervals determine what plays, which object a command edits and what gets exported.
 
@@ -59,6 +59,8 @@ Keep derived data out of authored cuts, revision hashes for editable files and u
 The Rust [cut history](../src-tauri/src/cut_history.rs) shares immutable parsed cuts within one open project. A warm read checks file identity and hashes the file contents so a change with the same length and timestamp still invalidates the cached copy. The editor checks the file again before replacing it and publishes the result after the write succeeds. Evicting a parsed cut preserves its session history. Undo stores the bytes needed to reconstruct the previous YAML, which can include comments and unknown fields.
 
 The cache holds up to 32 cuts and budgets 8 MiB for their YAML buffers. A single larger cut can stay resident. Parsed objects, history and monitor data use additional memory. An episode scan can read further acts without evicting the working set. Each changed edit still writes the complete YAML file atomically. A small undo can restore clips directly after verifying the resulting revision. Larger changes can require a full parse.
+
+An edit candidate copies the list of clip handles. It shares untouched clip data, top-level extension fields and authored subtitles with the previous snapshot. The first write after reading external YAML uses the full serializer. For subsequent small changes, the [cut writer](../src-tauri/src/manifest.rs) checks that each old clip still serializes to the bytes at its saved offsets. It encodes replacements and copies unchanged ranges into the next document. A missing offset, changed structure or incompatible range falls back to a full serialization. The canonical revision still covers the entire authored cut.
 
 Three questions need separate answers.
 
@@ -86,7 +88,7 @@ The desktop loads the Rust subtitle catalog at startup. Rust converts highlight 
 
 ### Native timeline playback
 
-On macOS, Rust translates eligible cuts into native spans. Each span specifies the destination interval, the source time at its start and the original clip timing for fades. Resolve indexed source identities inside the active project. The frontend must never be able to supply a file path for native playback.
+On macOS, Rust translates eligible cuts into native spans. Each span specifies the destination interval and the source time at its start. Audio spans also carry gain points for the native mix. The monitor draws V1 fades over the picture. Changing only a valid picture fade keeps the current native plan, player and clock. Changing an audio fade must update the mix. Resolve indexed source identities inside the active project. The frontend must never be able to supply a file path for native playback.
 
 The [macOS player](../src-tauri/native/MittyPlayer.m) adapts the plan to Apple's [AVMutableComposition](https://developer.apple.com/documentation/avfoundation/avmutablecomposition), [AVAudioMix](https://developer.apple.com/documentation/avfoundation/avaudiomix) and [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer). One player owns picture and sound. The native view sits behind the monitor and the web interface draws subtitles, picture fades and controls above it. No decoded frame crosses the JavaScript bridge.
 
@@ -106,6 +108,14 @@ Use the [WebView transport](../src/cutPlayback.ts) on other platforms, for unsup
 
 Use a silent test cut with two distinct video sources, a continuous split, a gap on A1 and a voice track spanning the gap. Check playback, seeks, pause, resume and teardown. Compare source resolution, clock progress, subtitle placement and output across the same edits.
 
+### Repeated subtitle sources
+
+When several shots use one video, the [subtitle reader](../src-tauri/src/subtitles.rs) builds one interval index for its sidecar during the projection. Each visible V1 interval queries the source cues it overlaps. A long cue can start before that interval and continue through it. Keep each valid cue's original ordinal in its ID and use file order to break ties after clipping. The next projection reads the current sidecar again.
+
+### Waveform memory
+
+The [waveform reader](../src-tauri/src/media/waveform.rs) drains mono samples from FFmpeg in 16 KiB chunks. It retains at most 256 peak values per bar, or 48 KiB of peaks for the standard 48 bars. When the buffer fills, each adjacent pair becomes one peak covering twice the time. The actual sample count determines the final boundaries. A transient near a boundary can fall into the adjacent bar on a long recording. Only the thumbnail waveform uses these peaks. Playback and export read the original audio.
+
 ## Verify a change
 
 Run these checks from the repository root after [setup](../README.md#quick-start).
@@ -119,5 +129,11 @@ pnpm test:desktop
 ```
 
 Add edge cases beside the Rust rule. Test interaction and stale responses at the desktop boundary. Use a disposable project for CLI and desktop comparisons. Check saved cut data, undo behavior and exported output in addition to the preview. Keep tests away from a filmmaker's active project.
+
+To isolate the cost of encoding changed clips, run the release benchmark below. It alternates the full and incremental writers on the same resident cut, with an older snapshot held by a reader. Both paths include the file replacement and history update. The measurements exclude CLI startup, IPC and drawing.
+
+```sh
+cargo test --locked --release --manifest-path src-tauri/Cargo.toml --lib compare_resident_fade_writers -- --ignored --nocapture
+```
 
 For a repeatable memory check, use 2,000 linked V1/A1 pairs and 1,000 authored cues. Open the project on Draft in a fresh desktop session. Run 120 connected `cut show` calls, then start a fresh session and alternate 120 fade edits on one clip. Record median command latency including process startup and JSON output. Sample the desktop process at the same iteration in each build. On macOS measure physical footprint separately from RSS. Repeat with Cut visible and wait for the displayed opacity to change after each edit. Report the WebContent process separately. The Rust test `large_cut_edit_payloads_and_watcher_echo_stay_small` checks serialized update size independently of rendering time.

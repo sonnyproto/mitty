@@ -722,11 +722,24 @@ try {
         assert.deepEqual(t.audio, { a1: null, a2: null });
         return t.native?.status === "ready" && condition(t, t.native);
       });
+      await nativeAt((t, p) => !p.playing);
       windowAction("seek", "0.25");
-      const start = await nativeAt((t, p) => !p.playing && Math.abs(p.time - 0.25) < 0.01);
-      assert.deepEqual([start.native.width, start.native.height], [1280, 720]);
-      assert.equal(start.videoOpacity, 0.5);
-      assert.equal(start.subtitle, "第一句");
+      const before = await nativeAt((t, p) => !p.playing && p.seq > 0 && Math.abs(p.time - 0.25) < 0.01);
+      assert.deepEqual([before.native.width, before.native.height], [1280, 720]);
+      assert.equal(before.videoOpacity, 0.5);
+      assert.equal(before.subtitle, "第一句");
+      // A new native session starts at seq 0. V1 opacity must change without
+      // reopening or seeking. An audible-track edit must replace the mix.
+      for (const fade of [1, 0.5]) {
+        edit("cut", "fade", first.id, "--in", String(fade), "--out", "0", ...scope);
+        const updated = await nativeAt(t => t.videoOpacity === 0.25 / fade);
+        assert.equal(updated.native.seq, before.native.seq);
+        assert.equal(updated.native.seeks, before.native.seeks);
+        assert.equal(updated.playhead, before.playhead);
+      }
+      edit("cut", "fade", before.active.a1, "--in", "0.5", "--out", "0", ...scope);
+      const start = await nativeAt((t, p) => !p.playing && p.seq === 0 && Math.abs(p.time - 0.25) < 0.01);
+      console.log("PASS: picture fades retain the native session and A1 fades replace the silent mix");
       windowAction("play");
       const moving = await nativeAt((t, p) => p.playing && p.time > 0.55);
       assert.ok(Math.abs(moving.native.time - moving.playhead) < 0.25);
@@ -789,6 +802,11 @@ try {
       assert.equal(visual.backend, "webview");
       assert.equal(visual.native, null);
       assert.equal(visual.monitor.muted, true);
+      windowAction("seek", "0.25");
+      edit("cut", "fade", visual.active.v1, "--in", "1", "--out", "0", ...originalScope);
+      const faded = await awaitTransport(t => t.videoOpacity === 0.25);
+      assert.equal(faded.backend, "webview");
+      assert.equal(faded.monitor.muted, true);
 
       // Invisible WebKit windows can defer decoding, but the same muted
       // standby element should survive the gap and become the next monitor.

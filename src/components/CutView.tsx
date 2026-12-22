@@ -15,7 +15,7 @@ import {
   Rows3,
   PanelsLeftBottom,
 } from "lucide-react";
-import type { ActSection, Asset, CutHistoryDirection, CutState, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
+import type { ActSection, Asset, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
 import { actPath, folderLabel } from "../storyTree";
 import { ActOrder } from "./CutScope";
 import { EpisodeLane } from "./EpisodeLane";
@@ -26,7 +26,8 @@ import { CutSourceBin, useBinVoice } from "./CutSourceBin";
 import { clipDragPreview, dragSnapshot, type DragEdit } from "../clipDrag";
 import { useCutAudio, useCutClock } from "../cutPlayback";
 import { useNativePlayback } from "../nativePlayback";
-import { TimelineIndex, indexClips } from "../timelineWindow";
+import { TimelineIndex } from "../timelineWindow";
+import type { IndexedCut } from "../workspace/cutSync";
 import { ClipLane } from "./ClipLane";
 import { useTimelineEvent } from "./useTimelineEvent";
 import { SubtitleOverlay } from "./SubtitleOverlay";
@@ -42,7 +43,7 @@ interface CutViewProps {
   onOpenAct: (name: string) => void;
   onReorder: ReorderActs;
   assets: Asset[];
-  state: CutState;
+  state: IndexedCut;
   onEdit: (edit: Edit | CutHistoryDirection) => void;
   control: React.Ref<TransportControl>;
   onTelemetryChange: (visibleCount: number, activeDecoders: number) => void;
@@ -56,7 +57,7 @@ const EMPTY_CLIPS: TimelineClip[] = [];
 export function CutView({
   episode,
   assets,
-  state: { cut: savedCut, playback, nativePlan, nativeAudioOnly = false, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
+  state: { cut: savedCut, clipIndex: clips, playback, nativePlan, nativeAudioOnly = false, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
   target,
   onOpenAct,
   onReorder,
@@ -69,7 +70,6 @@ export function CutView({
   const grouped = assembled && !showTracks;
   const exportLabel = assembled ? "episode" : target.act ? folderLabel("act", target.act) : "original cut";
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const clips = useMemo(() => indexClips(savedCut.clips), [savedCut.clips]);
   const [dragView, setDragView] = useState<{ base: CutTimeline; id: string; clips: TimelineClip[]; envelopes?: GainEnvelopes } | null>(null);
   // A gesture only replaces selected/linked candidates. A different snapshot
   // or selection invalidates even a late reply before the cleanup effect runs.

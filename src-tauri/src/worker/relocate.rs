@@ -72,6 +72,7 @@ impl ProjectRuntime {
                             changed = true;
                         }
                     };
+                    let c = &mut **c;
                     repoint(&mut c.asset_id, &mut c.asset_rel_path);
                     for layer in &mut c.composition.layers {
                         repoint(&mut layer.asset_id, &mut layer.asset_rel_path);

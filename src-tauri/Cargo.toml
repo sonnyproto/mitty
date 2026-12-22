@@ -39,7 +39,7 @@ serde_yaml = "0.9"
 rusqlite = { version = "0.32", features = ["bundled"] }
 notify = "7"
 notify-debouncer-mini = "0.5"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "fs", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "fs", "macros", "io-util"] }
 walkdir = "2"
 blake3 = "1"
 http = "1"

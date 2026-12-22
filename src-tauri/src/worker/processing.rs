@@ -186,7 +186,7 @@ impl ProjectRuntime {
             && (asset.media_kind == MediaKind::Audio
                 || (asset.media_kind == MediaKind::Video && probe.has_audio))
         {
-            media::extract_waveform(abs_path, 48).await
+            media::extract_waveform(abs_path, 48, &self.cancelled).await
         } else {
             None
         };

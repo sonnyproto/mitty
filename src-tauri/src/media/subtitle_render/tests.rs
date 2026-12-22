@@ -32,7 +32,7 @@ async fn exports_srt_without_media_preserving_sources_and_existing_outputs() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut cut = fixture();
-    let cues = &mut cut.subtitles.as_mut().unwrap().cues;
+    let cues = &mut std::sync::Arc::make_mut(cut.subtitles.as_mut().unwrap()).cues;
     cues[0].text = "一行\r\nsecond line".into();
     cues[1].end_sec = 3.;
     cues.swap(0, 1);

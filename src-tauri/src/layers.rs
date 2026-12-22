@@ -286,6 +286,7 @@ impl LayerEdit {
         if clip.track != "v1" {
             return Err("select a V1 shot to adjust its layers".into());
         }
+        let anchor_sec = clip.in_sec;
         let composition = &mut clip.composition;
         match self {
             Self::Add {
@@ -303,7 +304,7 @@ impl LayerEdit {
                         .unwrap_or_else(|| format!("layer_{}", Uuid::new_v4().simple())),
                     asset_id: a.id.clone(),
                     asset_rel_path: a.rel_path.clone(),
-                    anchor_sec: clip.in_sec,
+                    anchor_sec,
                     layout,
                     extra: Default::default(),
                 });

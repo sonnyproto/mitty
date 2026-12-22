@@ -66,7 +66,7 @@ impl Serialize for CutReply {
         data.serialize_entry("act", &self.act)?;
         data.serialize_entry("revision", &self.state.revision)?;
         data.serialize_entry("cut", cut)?;
-        if let Some(track) = cut.subtitles.as_ref().or(self.sidecars.as_ref()) {
+        if let Some(track) = cut.subtitles.as_deref().or(self.sidecars.as_ref()) {
             data.serialize_entry("subtitles", track)?;
         }
         data.end()

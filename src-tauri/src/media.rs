@@ -1,4 +1,6 @@
 mod subtitle_render;
+mod waveform;
+pub use waveform::extract_waveform;
 
 use crate::{
     models::{CutTimeline, MediaKind, TimelineClip},
@@ -270,62 +272,6 @@ pub async fn generate_audio_proxy(src: &Path, dst: &Path) -> Result<(), String> 
         .await
         .map_err(|e| format!("audio proxy rename failed: {e}"))?;
     Ok(())
-}
-
-/// Extracts 64 normalized peak bars (0.05..1.0) for lightweight waveform rendering.
-pub async fn extract_waveform(src: &Path, bars: usize) -> Option<Vec<f32>> {
-    let out = quiet_cmd("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(src)
-        .args(["-vn", "-ac", "1", "-ar", "2000", "-f", "f32le", "-"])
-        .output()
-        .await
-        .ok()?;
-
-    if !out.status.success() || out.stdout.len() < 4 {
-        return None;
-    }
-
-    let sample_count = out.stdout.len() / 4;
-    if sample_count == 0 {
-        return None;
-    }
-
-    let mut peaks = vec![0.0f32; bars];
-    let step = (sample_count as f64 / bars as f64).max(1.0);
-    let mut max_peak = 0.001f32;
-
-    for (b, slot) in peaks.iter_mut().enumerate() {
-        let start = (b as f64 * step) as usize;
-        let end = (((b + 1) as f64 * step) as usize)
-            .min(sample_count)
-            .max(start + 1);
-        let mut local_max = 0.0f32;
-        for idx in start..end.min(sample_count) {
-            let offset = idx * 4;
-            let val = f32::from_le_bytes([
-                out.stdout[offset],
-                out.stdout[offset + 1],
-                out.stdout[offset + 2],
-                out.stdout[offset + 3],
-            ])
-            .abs();
-            if val.is_finite() && val > local_max {
-                local_max = val;
-            }
-        }
-        *slot = local_max;
-        if local_max > max_peak {
-            max_peak = local_max;
-        }
-    }
-
-    Some(
-        peaks
-            .into_iter()
-            .map(|p| ((p / max_peak).clamp(0.06, 1.0) * 100.0).round() / 100.0)
-            .collect(),
-    )
 }
 
 #[derive(

@@ -1,3 +1,4 @@
+import { indexClips, type ClipIndex } from "../timelineWindow.ts";
 import type { CutState, GainEnvelopes, PlaybackSpan, SubtitleCue, TimelineClip } from "../types";
 
 export interface CutCursor {
@@ -6,6 +7,8 @@ export interface CutCursor {
 }
 
 type Snapshot = CutState & CutCursor;
+export type IndexedCut = CutState & { clipIndex: ClipIndex };
+type IndexedSnapshot = IndexedCut & CutCursor;
 type Splice<T> = [index: number, remove: number, insert: T[]];
 
 interface Patch extends CutCursor {
@@ -41,8 +44,12 @@ function splice<T>(previous: T[], changes?: Splice<T>[]) {
   return next;
 }
 
-function applyUpdate(saved: Snapshot | undefined, update: CutUpdate): Snapshot | undefined {
-  if ("cut" in update) return update;
+function indexed(snapshot: Snapshot): IndexedSnapshot {
+  return { ...snapshot, clipIndex: indexClips(snapshot.cut.clips) };
+}
+
+function applyUpdate(saved: IndexedSnapshot | undefined, update: CutUpdate): IndexedSnapshot | undefined {
+  if ("cut" in update) return indexed(update);
   if (!saved) return;
   if ("unchanged" in update) return update.unchanged === saved.snapshot ? saved : undefined;
   if (update.base !== saved.snapshot || update.clipCount !== saved.cut.clips.length) return;
@@ -72,6 +79,7 @@ function applyUpdate(saved: Snapshot | undefined, update: CutUpdate): Snapshot |
   }
   return {
     ...saved, snapshot, revision, canUndo, canRedo, nativePlan, nativeAudioOnly,
+    clipIndex: saved.clipIndex.replace(clips, update.clips),
     cut: clips === saved.cut.clips ? saved.cut : { ...saved.cut, clips },
     subtitles: cues === saved.subtitles.cues ? saved.subtitles : { ...saved.subtitles, cues },
     playback: old.v1 === v1 && old.a1 === a1 && old.a2 === a2 && old.durationSec === durationSec
@@ -83,7 +91,7 @@ function applyUpdate(saved: Snapshot | undefined, update: CutUpdate): Snapshot |
 // displayed separately. A queued write uses the preceding acknowledgement
 // even if React has not rendered it yet.
 export class CutProjection {
-  private saved?: Snapshot;
+  private saved?: IndexedSnapshot;
 
   async receive(
     send: (cursor?: CutCursor) => Promise<CutUpdate>,
@@ -99,7 +107,7 @@ export class CutProjection {
       const full = await reload();
       if (!active() || this.saved !== saved) return;
       if (!("cut" in full)) throw new Error("Missing cut snapshot");
-      next = full;
+      next = indexed(full);
     }
     this.saved = next;
     return next;

@@ -59,7 +59,7 @@ fn original_intervals_resume_at_their_source_and_fade_offsets() {
     assert_eq!(
         spans[2],
         json!({"track":"v1","path":rt.root.join("take.mov"),
-        "start":3., "end":5., "source":2.25, "gain":[[3., 2./3.], [4., 1.], [5., 1.]]})
+        "start":3., "end":5., "source":2.25})
     );
     assert_eq!(spans[3]["track"], "a1");
     assert_eq!(spans[4]["track"], "a2");
@@ -77,6 +77,10 @@ fn original_intervals_resume_at_their_source_and_fade_offsets() {
     let state = json!(desktop);
     assert!(!state.to_string().contains(rt.root.to_str().unwrap()));
     assert!(state["cut"].get("nativePlan").is_none());
+    assert_eq!(
+        state["playback"]["envelopes"]["take"],
+        json!([[0., 0.], [3., 1.], [4., 1.]])
+    );
     assert!(state.get("nativeAudioOnly").is_none());
     if cfg!(target_os = "macos")
         && std::env::var("MITTY_DISABLE_NATIVE_PLAYBACK").as_deref() != Ok("1")
@@ -85,6 +89,44 @@ fn original_intervals_resume_at_their_source_and_fade_offsets() {
     } else {
         assert!(state.get("nativePlan").is_none());
     }
+}
+
+#[test]
+fn opacity_keeps_the_registered_plan_but_audio_and_mapping_changes_replace_it() {
+    let (_dir, rt, original) = fixture();
+    let key = register(&rt, &original).unwrap();
+    let mut cut = original.clone();
+    cut.clips[1].fade_in_sec = 0.5;
+    assert!(!needs_registration(&original, &cut, &[1]));
+    assert_eq!(register(&rt, &cut).unwrap(), key);
+    for i in [2, 3] {
+        let mut audio = cut.clone();
+        audio.clips[i].fade_in_sec = 0.25;
+        assert!(needs_registration(&original, &audio, &[1, i]));
+        assert_ne!(register(&rt, &audio).unwrap(), key);
+    }
+    cut.clips[1].fade_in_sec = 6.;
+    assert!(needs_registration(&original, &cut, &[1]));
+    assert!(register(&rt, &cut).is_none());
+    cut.clips[1].fade_in_sec = 0.;
+    cut.clips[1].in_sec += 0.25;
+    assert!(needs_registration(&original, &cut, &[1]));
+    assert_ne!(register(&rt, &cut).unwrap(), key);
+}
+
+#[test]
+fn interrupted_audio_resumes_the_original_gain_clock() {
+    let (_dir, rt, mut cut) = fixture();
+    cut.clips.remove(2); // Replace the bed with the interrupted pair.
+    cut.clips[0].track = "a1".into();
+    cut.clips[1].track = "a1".into();
+    let key = register(&rt, &cut).unwrap();
+    let message = open(&key).message(&rt).unwrap();
+    let payload: Value = serde_json::from_slice(message.as_bytes()).unwrap();
+    assert_eq!(
+        payload["spans"][2]["gain"],
+        json!([[3., 2. / 3.], [4., 1.], [5., 1.]])
+    );
 }
 
 #[test]

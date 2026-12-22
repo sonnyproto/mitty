@@ -1,5 +1,5 @@
 //! One edit engine for pointer/keyboard actions and the command line.
-use crate::models::{Asset, CutTimeline, MediaKind, TimelineClip};
+use crate::models::{Asset, ClipData, CutTimeline, MediaKind, TimelineClip};
 use mitty_timeline::{rounded, Timing};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -151,7 +151,7 @@ pub(crate) fn trim_sources<'a>(
         .collect())
 }
 
-fn validate_fades(c: &TimelineClip) -> Result<(), String> {
+pub(crate) fn validate_fades(c: &TimelineClip) -> Result<(), String> {
     let (start, end) = (c.fade_in_sec, c.fade_out_sec);
     if !start.is_finite() || !end.is_finite() || start < 0.0 || end < 0.0 {
         return Err(format!(
@@ -166,24 +166,27 @@ fn validate_fades(c: &TimelineClip) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_timing(c: &TimelineClip) -> Result<(), String> {
+    if c.duration_sec <= 0.0 || !c.duration_sec.is_finite() {
+        return Err(format!("invalid clip id, track, or duration: {}", c.id));
+    }
+    time(c.start_sec)?;
+    time(c.in_sec)?;
+    time(c.start_sec + c.duration_sec)?;
+    validate_fades(c)
+}
+
 pub fn validate(cut: &CutTimeline) -> Result<(), String> {
     if let Some(track) = &cut.subtitles {
         track.validate()?;
     }
     let mut ids = std::collections::HashSet::new();
     for c in &cut.clips {
-        if c.id.is_empty()
-            || !ids.insert(&c.id)
-            || !matches!(c.track.as_str(), "v1" | "a1" | "a2")
-            || c.duration_sec <= 0.0
-            || !c.duration_sec.is_finite()
+        if c.id.is_empty() || !ids.insert(&c.id) || !matches!(c.track.as_str(), "v1" | "a1" | "a2")
         {
             return Err(format!("invalid clip id, track, or duration: {}", c.id));
         }
-        time(c.start_sec)?;
-        time(c.in_sec)?;
-        time(c.start_sec + c.duration_sec)?;
-        validate_fades(c)?;
+        validate_timing(c)?;
         crate::project::check_relative(&c.asset_rel_path)?;
         c.composition.validate(&c.track)?;
     }
@@ -227,7 +230,7 @@ fn apply_with_durations(
     match edit {
         Edit::Subtitles { subtitles } => {
             subtitles.check_duration(cut)?;
-            cut.subtitles = Some((**subtitles).clone());
+            cut.subtitles = Some((**subtitles).clone().into());
         }
         Edit::Append { asset, at } => {
             let a = crate::project::find_asset(assets, asset)?;
@@ -249,24 +252,27 @@ fn apply_with_durations(
             // Keep source precision, including sub-second generated clips.
             let duration = a.duration_ms.filter(|n| *n > 0).unwrap_or(3000) as f64 / 1000.;
             for &track in tracks {
-                cut.clips.push(TimelineClip {
-                    extra: Default::default(),
-                    composition: Default::default(),
-                    id: match track {
-                        "v1" => format!("v_{key}"),
-                        "a1" => format!("a_{key}"),
-                        _ => key.clone(),
-                    },
-                    track: track.into(),
-                    link_id: (tracks.len() == 2).then(|| key.clone()),
-                    asset_id: a.id.clone(),
-                    asset_rel_path: a.rel_path.clone(),
-                    start_sec: rounded(start),
-                    in_sec: 0.,
-                    duration_sec: rounded(duration),
-                    fade_in_sec: 0.,
-                    fade_out_sec: 0.,
-                });
+                cut.clips.push(
+                    ClipData {
+                        extra: Default::default(),
+                        composition: Default::default(),
+                        id: match track {
+                            "v1" => format!("v_{key}"),
+                            "a1" => format!("a_{key}"),
+                            _ => key.clone(),
+                        },
+                        track: track.into(),
+                        link_id: (tracks.len() == 2).then(|| key.clone()),
+                        asset_id: a.id.clone(),
+                        asset_rel_path: a.rel_path.clone(),
+                        start_sec: rounded(start),
+                        in_sec: 0.,
+                        duration_sec: rounded(duration),
+                        fade_in_sec: 0.,
+                        fade_out_sec: 0.,
+                    }
+                    .into(),
+                );
             }
         }
         Edit::Layer { command } => command.apply(cut, assets)?,
@@ -282,6 +288,8 @@ fn apply_with_durations(
                 .ok_or_else(|| format!("clip not found: {clip}"))?;
             c.fade_in_sec = *fade_in_sec;
             c.fade_out_sec = *fade_out_sec;
+            // The full input passed validation. Only this clip's fades changed.
+            return validate_fades(c);
         }
         Edit::Split { clip, at } => {
             let at = time(*at)?;
@@ -350,7 +358,10 @@ fn apply_with_durations(
                     _ => unreachable!(),
                 }
                 c.set_timing(timing);
+                validate_timing(c)?;
             }
+            // Clip IDs, sources, compositions and authored S1 are unchanged.
+            return Ok(());
         }
     }
     validate(cut)

@@ -216,6 +216,109 @@ pub fn cut_text(cut: &CutTimeline) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| format!("failed to encode cut.yaml: {e}"))
 }
 
+/// Byte offsets are valid only for the block sequence emitted by our writer.
+/// External YAML stays opaque, even if its header looks like ours.
+pub(crate) struct CutYaml {
+    pub text: String,
+    offsets: Option<Vec<usize>>,
+}
+
+impl CutYaml {
+    pub fn external(text: String) -> Self {
+        Self {
+            text,
+            offsets: None,
+        }
+    }
+
+    pub fn generated(text: String, cut: &CutTimeline) -> Self {
+        let offsets = Self::clip_offsets(&text, cut);
+        Self { text, offsets }
+    }
+
+    pub fn indexed(&self) -> bool {
+        self.offsets.is_some()
+    }
+
+    fn clip_offsets(text: &str, cut: &CutTimeline) -> Option<Vec<usize>> {
+        let (_, body) = text.split_once("\nversion: 1\nclips:\n")?;
+        let start = text.len() - body.len();
+        let end = if cut.subtitles.is_some() {
+            start + body.find("\nsubtitles:\n")? + 1
+        } else {
+            text.len()
+        };
+        // Only list items at column zero are clips. Nested layers and block
+        // scalars have leading spaces. Verify each touched range before reuse.
+        let mut offsets = Vec::with_capacity(cut.clips.len() + 1);
+        offsets.extend(
+            text[start - 1..end]
+                .match_indices("\n- ")
+                .map(|(i, _)| start + i),
+        );
+        if offsets.len() != cut.clips.len() || offsets.first() != Some(&start) {
+            return None;
+        }
+        offsets.push(end);
+        Some(offsets)
+    }
+
+    pub fn edited(&self, before: &CutTimeline, after: &CutTimeline) -> Result<Self, String> {
+        if let Some(patched) = self.patch(before, after) {
+            return Ok(patched);
+        }
+        Ok(Self::generated(cut_text(after)?, after))
+    }
+
+    fn patch(&self, before: &CutTimeline, after: &CutTimeline) -> Option<Self> {
+        let old = self.offsets.as_ref()?;
+        if before.clips.len() != after.clips.len() || !before.shares_metadata(after) {
+            return None;
+        }
+        let mut changes = Vec::new();
+        let mut len = self.text.len();
+        for (i, (a, b)) in before.clips.iter().zip(&after.clips).enumerate() {
+            if a.shares_data(b) {
+                continue;
+            }
+            if changes.len() == 16 || a.id != b.id {
+                return None;
+            }
+            let range = old[i]..old[i + 1];
+            let original = serde_yaml::to_string(std::slice::from_ref(a)).ok()?;
+            if self.text.get(range.clone())? != original {
+                return None;
+            }
+            let replacement = serde_yaml::to_string(std::slice::from_ref(b)).ok()?;
+            len = len - range.len() + replacement.len();
+            changes.push((i, range, replacement));
+        }
+        let mut text = String::with_capacity(len);
+        let mut offsets = Vec::with_capacity(old.len());
+        let mut cursor = 0;
+        for (i, range, replacement) in changes {
+            offsets.extend(
+                old[offsets.len()..=i]
+                    .iter()
+                    .map(|&n| text.len() + n - cursor),
+            );
+            text.push_str(&self.text[cursor..range.start]);
+            text.push_str(&replacement);
+            cursor = range.end;
+        }
+        offsets.extend(
+            old[offsets.len()..]
+                .iter()
+                .map(|&n| text.len() + n - cursor),
+        );
+        text.push_str(&self.text[cursor..]);
+        Some(Self {
+            text,
+            offsets: Some(offsets),
+        })
+    }
+}
+
 fn list_subdirs(dir: &Path) -> Vec<String> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
@@ -316,5 +419,107 @@ pub fn discover_structure(project_root: &Path, asset_rel_paths: &[String]) -> Pr
         props: props.into_iter().collect(),
         episodes,
         has_unsorted,
+    }
+}
+
+#[cfg(test)]
+mod cut_yaml_tests {
+    use super::*;
+    use crate::edit::{self, Edge, Edit};
+    use serde_json::json;
+
+    fn linked_cut() -> CutTimeline {
+        serde_json::from_value(json!({
+            "notes": "version: 1\nclips:\n- multiline 🎥",
+            "clips": [
+                {"id":"v","track":"v1","linkId":"pair","assetId":"shot","assetRelPath":"x.mov",
+                 "startSec":0.,"inSec":0.,"durationSec":3.,
+                 "composition":{"layers":[{"id":"mark","assetId":"logo","assetRelPath":"logo.png",
+                                            "custom":"\n- layer\nsubtitles:\n"}]},
+                 "custom":{"name":"猫\n- marker\n","arr":[1,2,3]}},
+                {"id":"other","track":"a2","assetId":"sound","assetRelPath":"x.wav",
+                 "startSec":0.,"inSec":0.,"durationSec":5.},
+                {"id":"a","track":"a1","linkId":"pair","assetId":"shot","assetRelPath":"x.mov",
+                 "startSec":0.5,"inSec":0.5,"durationSec":3.,"note":"\n- final\n"}
+            ],
+            "subtitles":{"cues":[{"id":"c","startSec":0.,"endSec":1.,"text":"第一行\n- second\nsubtitles:"}]}
+        })).unwrap()
+    }
+
+    #[test]
+    fn indexed_clips_match_full_yaml_across_offset_changes_and_linked_edits() {
+        let mut cut = linked_cut();
+        let mut yaml = CutYaml::generated(cut_text(&cut).unwrap(), &cut);
+        for edit in [
+            Edit::Fade {
+                clip: "v".into(),
+                fade_in_sec: 0.123,
+                fade_out_sec: 0.5,
+            },
+            Edit::Move {
+                clip: "a".into(),
+                to: 127.125,
+                solo: false,
+            },
+            Edit::Trim {
+                clip: "v".into(),
+                edge: Edge::Left,
+                delta: 1.75,
+                solo: false,
+            },
+            Edit::Trim {
+                clip: "a".into(),
+                edge: Edge::Right,
+                delta: -0.75,
+                solo: true,
+            },
+            Edit::Fade {
+                clip: "v".into(),
+                fade_in_sec: 0.,
+                fade_out_sec: 0.,
+            },
+        ] {
+            let mut next = cut.clone();
+            edit::apply(&mut next, &edit, &[]).unwrap();
+            assert!(next.shares_metadata(&cut));
+            assert!(next.clips[1].shares_data(&cut.clips[1]));
+            assert_eq!(
+                next.clips[2].shares_data(&cut.clips[2]),
+                matches!(edit, Edit::Fade { .. })
+            );
+            yaml = yaml.patch(&cut, &next).expect("eligible clip edit");
+            assert_eq!(yaml.text, cut_text(&next).unwrap());
+            assert_eq!(yaml.offsets, CutYaml::clip_offsets(&yaml.text, &next));
+            let disk = parse_cut(Path::new("cut.yaml"), &yaml.text).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&disk).unwrap(),
+                serde_json::to_vec(&next).unwrap()
+            );
+            cut = next;
+        }
+    }
+
+    #[test]
+    fn uncertain_or_structural_changes_use_the_normal_writer() {
+        let cut = linked_cut();
+        let text = cut_text(&cut).unwrap();
+        let mut next = cut.clone();
+        next.clips[0].fade_in_sec = 1.;
+        let external = CutYaml::external(text.clone());
+        assert!(external.patch(&cut, &next).is_none());
+        let mut yaml = CutYaml::generated(text, &cut);
+        let mut structural = cut.clone();
+        structural.clips.swap(0, 1);
+        assert!(yaml.patch(&cut, &structural).is_none());
+        structural = cut.clone();
+        structural.subtitles = None;
+        assert!(yaml.patch(&cut, &structural).is_none());
+        // Simulate an offset mismatch. Never splice unverified bytes.
+        yaml.offsets.as_mut().unwrap()[1] -= 1;
+        assert!(yaml.patch(&cut, &next).is_none());
+        assert_eq!(
+            yaml.edited(&cut, &next).unwrap().text,
+            cut_text(&next).unwrap()
+        );
     }
 }

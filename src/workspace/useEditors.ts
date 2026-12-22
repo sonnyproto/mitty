@@ -3,8 +3,9 @@ import { api } from "../api";
 import { saving, type Edit } from "../control";
 import { actPath } from "../storyTree";
 import { useSubtitleCatalog } from "../subtitles";
-import type { Asset, CutHistoryDirection, CutState, CutTarget } from "../types";
-import { CutProjection, type CutCursor } from "./cutSync";
+import type { Asset, CutHistoryDirection, CutTarget } from "../types";
+import { indexClips } from "../timelineWindow";
+import { CutProjection, type CutCursor, type IndexedCut } from "./cutSync";
 import type { Navigation } from "./useNavigation";
 import type { Project } from "./useProject";
 
@@ -12,12 +13,13 @@ type ReportError = (message: string) => void;
 
 export function useCut({ projectRoot, memory, isCurrent }: Project, { activeEpisode, nav }: Navigation, setErrorBanner: ReportError) {
   const { defaultStyle } = useSubtitleCatalog();
-  const emptyCut = useMemo<CutState>(() => ({
+  const emptyCut = useMemo<IndexedCut>(() => ({
+    clipIndex: indexClips([]),
     cut: { version: 1, clips: [] }, layers: {}, highlights: {},
     playback: { durationSec: 0, v1: [], a1: [], a2: [] },
     subtitles: { style: defaultStyle, cues: [] }, canUndo: false, canRedo: false,
   }), [defaultStyle]);
-  const [timeline, setTimeline] = useState<{ projection: CutProjection; state: CutState } | null>(null);
+  const [timeline, setTimeline] = useState<{ projection: CutProjection; state: IndexedCut } | null>(null);
   const cutTarget = useMemo<CutTarget>(() => nav.kind === "cut" ? nav :
     nav.kind === "act" ? { scope: "act", act: nav.act } : { scope: "original" }, [nav]);
   const cutKey = JSON.stringify([projectRoot, activeEpisode?.id, activeEpisode?.implicitRoot, cutTarget.scope, cutTarget.act,
@@ -32,7 +34,7 @@ export function useCut({ projectRoot, memory, isCurrent }: Project, { activeEpis
     current.current = projection;
     return () => { current.current = null; cutRead.current++; };
   }, [projection]);
-  const publish = useCallback((state: CutState) => {
+  const publish = useCallback((state: IndexedCut) => {
     if (current.current !== projection) return;
     setTimeline(prev => prev?.projection === projection && prev.state === state ? prev : { projection, state });
   }, [projection]);

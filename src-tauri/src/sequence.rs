@@ -218,10 +218,8 @@ pub(crate) fn assemble(
         }
         start += duration;
     }
-    assembled.subtitles = Some(captions);
-    assembled
-        .extra
-        .insert("sections".to_owned(), json!(sections));
+    assembled.subtitles = Some(Arc::new(captions));
+    Arc::make_mut(&mut assembled.extra).insert("sections".to_owned(), json!(sections));
     edit::validate(&assembled)?;
     Ok(assembled)
 }

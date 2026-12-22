@@ -37,6 +37,21 @@ struct Plan {
     spans: Vec<Span>,
 }
 
+// The monitor has already ruled out structural and composition changes.
+// V1 fades are drawn above the native surface. Only changes to its source
+// clock, visibility or validity can affect the AVFoundation plan.
+pub(crate) fn needs_registration(old: &CutTimeline, cut: &CutTimeline, changed: &[usize]) -> bool {
+    changed.iter().any(|&i| {
+        let a = &old.clips[i];
+        let b = &cut.clips[i];
+        b.track != "v1"
+            || a.start_sec != b.start_sec
+            || a.in_sec != b.in_sec
+            || a.duration_sec != b.duration_sec
+            || edit::validate_fades(a).is_ok() != edit::validate_fades(b).is_ok()
+    })
+}
+
 impl Plan {
     fn build(
         rt: &ProjectRuntime,
@@ -94,12 +109,15 @@ impl Plan {
                     start,
                     end,
                     source: clip.in_sec + (start - clip.start_sec),
-                    gain: playback
-                        .envelopes
-                        .get(&clip.id)
-                        .map_or_else(Vec::new, |points| {
-                            span_envelope(points, clip.start_sec, start, end)
-                        }),
+                    gain: match track {
+                        "v1" => Vec::new(),
+                        _ => playback
+                            .envelopes
+                            .get(&clip.id)
+                            .map_or_else(Vec::new, |points| {
+                                span_envelope(points, clip.start_sec, start, end)
+                            }),
+                    },
                 });
             }
         }
