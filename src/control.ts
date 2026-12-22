@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import type { ActSection, Asset, BucketKind, LibraryTab, LibraryKind, CutTarget, Placement, ResolvedLayer, SubtitleTrack } from "./types";
+import type { ActSection, Asset, BucketKind, LibraryTab, LibraryKind, CutTarget, Placement, ProjectStructure, ResolvedLayer, SubtitleTrack } from "./types";
 
 export type LayerEdit = { clip: string; id: string } & (
   | { action: "add" | "replace"; asset: string }
@@ -30,7 +30,7 @@ export interface Renamed {
 export type WindowAction = (
   | { type: "state" | "recent" | "close" | "quit" | "dismiss" }
   | { type: "prepare"; root: string; writes: boolean }
-  | { type: "refresh"; root: string; rename?: Renamed; memory?: boolean }
+  | { type: "refresh"; root: string; rename?: Renamed; memory?: boolean; structure?: ProjectStructure }
   | { type: "open"; path: string; create: boolean }
   | { type: "forget"; path: string }
   | { type: "expand" | "collapse"; memory?: string; library?: LibraryKind }

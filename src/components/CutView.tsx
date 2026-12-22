@@ -26,6 +26,7 @@ import { useVideoPreview, VideoPlayButton } from "./VideoPreview";
 import { CutSourceBin, useBinVoice } from "./CutSourceBin";
 import { clipDragPreview, dragSnapshot, type DragEdit } from "../clipDrag";
 import { useCutAudio, useCutClock } from "../cutPlayback";
+import { useNativePlayback } from "../nativePlayback";
 import { activeCues } from "../subtitles";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleInspector, SubtitleLane, useSubtitleEditor } from "./SubtitleEditor";
@@ -55,7 +56,7 @@ function cutDuration(cut: CutTimeline) {
 export function CutView({
   episode,
   assets,
-  state: { cut: savedCut, playback, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
+  state: { cut: savedCut, playback, nativePlan, nativeAudioOnly = false, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
   target,
   onOpenAct,
   onReorder,
@@ -79,6 +80,10 @@ export function CutView({
     advance(time);
   }, []);
   const [isPlaying, setIsPlaying] = useState(false);
+  const rewind = useCallback(() => {
+    setIsPlaying(false);
+    setPlayhead(0);
+  }, [setPlayhead]);
   const video = useVideoPreview(assets);
   const playVideo = (asset: Asset) => {
     setIsPlaying(false);
@@ -163,9 +168,15 @@ export function CutView({
     if (asset?.mediaKind === "video") return videoSourceUrl(asset);
     return asset?.mediaKind === "audio" ? audioUrl(asset.audioFile) : null;
   }
-  const a1Clock = useCutAudio(a1Ref, activeA1, audioSource(activeA1), isPlaying, playhead, seek);
-  const a2Clock = useCutAudio(a2Ref, activeA2, audioSource(activeA2), isPlaying, playhead, seek);
-  useCutClock(isPlaying, seek, playhead, contentDuration, a1Ref, activeA1, a2Ref, activeA2, advance, setIsPlaying);
+  // Drag previews have a tentative plan. On layered cuts the native mixer
+  // stays active while the muted DOM compositor draws and edits the picture.
+  const previewInWebView = !!preview || (!!selectedLayer && !nativeAudioOnly);
+  const native = useNativePlayback(previewInWebView ? undefined : nativePlan, nativeAudioOnly,
+    playhead, isPlaying, seek, contentDuration, advance, rewind);
+  const webPlaying = !native.active && isPlaying;
+  const a1Clock = useCutAudio(a1Ref, activeA1, native.active ? null : audioSource(activeA1), webPlaying, playhead, seek);
+  const a2Clock = useCutAudio(a2Ref, activeA2, native.active ? null : audioSource(activeA2), webPlaying, playhead, seek);
+  useCutClock(webPlaying, seek, playhead, contentDuration, a1Ref, activeA1, a2Ref, activeA2, advance, setIsPlaying);
 
   // Act bins include the selected act and shared references. The original
   // timeline keeps its project-wide source bin for existing edits.
@@ -225,7 +236,7 @@ export function CutView({
   function monitorState() {
     const el = monitorRef.current;
     return el ? {
-      time: el.currentTime, paused: el.paused, readyState: el.readyState, seeking: el.seeking,
+      time: el.currentTime, paused: el.paused, muted: el.muted, readyState: el.readyState, seeking: el.seeking,
       videoWidth: el.videoWidth, videoHeight: el.videoHeight, error: el.error?.code ?? null,
     } : null;
   }
@@ -239,6 +250,7 @@ export function CutView({
       sections,
       clips: cut.clips.map(c => c.id),
       selectedLayerId: selectedLayer?.id ?? null,
+      backend: native.picture ? "native" : native.active ? "native-audio" : "webview", native: native.state(),
       audio: { a1: a1Clock.state(), a2: a2Clock.state() },
       monitor: monitorState(), videoOpacity,
       layers,
@@ -273,7 +285,7 @@ export function CutView({
         }
         case "play": startPlayback(); break;
         case "pause": setIsPlaying(false); break;
-        case "stop": setIsPlaying(false); setPlayhead(0); break;
+        case "stop": rewind(); break;
         case "seek": {
           if (!Number.isFinite(cmd.at) || cmd.at < 0 || cmd.at > totalDuration) throw new Error("playhead outside the timeline");
           setPlayhead(cmd.at);
@@ -400,7 +412,7 @@ export function CutView({
     const solo = e.altKey;
     const snapshot = dragSnapshot(savedCut, clip, assetMap);
     const showPreview = (cut: CutTimeline) => setDragView({ base: savedCut, id: clip.id, cut });
-    const drag = clipDragPreview(savedCut, edit => api.previewClipDrag(snapshot, edit), showPreview);
+    const drag = clipDragPreview(savedCut, edit => api.previewClipDrag(snapshot, edit, target), showPreview);
     let edit: DragEdit | null = null;
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
@@ -489,10 +501,12 @@ export function CutView({
     Math.ceil(playhead * scale) + 6);
 
   return (
-    <div className={`cut-layout${assembled ? " is-assembled" : ""}${grouped ? " is-grouped" : ""}`}>
+    <div className={`cut-layout${assembled ? " is-assembled" : ""}${grouped ? " is-grouped" : ""}${native.picture ? " is-native" : ""}`}>
       {video.dialog}
-      <audio ref={a1Ref} style={{ display: "none" }} />
-      <audio ref={a2Ref} style={{ display: "none" }} />
+      {!native.active && <>
+        <audio ref={a1Ref} style={{ display: "none" }} />
+        <audio ref={a2Ref} style={{ display: "none" }} />
+      </>}
 
       {/* Upper stage: source bin + 16:9 monitor */}
       <div className="cut-upper">
@@ -516,11 +530,13 @@ export function CutView({
         )}
         <div className="cut-monitor-area">
           <div className="cut-monitor-space">
-            <div className="cut-monitor-frame">
-              {activeV1 ? (
+            <div className="cut-monitor-frame" ref={native.frame}>
+              {native.picture ? (
+                <div className="cut-native-fade" style={{ opacity: native.ready ? 1 - videoOpacity : 1 }} />
+              ) : activeV1 ? (
                 <LayerStack shot={activeV1} layers={layers} assets={assetMap} selected={selectedLayer}
                   opacity={videoOpacity} monitorRef={monitorRef}
-                  select={selectLayer} edit={editLayer} playhead={playhead} playing={isPlaying} />
+                  select={selectLayer} edit={editLayer} playhead={playhead} playing={isPlaying && (!native.active || native.ready)} />
               ) : <div className="cut-monitor-blank">
                 {!cut.clips.length ? (assembled ? "Choose an act to start editing" : "Add a clip to the timeline") : ""}
               </div>}

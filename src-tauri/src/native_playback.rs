@@ -1,0 +1,357 @@
+//! Bind the monitor's visible intervals to indexed originals in the open project.
+//! Only an opaque, short-lived key crosses the IPC boundary. Transport and layout
+//! changes never reopen files or rebuild the composition.
+use crate::{
+    db::SourceRevision,
+    edit, layers, media,
+    models::{CutTimeline, MediaKind, PlaybackPlan},
+    worker::ProjectRuntime,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{hash_map::Entry, HashMap, VecDeque},
+    ffi::CString,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Span {
+    #[serde(skip)]
+    asset_id: String,
+    track: &'static str,
+    start: f64,
+    end: f64,
+    source: f64,
+    clip_start: f64,
+    clip_duration: f64,
+    fade_in: f64,
+    fade_out: f64,
+}
+
+#[derive(PartialEq)]
+struct Plan {
+    audio_only: bool,
+    duration: f64,
+    sources: HashMap<String, SourceRevision>,
+    spans: Vec<Span>,
+}
+
+impl Plan {
+    fn build(
+        rt: &ProjectRuntime,
+        cut: &CutTimeline,
+        playback: &PlaybackPlan,
+        layers: &layers::ShotLayers,
+    ) -> Option<Self> {
+        if playback.duration_sec <= 0. || edit::validate(cut).is_err() {
+            return None;
+        }
+        // Keep one native clock for both audio lanes when the WebView must
+        // render V1. Omit the entire video track, including any simple shots.
+        let audio_only = layers.values().any(|stack| {
+            !matches!(&stack[..], [layer] if layer.x == 50. && layer.y == 50. && layer.scale == 100.
+                && media::classify_media(Path::new(&layer.asset_rel_path)) == Some(MediaKind::Video))
+        });
+        if audio_only && playback.a1.is_empty() && playback.a2.is_empty() {
+            return None;
+        }
+        let mut sources = HashMap::new();
+        for clip in &cut.clips {
+            if audio_only && clip.track == "v1" {
+                if crate::models::asset_id_for_rel_path(&clip.asset_rel_path) != clip.asset_id {
+                    return None;
+                }
+                continue;
+            }
+            let asset = match sources.entry(clip.asset_id.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let asset = rt.original_revision(entry.key())?;
+                    entry.insert(asset)
+                }
+            };
+            if asset.rel_path != clip.asset_rel_path
+                || (clip.track == "v1" && asset.kind != MediaKind::Video)
+            {
+                return None;
+            }
+        }
+        let mut spans = Vec::new();
+        for (track, intervals) in [
+            ("v1", &playback.v1),
+            ("a1", &playback.a1),
+            ("a2", &playback.a2),
+        ] {
+            if audio_only && track == "v1" {
+                continue;
+            }
+            for &(start, end, index) in intervals {
+                let clip = &cut.clips[index];
+                spans.push(Span {
+                    asset_id: clip.asset_id.clone(),
+                    track,
+                    start,
+                    end,
+                    source: clip.in_sec + (start - clip.start_sec),
+                    clip_start: clip.start_sec,
+                    clip_duration: clip.duration_sec,
+                    fade_in: clip.fade_in_sec,
+                    fade_out: clip.fade_out_sec,
+                });
+            }
+        }
+        Some(Self {
+            audio_only,
+            duration: playback.duration_sec,
+            sources,
+            spans,
+        })
+    }
+
+    // Resolve every distinct original only once, immediately before AVFoundation
+    // opens it. A watcher may still have an old revision in the index.
+    fn open(&self, rt: &ProjectRuntime, command: &Command) -> Option<CString> {
+        #[derive(Serialize)]
+        struct ResolvedSpan<'a> {
+            #[serde(flatten)]
+            timing: &'a Span,
+            path: &'a Path,
+        }
+
+        #[derive(Serialize)]
+        struct Open<'a> {
+            #[serde(flatten)]
+            command: &'a Command,
+            #[serde(rename = "audioOnly")]
+            audio_only: bool,
+            duration: f64,
+            spans: Vec<ResolvedSpan<'a>>,
+        }
+
+        let mut paths = HashMap::new();
+        for (id, source) in &self.sources {
+            let path = rt.indexed_original(id, source)?;
+            paths.insert(id, path);
+        }
+        let spans = self
+            .spans
+            .iter()
+            .map(|timing| ResolvedSpan {
+                timing,
+                path: &paths[&timing.asset_id],
+            })
+            .collect();
+        encode(&Open {
+            command,
+            audio_only: self.audio_only,
+            duration: self.duration,
+            spans,
+        })
+    }
+}
+
+// A refetch of unchanged intervals should not interrupt playback. Keep a few
+// outstanding snapshots for overlapping UI requests, scoped to one runtime.
+#[derive(Default)]
+pub(crate) struct Plans(Mutex<VecDeque<(String, Arc<Plan>)>>);
+
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Registration {
+    native_plan: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    native_audio_only: bool,
+}
+
+impl Plans {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn register(
+        &self,
+        rt: &ProjectRuntime,
+        cut: &CutTimeline,
+        playback: &PlaybackPlan,
+        layers: &layers::ShotLayers,
+    ) -> Option<Registration> {
+        if std::env::var_os("MITTY_DISABLE_NATIVE_PLAYBACK").as_deref() == Some("1".as_ref()) {
+            return None;
+        }
+        let plan = Plan::build(rt, cut, playback, layers)?;
+        Some(Registration {
+            native_audio_only: plan.audio_only,
+            native_plan: self.store(plan)?,
+        })
+    }
+
+    fn store(&self, plan: Plan) -> Option<String> {
+        let mut plans = self.0.lock().ok()?;
+        let entry = match plans.iter().position(|(_, old)| **old == plan) {
+            Some(index) => plans.remove(index)?,
+            None => (uuid::Uuid::new_v4().to_string(), Arc::new(plan)),
+        };
+        let key = entry.0.clone();
+        plans.push_front(entry);
+        plans.truncate(4);
+        Some(key)
+    }
+
+    fn get(&self, key: &str) -> Option<Arc<Plan>> {
+        self.0
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(id, _)| id == key)
+            .map(|(_, plan)| plan.clone())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Command {
+    Open {
+        #[serde(skip_serializing)]
+        plan: String,
+        session: String,
+        rect: Rect,
+        time: f64,
+        playing: bool,
+        seq: u64,
+    },
+    Rect {
+        session: String,
+        rect: Rect,
+    },
+    Transport {
+        session: String,
+        time: f64,
+        playing: bool,
+        seq: u64,
+        #[serde(default = "seek_by_default")]
+        seek: bool,
+    },
+    Close {
+        session: String,
+    },
+}
+
+fn seek_by_default() -> bool {
+    true
+}
+
+fn encode(value: &impl Serialize) -> Option<CString> {
+    CString::new(serde_json::to_vec(value).ok()?).ok()
+}
+
+impl Command {
+    fn message(&self, rt: &ProjectRuntime) -> Option<CString> {
+        match self {
+            Self::Open { rect, .. } | Self::Rect { rect, .. }
+                if rect.width < 0. || rect.height < 0. =>
+            {
+                return None;
+            }
+            Self::Open { time, .. } | Self::Transport { time, .. } if *time < 0. => return None,
+            _ => (),
+        }
+        match self {
+            Self::Open { plan, .. } => rt.native_plans.get(plan)?.open(rt, self),
+            _ => encode(self),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod mac {
+    use super::*;
+    use crate::AppState;
+    use std::{
+        cell::RefCell,
+        ffi::{c_char, c_void, CStr},
+    };
+    use tauri::{AppHandle, Emitter, Manager, State, Webview};
+
+    extern "C" {
+        fn mitty_player_command(
+            webview: *mut c_void,
+            json: *const c_char,
+            callback: extern "C" fn(*const c_char),
+        );
+    }
+
+    // The native player and its callbacks all live on the main thread.
+    thread_local! {
+        static EVENTS: RefCell<Option<AppHandle>> = const { RefCell::new(None) };
+    }
+
+    extern "C" fn event(json: *const c_char) {
+        // SAFETY: the player lends a NUL-terminated UTF-8 buffer for this call.
+        let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
+        if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(bytes) {
+            EVENTS.with_borrow(|app| {
+                if let Some(app) = app {
+                    let _ = app.emit("native-playback", payload);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn shutdown(app: &AppHandle) {
+        let _ = app.run_on_main_thread(|| {
+            if EVENTS.take().is_some() {
+                // SAFETY: shutdown is the only operation accepting a null view.
+                unsafe {
+                    mitty_player_command(
+                        std::ptr::null_mut(),
+                        c"{\"op\":\"shutdown\"}".as_ptr(),
+                        event,
+                    )
+                };
+            }
+        });
+    }
+
+    #[tauri::command]
+    pub(crate) fn native_playback(
+        webview: Webview,
+        state: State<'_, AppState>,
+        command: Command,
+    ) -> Result<(), String> {
+        let rt = state.current_runtime().ok_or("No open project")?;
+        let message = command
+            .message(&rt)
+            .ok_or("Playback plan or source changed")?;
+        let app = webview.app_handle().clone();
+        webview
+            .with_webview(move |view| {
+                if !app
+                    .state::<AppState>()
+                    .current_runtime()
+                    .is_some_and(|current| Arc::ptr_eq(&current, &rt))
+                {
+                    return;
+                }
+                EVENTS.set(Some(app));
+                // SAFETY: Tauri lends the WKWebView on the main thread. The native
+                // bridge reads the message synchronously and retains its own data.
+                unsafe { mitty_player_command(view.inner(), message.as_ptr(), event) };
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use mac::shutdown;
+
+#[cfg(test)]
+mod tests;

@@ -98,7 +98,10 @@ fn parse_subtitles(raw: &str) -> Result<Box<crate::subtitles::SubtitleTrack>, St
 impl Edit {
     pub fn needs_assets(&self) -> bool {
         match self {
-            Self::Append { .. } | Self::Trim { .. } => true,
+            Self::Append { .. }
+            | Self::Trim {
+                edge: Edge::Right, ..
+            } => true,
             Self::Layer { command } => command.source().is_some(),
             _ => false,
         }
@@ -128,6 +131,24 @@ fn selected<'a>(cut: &'a CutTimeline, id: &str) -> Result<&'a TimelineClip, Stri
 
 fn same_group(a: &TimelineClip, b: &TimelineClip) -> bool {
     a.id == b.id || (a.link_id.is_some() && a.link_id == b.link_id)
+}
+
+fn drag_affects(selected: &TimelineClip, candidate: &TimelineClip, solo: bool) -> bool {
+    selected.id == candidate.id || (!solo && same_group(selected, candidate))
+}
+
+pub(crate) fn trim_sources<'a>(
+    cut: &'a CutTimeline,
+    clip: &str,
+    solo: bool,
+) -> Result<std::collections::BTreeSet<&'a str>, String> {
+    let sel = selected(cut, clip)?;
+    Ok(cut
+        .clips
+        .iter()
+        .filter(|candidate| drag_affects(sel, candidate, solo))
+        .map(|candidate| candidate.asset_id.as_str())
+        .collect())
 }
 
 fn validate_fades(c: &TimelineClip) -> Result<(), String> {
@@ -312,7 +333,7 @@ fn apply_with_durations(
         Edit::Move { clip, solo, .. } | Edit::Trim { clip, solo, .. } => {
             let sel = selected(cut, clip)?.clone();
             for c in &mut cut.clips {
-                if c.id != *clip && (*solo || !same_group(&sel, c)) {
+                if !drag_affects(&sel, c, *solo) {
                     continue;
                 }
                 let mut timing = c.timing();

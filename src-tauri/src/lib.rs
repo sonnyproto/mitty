@@ -14,6 +14,8 @@ mod manifest;
 mod media;
 mod memory;
 mod models;
+#[cfg(any(target_os = "macos", test))]
+mod native_playback;
 mod pty;
 mod sequence;
 mod subtitles;
@@ -469,17 +471,22 @@ struct DesktopCutState {
     state: CutState,
     layers: layers::ShotLayers,
     playback: models::PlaybackPlan,
+    #[cfg(target_os = "macos")]
+    #[serde(flatten)]
+    native: Option<native_playback::Registration>,
     subtitles: subtitles::SubtitleTrack,
     highlights: subtitles::HighlightMap,
 }
 
 impl DesktopCutState {
-    fn new(root: &std::path::Path, state: CutState) -> Self {
+    fn new(rt: &ProjectRuntime, state: CutState) -> Self {
         let playback = state.cut.playback_plan();
-        let subtitles = subtitles::effective_with_playback(root, &state.cut, Some(&playback));
+        let subtitles = subtitles::effective_with_playback(&rt.root, &state.cut, Some(&playback));
         let highlights = subtitles::track_highlights(&subtitles);
         let layers = layers::for_monitor(&state.cut);
         Self {
+            #[cfg(target_os = "macos")]
+            native: rt.native_plans.register(rt, &state.cut, &playback, &layers),
             state,
             subtitles,
             highlights,
@@ -514,7 +521,7 @@ fn get_cut(
     } else {
         history.read(&target.editable_path(&rt.root, &ep)?)?
     };
-    Ok(DesktopCutState::new(&rt.root, state))
+    Ok(DesktopCutState::new(&rt, state))
 }
 
 #[tauri::command]
@@ -530,7 +537,7 @@ fn step_cut_history(
     let ep = project::episode(&rt.structure()?, Some(&episode_id))?;
     let target = sequence::Target::new(&ep, Some(scope), act.as_deref())?;
     let state = history.step(&rt.root, &target.editable_path(&rt.root, &ep)?, direction)?;
-    Ok(DesktopCutState::new(&rt.root, state))
+    Ok(DesktopCutState::new(&rt, state))
 }
 
 #[tauri::command]
@@ -557,6 +564,41 @@ fn save_cut(
     Ok(())
 }
 
+// One preflight for a right-edge gesture with unknown source lengths.
+// Resolve against the open project's cut, using the same assets as commit.
+#[tauri::command]
+async fn resolve_trim_durations(
+    episode_id: String,
+    scope: sequence::Scope,
+    act: Option<String>,
+    edit: edit::Edit,
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, u64>, String> {
+    if !matches!(
+        edit,
+        edit::Edit::Trim {
+            edge: edit::Edge::Right,
+            ..
+        }
+    ) {
+        return Err("expected a right trim".into());
+    }
+    let rt = state.current_runtime().ok_or("no active project")?;
+    let ep = project::episode(&rt.structure()?, Some(&episode_id))?;
+    let target = sequence::Target::new(&ep, Some(scope), act.as_deref())?;
+    let assets = rt.edit_assets(&ep, &target, &edit).await?;
+    if !state
+        .current_runtime()
+        .is_some_and(|current| Arc::ptr_eq(&current, &rt))
+    {
+        return Err("active project changed".into());
+    }
+    Ok(assets
+        .into_iter()
+        .filter_map(|a| a.duration_ms.map(|ms| (a.id, ms)))
+        .collect())
+}
+
 #[tauri::command]
 async fn edit_cut(
     episode_id: String,
@@ -577,7 +619,7 @@ async fn edit_cut(
         }
         edit::apply(cut, &edit, &assets)
     })?;
-    Ok(DesktopCutState::new(&rt.root, state))
+    Ok(DesktopCutState::new(&rt, state))
 }
 
 #[tauri::command]
@@ -850,6 +892,18 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_page_load(|_webview, _page| {
+            #[cfg(target_os = "macos")]
+            if matches!(_page.event(), tauri::webview::PageLoadEvent::Started) {
+                native_playback::shutdown(_webview.app_handle());
+            }
+        })
+        .on_window_event(|_window, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::WindowEvent::Destroyed) {
+                native_playback::shutdown(_window.app_handle());
+            }
+        })
         .register_uri_scheme_protocol("mitty", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();
             serve_media(state.current_runtime(), request)
@@ -869,9 +923,12 @@ pub fn run() {
             location_tags,
             order_acts,
             get_cut,
+            #[cfg(target_os = "macos")]
+            native_playback::mac::native_playback,
             save_cut,
             edit_cut,
             edit::preview_clip_drag,
+            resolve_trim_durations,
             step_cut_history,
             bridge::control_ready,
             bridge::control_reply,

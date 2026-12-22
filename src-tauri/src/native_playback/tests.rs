@@ -1,0 +1,199 @@
+use super::*;
+use crate::models::asset_id_for_rel_path;
+use serde_json::{json, Value};
+use std::fs;
+
+// Index disposable files without decoding or starting a player.
+fn fixture() -> (tempfile::TempDir, Arc<ProjectRuntime>, CutTimeline) {
+    let dir = tempfile::tempdir().unwrap();
+    let lease = ProjectRuntime::try_lease(dir.path()).unwrap().unwrap();
+    let rt = ProjectRuntime::open(dir.path().to_owned(), None, lease).unwrap();
+    for path in ["take.mov", "voice.wav", "still.png"] {
+        fs::write(dir.path().join(path), b"media").unwrap();
+    }
+    rt.full_scan(false).unwrap();
+    let clip = |id: &str, path: &str, track: &str, start: f64, duration: f64| {
+        json!({"id":id, "track":track, "assetId":asset_id_for_rel_path(path),
+            "assetRelPath":path,"startSec":start, "durationSec":duration, "inSec":0.25})
+    };
+    let mut cut: CutTimeline = serde_json::from_value(json!({"clips":[
+        clip("overlay", "take.mov", "v1", 2., 1.),
+        clip("take", "take.mov", "v1", 1., 4.),
+        clip("bed", "take.mov", "a1", 0., 2.),
+        clip("voice", "voice.wav", "a2", 1., 6.),
+    ]}))
+    .unwrap();
+    cut.clips[1].fade_in_sec = 3.;
+    cut.clips[3].fade_out_sec = 0.5;
+    (dir, rt, cut)
+}
+
+fn register(rt: &ProjectRuntime, cut: &CutTimeline) -> Option<String> {
+    rt.native_plans.store(Plan::build(
+        rt,
+        cut,
+        &cut.playback_plan(),
+        &layers::for_monitor(cut),
+    )?)
+}
+
+fn open(key: &str) -> Command {
+    serde_json::from_value(json!({"op":"open", "session":"test", "plan":key, "seq":2,
+        "rect":{"x":10,"y":20,"width":320,"height":180},"time":1.5,"playing":false}))
+    .unwrap()
+}
+
+#[test]
+fn original_intervals_resume_at_their_source_and_fade_offsets() {
+    let (_dir, rt, cut) = fixture();
+    let key = register(&rt, &cut).unwrap();
+    assert_eq!(register(&rt, &cut).unwrap(), key);
+    let message = open(&key).message(&rt).unwrap();
+    let payload: Value = serde_json::from_slice(message.as_bytes()).unwrap();
+    assert_eq!(payload["duration"], 7.);
+    assert_eq!(payload["time"], 1.5);
+    assert_eq!(payload["seq"], 2);
+    assert!(payload.get("plan").is_none());
+    let spans = payload["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 5);
+    assert_eq!(
+        spans[2],
+        json!({"track":"v1","path":rt.root.join("take.mov"),
+        "start":3., "end":5., "source":2.25, "clipStart":1., "clipDuration":4.,
+        "fadeIn":3., "fadeOut":0.})
+    );
+    assert_eq!(spans[3]["track"], "a1");
+    assert_eq!(spans[4]["track"], "a2");
+    assert_eq!(spans[4]["fadeOut"], 0.5);
+    assert_eq!(spans[4]["path"], json!(rt.root.join("voice.wav")));
+    let desktop = crate::DesktopCutState::new(
+        &rt,
+        crate::CutState {
+            cut,
+            can_undo: false,
+            can_redo: false,
+        },
+    );
+    let state = json!(desktop);
+    assert!(!state.to_string().contains(rt.root.to_str().unwrap()));
+    assert!(state["cut"].get("nativePlan").is_none());
+    assert!(state.get("nativeAudioOnly").is_none());
+    if cfg!(target_os = "macos")
+        && std::env::var("MITTY_DISABLE_NATIVE_PLAYBACK").as_deref() != Ok("1")
+    {
+        assert_eq!(state["nativePlan"], key);
+    } else {
+        assert!(state.get("nativePlan").is_none());
+    }
+}
+
+#[test]
+fn revisions_are_checked_against_the_index_and_file_before_open() {
+    let (dir, rt, cut) = fixture();
+    let key = register(&rt, &cut).unwrap();
+    let (_another_dir, another, _) = fixture();
+    assert!(open(&key).message(&another).is_none());
+    let path = dir.path().join("take.mov");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"new length").unwrap();
+    let set_modified = |time| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap()
+    };
+    set_modified(modified);
+    assert!(open(&key).message(&rt).is_none());
+    fs::write(&path, b"media").unwrap();
+    set_modified(modified + std::time::Duration::from_secs(1));
+    assert!(open(&key).message(&rt).is_none());
+    rt.full_scan(false).unwrap();
+    let updated = register(&rt, &cut).unwrap();
+    assert_ne!(updated, key);
+    assert!(open(&updated).message(&rt).is_some());
+    set_modified(modified);
+    // An old plan stays stale even if its file revision happens to return.
+    assert!(open(&key).message(&rt).is_none());
+    #[cfg(unix)]
+    {
+        set_modified(modified + std::time::Duration::from_secs(1));
+        let other = dir.path().join("redirect.mov");
+        fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(other, &path).unwrap();
+        assert!(open(&updated).message(&rt).is_none());
+    }
+}
+
+#[test]
+fn unsupported_shots_keep_native_audio_and_leave_picture_to_the_webview() {
+    let (_dir, rt, mut cut) = fixture();
+    cut.clips[0].composition.base.x = Some(47.);
+    cut.clips[1].duration_sec = 10.;
+    let key = register(&rt, &cut).unwrap();
+    let message = open(&key).message(&rt).unwrap();
+    let payload: Value = serde_json::from_slice(message.as_bytes()).unwrap();
+    assert_eq!(payload["audioOnly"], true);
+    assert_eq!(payload["duration"], 11.);
+    let spans = payload["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0]["track"], "a1");
+    assert_eq!(spans[1]["track"], "a2");
+    assert_eq!(spans[1]["fadeOut"], 0.5);
+    let state = json!(crate::DesktopCutState::new(
+        &rt,
+        crate::CutState {
+            cut: cut.clone(),
+            can_undo: false,
+            can_redo: false,
+        }
+    ));
+    if cfg!(target_os = "macos")
+        && std::env::var("MITTY_DISABLE_NATIVE_PLAYBACK").as_deref() != Ok("1")
+    {
+        assert_eq!(state["nativePlan"], key);
+        assert_eq!(state["nativeAudioOnly"], true);
+    } else {
+        assert!(state.get("nativeAudioOnly").is_none());
+    }
+    assert_eq!(state["playback"]["v1"].as_array().unwrap().len(), 3);
+    cut.clips[0].composition.base.x = Some(50.);
+    assert_ne!(register(&rt, &cut).unwrap(), key);
+    cut.clips[0].composition.layers.push(
+        serde_json::from_value(json!({
+            "id":"logo", "assetId":asset_id_for_rel_path("still.png"), "assetRelPath":"still.png"
+        }))
+        .unwrap(),
+    );
+    assert_eq!(register(&rt, &cut).unwrap(), key);
+    cut.clips[0].composition.layers.clear();
+    cut.clips[0].asset_rel_path = "still.png".into();
+    assert!(register(&rt, &cut).is_none());
+    cut.clips[0].asset_id = asset_id_for_rel_path("still.png");
+    assert_eq!(register(&rt, &cut).unwrap(), key);
+    cut.clips.truncate(2);
+    assert!(register(&rt, &cut).is_none());
+}
+
+#[test]
+fn ipc_accepts_only_control_fields_and_bounded_project_plans() {
+    let (_dir, rt, mut cut) = fixture();
+    let key = register(&rt, &cut).unwrap();
+    for n in 1..=4 {
+        cut.clips[3].start_sec += n as f64;
+        register(&rt, &cut).unwrap();
+    }
+    assert!(open(&key).message(&rt).is_none());
+    assert!(open("/tmp/path.mov").message(&rt).is_none());
+    assert!(serde_json::from_value::<Command>(json!({"op":"shutdown"})).is_err());
+    let mut data =
+        json!({"op":"transport","session":"test","seq":1,"time":0.,"seek":false,"playing":false});
+    let control: Command = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(control.message(&rt).unwrap().as_bytes()).unwrap(),
+        data
+    );
+    data["spans"] = json!([{"path":"/tmp/path.mov"}]);
+    assert!(serde_json::from_value::<Command>(data).is_err());
+}

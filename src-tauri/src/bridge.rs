@@ -307,6 +307,8 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
     }
     let result = tauri::async_runtime::block_on(cli::execute(&rt, &cli, true))?;
     if cli.writes() {
+        let mut refresh = json!({"type":"refresh","rename":cli.rename_info(),"root":rt.root,
+            "memory":matches!(cli.action, Action::Memory(_) | Action::Bible(_) | Action::Description(_))});
         // Text and timeline edits don't invalidate the media board. Avoid
         // serializing every waveform and subtitle on each individual edit.
         match &cli.action {
@@ -318,7 +320,9 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
             _ => {
                 if let Ok(snapshot) = rt.snapshot() {
                     rt.emit("mitty:board-reloaded", snapshot.assets);
-                    rt.emit("mitty:structure-updated", snapshot.structure);
+                    // Commit the tree with its rename before acknowledging the
+                    // write. A separate watcher event can render too late.
+                    refresh["structure"] = json!(snapshot.structure);
                     rt.emit("mitty:stats", snapshot.stats);
                 }
                 rt.emit("mitty:cut-changed", ());
@@ -327,11 +331,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
         }
         // The edit has already committed. Never ask the caller to replay it on
         // a lost UI acknowledgement.
-        if let Err(e) = frontend(
-            app,
-            json!({"type":"refresh","rename":cli.rename_info(),"root":rt.root,
-                "memory":matches!(cli.action, Action::Memory(_) | Action::Bible(_) | Action::Description(_))}),
-        ) {
+        if let Err(e) = frontend(app, refresh) {
             eprintln!("Mitty changed on disk; refresh window if necessary: {e}");
         }
     }

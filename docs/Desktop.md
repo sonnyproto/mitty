@@ -82,6 +82,14 @@ Use the player controls to pause, seek or adjust volume. Sidecar subtitles use t
 
 Hover previews, the player and timeline layers all read the original video. The picture scales to fit the view. Mitty skips any compressed video previews left by older versions. If a video fails to play, check that the original file is available and your system supports its format and codec.
 
+### Timeline playback on macOS
+
+For supported cuts, Mitty plays the original video and both audio tracks together with AVFoundation. This keeps dialogue and picture on one clock when a new take starts or one track crosses a gap. The timeline controls, subtitle overlay and export options stay the same.
+
+Cuts with overlays, stills or custom placement keep the interactive layer editor. On macOS, supported audio tracks still play together through AVFoundation. Mitty falls back to WebView playback on other platforms or if native playback is unavailable. Source previews and hover playback remain separate from the timeline.
+
+Run `mitty ui state` while a cut is open to check [which player is active](CLI.md). To compare the compatibility player, quit Mitty and launch it from a terminal with `MITTY_DISABLE_NATIVE_PLAYBACK=1 mitty ui launch`. Quit and launch normally to restore automatic selection.
+
 ## Edit an act
 
 Open **Act cut**. In **Picks & Voices**, the **Picked** filter shows only voices you’ve starred. Choose **All** to see every available voice, including when you haven’t starred any. The filter leaves the video list and the timeline unchanged.

@@ -26,7 +26,7 @@ Suppose a 12-second clip has a four-second fade in and a five-second fade out. D
 
 The [CLI](CLI.md) sends the same editing operations through the running project when connected. Headless commands use the same Rust rules. Session undo history only exists while the project is open in the desktop app.
 
-Preview uses indexed source durations. If indexing has not supplied a duration yet, the preview uses the timeline's fallback limit. Committing a trim may probe the source and shorten the result to the actual media boundary. Avoid probing media on pointer movement. Include duration metadata in test fixtures when comparing preview and commit.
+Right-edge previews use indexed source durations. When a known audio or video asset is still waiting for duration metadata, the first drag resolves its limit and any linked limits through Rust. Preview and commit share an in-memory probe keyed to the original revision, even when the pointer is released early. A failed probe can be retried. Offline clips absent from the index retain the legacy fallback. Keep tests for both indexed and pending sources.
 
 ## Save decisions and derive views
 
@@ -42,9 +42,21 @@ The desktop receives ordered intervals for V1, A1 and A2. Each entry contains th
 
 The desktop loads the Rust subtitle catalog at startup. Rust converts highlight boundaries to UTF-16 offsets for the browser and uses UTF-8 offsets for export. Test both with unspaced CJK, combining marks and emoji. Sample the current highlight and opacity locally using the playback clock.
 
-The desktop currently streams original media through WebView media elements. [Playback](../src/cutPlayback.ts) uses the running audio clock and handles gaps locally. Rust prepares media and coordinates FFmpeg exports. Avoid a Tauri call on each rendered frame, audio sample or animation tick. Send bounded data at edit boundaries and let the presentation layer read it locally.
+### Native timeline playback
 
-Native decoding, mixing and GPU composition are future work. Before switching playback backends, compare seek latency, dropped frames, audio underruns, synchronization across cuts and memory use on the same fixtures. Check original resolution and export parity. Keep playback tests silent.
+On macOS, Rust translates eligible cuts into native spans. Each span specifies the destination interval, the source time at its start and the original clip timing for fades. Resolve indexed source identities inside the active project. The frontend must never be able to supply a file path for native playback.
+
+The [macOS player](../src-tauri/native/MittyPlayer.m) adapts the plan to Apple's [AVMutableComposition](https://developer.apple.com/documentation/avfoundation/avmutablecomposition), [AVAudioMix](https://developer.apple.com/documentation/avfoundation/avaudiomix) and [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer). One player owns picture and sound. The native view sits behind the monitor and the web interface draws subtitles, picture fades and controls above it. No decoded frame crosses the JavaScript bridge.
+
+Scope transport messages to a session and sequence number. Ignore obsolete deliveries after seeks, cut replacement and project close. Sample the shared clock at a bounded rate. Keep UI animation local and never drive the decoder from a render loop. Stop and release the old player before enabling a replacement.
+
+### Compatibility and export
+
+For cuts with image layers, overlays or custom placement, keep the interactive WebView compositor. When audio is available, pass only the A1 and A2 intervals to the native player. The muted visual layers follow the native clock. This mode needs no native video surface or transparent opening in the editor.
+
+Use the [WebView transport](../src/cutPlayback.ts) on other platforms, for unsupported cuts or when native playback fails. Preserve the playhead and prevent simultaneous audio output. Keep source previews independent of the cut. Rust continues to coordinate FFmpeg exports for every playback mode.
+
+Use a silent test cut with two distinct video sources, a continuous split, a gap on A1 and a voice track spanning the gap. Check playback, seeks, pause, resume and teardown. Compare source resolution, clock progress, subtitle placement and output across the same edits.
 
 ## Verify a change
 

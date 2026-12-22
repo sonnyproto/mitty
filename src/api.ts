@@ -1,11 +1,12 @@
 import type { Edit } from "./control";
-import type { DragEdit, DragSnapshot } from "./clipDrag";
+import { prepareTrim, type DragEdit, type DragSnapshot } from "./clipDrag";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Asset,
   BucketKind,
   CutHistoryDirection,
+  CutNav,
   CutState,
   CutTarget,
   CutTimeline,
@@ -87,8 +88,13 @@ export const api = {
   getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget): Promise<CutState> {
     return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null });
   },
-  previewClipDrag(snapshot: DragSnapshot, edit: DragEdit): Promise<TimelineClip[]> {
-    return invoke("preview_clip_drag", { ...snapshot, edit });
+  async previewClipDrag(snapshot: DragSnapshot, edit: DragEdit, target: CutNav): Promise<TimelineClip[]> {
+    const ready = prepareTrim(snapshot, edit, () => invoke("resolve_trim_durations", {
+      episodeId: target.episodeId, scope: target.scope, act: target.act ?? null, edit,
+    }));
+    if (ready) await ready;
+    const { clips, durationsMs } = snapshot;
+    return invoke("preview_clip_drag", { clips, durationsMs, edit });
   },
   editCut(episodeId: string, edit: Edit, { scope, act }: CutTarget): Promise<CutState> {
     return invoke("edit_cut", { episodeId, edit, scope, act: act ?? null });

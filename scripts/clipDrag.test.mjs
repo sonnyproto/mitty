@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { clipDragPreview, dragSnapshot } from "../src/clipDrag.ts";
+import { clipDragPreview, dragSnapshot, prepareTrim } from "../src/clipDrag.ts";
 
 const video = { id: "v", track: "v1", linkId: "pair", assetId: "shot", assetRelPath: "take.mp4",
   startSec: 0, inSec: 0, durationSec: 3, fadeInSec: 1, fadeOutSec: 0.5, composition: { layers: [] }, extra: "kept" };
@@ -91,4 +91,31 @@ test("closing a gesture cancels scheduled work and invalidates late replies", as
   next.drag.close();
   assert.equal(next.frames.size, 0);
   assert.deepEqual(next.requests, []);
+});
+
+test("only a real right trim resolves missing linked sources, once per gesture", async () => {
+  const assets = new Map([["shot", { durationMs: 5200 }], ["missing", { durationMs: null }]]);
+  const snapshot = dragSnapshot(cut, video, assets);
+  const trim = { op: "trim", edge: "right", clip: "v", solo: false, delta: 2 };
+  let requests = 0;
+  const resolve = async () => { requests++; return { missing: 3300 }; };
+  assert.equal(prepareTrim(snapshot, move(4), resolve), undefined);
+  assert.equal(prepareTrim(snapshot, { ...trim, edge: "left" }, resolve), undefined);
+  assert.equal(prepareTrim(snapshot, { ...trim, solo: true }, resolve), undefined);
+  assert.equal(requests, 0);
+  const first = prepareTrim(snapshot, trim, resolve);
+  assert.equal(prepareTrim(snapshot, trim, resolve), first);
+  await first;
+  assert.deepEqual({ ...snapshot.durationsMs }, { shot: 5200, missing: 3300 });
+  assert.equal(prepareTrim(snapshot, trim, resolve), undefined);
+  assert.equal(requests, 1);
+  assets.set("missing", { durationMs: 0 });
+  await prepareTrim(dragSnapshot(cut, audio, assets), { ...trim, clip: "a", solo: true }, resolve);
+  assert.equal(requests, 2);
+  const stale = dragSnapshot(cut, video, assets);
+  await assert.rejects(prepareTrim(stale, trim, async () => ({})), /source changed/);
+  await assert.rejects(prepareTrim(stale, trim, resolve), /source changed/);
+  assert.equal(requests, 2);
+  assets.set("missing", { durationMs: null, mediaKind: "image" });
+  assert.equal(prepareTrim(dragSnapshot(cut, video, assets), trim, resolve), undefined);
 });

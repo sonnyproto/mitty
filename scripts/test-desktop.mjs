@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const env = {
   ...process.env,
   MITTY_CLI_ALLOW_PTY: "0",
+  MITTY_DISABLE_NATIVE_PLAYBACK: "0",
   MITTY_CLI_PROFILE: randomBytes(5).toString("hex"),
   TAURI_CONFIG: JSON.stringify({"identifier":"com.sonnyproto.mitty.tests","app":{"windows":[{"label":"main","title":"Mitty CLI checks","width":1200,"height":850,"visible":false,"focus":false,"incognito":true,"backgroundThrottling":"disabled"}]}}),
 };
@@ -26,7 +27,11 @@ const audio = join(tmp, "voice.wav");
 const hasHomebrewMedia = process.platform === "darwin" && ["/opt/homebrew/bin", "/usr/local/bin"]
   .some(dir => ["ffmpeg", "ffprobe"].every(tool => existsSync(join(dir, tool))));
 const desktopEnv = hasHomebrewMedia ? { ...env, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } : env;
-const app = spawn(bin("mitty"), [], { env: desktopEnv, stdio: "inherit" });
+// Keep the existing WebView decoder checks on every platform. The second,
+// CLI-launched process below exercises automatic macOS backend selection.
+const app = spawn(bin("mitty"), [], {
+  env: { ...desktopEnv, MITTY_DISABLE_NATIVE_PLAYBACK: "1" }, stdio: "inherit",
+});
 
 function cli(...args) {
   const res = spawnSync(bin("mitty-cli"), ["--json", ...args], {
@@ -438,6 +443,7 @@ try {
   assert.equal((await verifyScope("act",2)).act,"final");
   windowAction("play");
   const running = await awaitTransport(t => t.playhead > 0.35);
+  assert.equal(running.backend, "webview");
   const later = await awaitTransport(t => t.playhead > 1.2);
   assert.equal(later.audio.a1.error, null);
   assert.ok(later.audio.a1.time > running.audio.a1.time);
@@ -675,6 +681,86 @@ try {
     assert.equal(state().terminalReady, true);
     assert.deepEqual(state().terminal, terminal("list"));
     console.log("PASS: independent live PTYs, targeted background input, preserved state, exit and readiness");
+
+    if (process.platform === "darwin") {
+      // Two silent AAC takes, a continuous split, and a silent WAV spanning
+      // the gap. Use the real macOS player in the isolated hidden window.
+      const scope = ["-e", "序", "-a", "结尾"];
+      const [first] = edit("cut", "show", ...scope).cut.clips;
+      edit("cut", "split", first.id, "--at", "1.5", ...scope);
+      edit("cut", "fade", first.id, "--in", "0.5", "--out", "0", ...scope);
+      edit("cut", "append", locationClip.id, "--at", "3.5", ...scope);
+      edit("cut", "append", voice.id, "--at", "2.25", ...scope);
+      windowAction("go", "cut", ...scope);
+      await verifyScope("act", 7);
+      const nativeAt = (condition, backend = "native") => awaitTransport(t => {
+        assert.equal(t.backend, backend, JSON.stringify(t.native));
+        if (backend === "native") assert.equal(t.monitor, null);
+        assert.deepEqual(t.audio, { a1: null, a2: null });
+        return t.native?.status === "ready" && condition(t, t.native);
+      });
+      windowAction("seek", "0.25");
+      const start = await nativeAt((t, p) => !p.playing && Math.abs(p.time - 0.25) < 0.01);
+      assert.deepEqual([start.native.width, start.native.height], [1280, 720]);
+      assert.equal(start.videoOpacity, 0.5);
+      assert.equal(start.subtitle, "第一句");
+      windowAction("play");
+      const moving = await nativeAt((t, p) => p.playing && p.time > 0.55);
+      assert.ok(Math.abs(moving.native.time - moving.playhead) < 0.25);
+      windowAction("pause");
+      const held = await nativeAt((t, p) => !p.playing && !t.playing);
+      await delay(180);
+      assert.equal(state().transport.playhead, held.playhead);
+      windowAction("play");
+      const split = await nativeAt((t, p) => p.playing && p.time > 1.6);
+      assert.notEqual(split.active.a1, start.active.a1);
+      assert.equal(split.native.seeks, start.native.seeks);
+      const gap = await nativeAt((t, p) => p.time > 3 && !t.active.v1 && !t.active.a1 && t.active.a2);
+      assert.equal(gap.videoOpacity, 0);
+      const next = await nativeAt((t, p) => p.time > 3.6 && t.active.a1 && t.active.a2);
+      assert.equal(next.native.seeks, start.native.seeks);
+      assert.ok(Math.abs(next.native.time - next.playhead) < 0.25);
+
+      windowAction("seek", "2.25");
+      windowAction("seek", "0.5");
+      const sought = await nativeAt((t, p) => p.playing && p.time > 0.6 && p.time < 1.5);
+      assert.ok(sought.native.seeks > next.native.seeks);
+      windowAction("seek", String(sought.duration - 0.35));
+      await nativeAt((t, p) => !t.playing && !p.playing && t.playhead === 0 && p.time < 0.01);
+      windowAction("play");
+      await nativeAt((t, p) => p.playing && p.time > 0.1 && p.time < 1);
+      windowAction("stop");
+      await nativeAt((t, p) => !p.playing && p.time < 0.01 && t.playhead === 0);
+      const originalScope = ["-e", "序", "--scope", "original"];
+      windowAction("go", "cut", ...originalScope);
+      const layered = await verifyScope("original", 5);
+      assert.equal(layered.backend, "native-audio");
+      windowAction("layers", "badge");
+      edit("cut", "layer", "set", layered.active.v1, "badge", "--x", "46", ...originalScope);
+      const adjusted = await nativeAt(t => t.layers.some(l => l.id === "badge" && l.x === 46), "native-audio");
+      assert.equal(adjusted.selectedLayerId, "badge");
+      windowAction("layers", "--close");
+      windowAction("play");
+      const composite = await nativeAt((t, p) => p.playing && p.time > 0.5 &&
+        t.monitor?.time > 0.25 && !t.monitor.paused, "native-audio");
+      assert.equal(composite.selectedLayerId, null);
+      assert.equal(composite.monitor.muted, true);
+      assert.equal(composite.monitor.error, null);
+      assert.ok(Math.abs(composite.monitor.time - composite.native.time) < 0.3);
+      windowAction("stop");
+
+      // A layered cut with neither audio track has no work for AVFoundation.
+      for (const clip of edit("cut", "show", ...originalScope).cut.clips) {
+        if (clip.track === "v1") continue;
+        if (clip.linkId) edit("cut", "unlink", clip.id, ...originalScope);
+        edit("cut", "delete", clip.id, ...originalScope);
+      }
+      const visual = await verifyScope("original", 2);
+      assert.equal(visual.backend, "webview");
+      assert.equal(visual.native, null);
+      assert.equal(visual.monitor.muted, true);
+      console.log("PASS: native macOS timeline, split, silent mix, gap, replay, native audio under edited layers and video-only fallback");
+    }
   } finally {
     if (state().projectRoot) windowAction("close");
     windowAction("quit");

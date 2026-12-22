@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, OnceCell, Semaphore};
 use walkdir::WalkDir;
 
 const GRID_COLS: usize = 5;
@@ -23,6 +23,7 @@ const GRID_ORIGIN_X: f64 = 56.0;
 const GRID_ORIGIN_Y: f64 = 48.0;
 
 type Jobs = std::collections::HashMap<(String, i64, u64), tokio::sync::watch::Receiver<()>>;
+type TrimDurations = std::collections::HashMap<String, (i64, u64, Arc<OnceCell<u64>>)>;
 
 // Keep valid thumbnails from older indexes. New video thumbnails also
 // distinguish replacements that preserve the modification time.
@@ -43,12 +44,15 @@ fn thumbnail_name(
 
 pub struct ProjectRuntime {
     processing: Mutex<Jobs>,
+    trim_durations: Mutex<TrimDurations>,
     pub root: PathBuf,
     pub db: Arc<IndexDb>,
     pub manifest: Arc<Mutex<BoardManifest>>,
     last_manifest_hash: Arc<Mutex<Option<String>>>,
     _watcher: Mutex<Option<ProjectWatcher>>,
     documents: Mutex<CutHistory>,
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) native_plans: crate::native_playback::Plans,
     app: Option<AppHandle>,
     lease: Mutex<Option<std::fs::File>>,
     cancelled: Arc<AtomicBool>,
@@ -99,7 +103,10 @@ impl ProjectRuntime {
             db,
             app: app.clone(),
             documents: Mutex::new(CutHistory::default()),
+            #[cfg(any(target_os = "macos", test))]
+            native_plans: Default::default(),
             processing: Mutex::new(Jobs::new()),
+            trim_durations: Mutex::new(TrimDurations::new()),
             lease: Mutex::new(Some(lease)),
             manifest: Arc::new(Mutex::new(board)),
             last_manifest_hash: Arc::new(Mutex::new(initial_hash)),
@@ -165,6 +172,8 @@ impl ProjectRuntime {
     pub fn shutdown(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         if let Some(app) = &self.app {
+            #[cfg(target_os = "macos")]
+            crate::native_playback::shutdown(app);
             crate::bridge::unregister(app, &self.root);
         }
         if let Ok(mut g) = self._watcher.lock() {
@@ -182,6 +191,41 @@ impl ProjectRuntime {
                 }
             }
         }
+    }
+
+    /// A preview and pointer-up can race before indexing finishes. Share a
+    /// single probe per original revision without holding an edit lock or
+    /// writing anything back to the project. Failed probes may be retried.
+    pub(crate) async fn trim_duration(&self, asset: &Asset) -> Result<u64, String> {
+        let revision = crate::db::SourceRevision {
+            rel_path: asset.rel_path.clone(),
+            kind: asset.media_kind,
+            size_bytes: asset.size_bytes,
+            mtime_ms: asset.mtime_ms,
+        };
+        let path = self
+            .indexed_original(&asset.id, &revision)
+            .ok_or("trim source changed")?;
+        let cell = {
+            let mut probes = self.trim_durations.lock().map_err(|e| e.to_string())?;
+            let entry = probes.entry(asset.id.clone()).or_default();
+            if (entry.0, entry.1) != (asset.mtime_ms, asset.size_bytes) {
+                *entry = (asset.mtime_ms, asset.size_bytes, Default::default());
+            }
+            entry.2.clone()
+        };
+        let duration = cell
+            .get_or_try_init(|| async {
+                media::probe_media(&path)
+                    .await?
+                    .duration_ms
+                    .filter(|ms| *ms > 0)
+                    .ok_or_else(|| "cannot determine the trim source duration".to_string())
+            })
+            .await?;
+        self.indexed_original(&asset.id, &revision)
+            .ok_or("trim source changed")?;
+        Ok(*duration)
     }
 
     pub fn stats(&self) -> PipelineStats {

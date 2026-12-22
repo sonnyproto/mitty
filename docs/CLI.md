@@ -306,7 +306,13 @@ Pass dialog choices directly as arguments. The app may report `busy` while someo
 
 During a source preview, `ui state` reports the open asset in `preview` and the player's clock, mute, pause, end and error state in `video`. Once the player loads the video, `video.videoWidth` and `video.videoHeight` give the intrinsic dimensions in pixels, independent of window size.
 
-In a cut, `transport.audio.a1` and `transport.audio.a2` report source time in seconds, pause state, media errors and cumulative seek counts. These clocks use the individual clip's in-point. The cut playhead uses timeline time.
+In a cut, use `transport.playhead` for timeline seconds and `transport.backend` to select the relevant diagnostics.
+
+- With `native`, `transport.native` reports the macOS player's sampled time, status, playback state and seek count. The native time is in timeline seconds. Picture and both audio tracks share this clock. A sample can lag the displayed playhead between updates.
+- With `native-audio`, the same clock drives both audio tracks while the WebView draws the picture. The monitor can report a separate muted video decoder. Compare its source time against the playhead using the clip's in-point.
+- With `webview`, `transport.audio.a1` and `transport.audio.a2` report source time in seconds, pause state, media errors and cumulative seek counts. These clocks use each clip's in-point. Convert to timeline seconds with `startSec + time - inSec`. A gap can leave a track inactive.
+
+The `monitor` and `audio` fields describe WebView media elements. Do not interpret an absent element as a decoder failure during native playback.
 
 ## Terminal tabs
 
@@ -344,7 +350,8 @@ Local control uses Unix domain sockets or Windows named pipes. Mitty stores sess
 ## Run local tests
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml
+node --test scripts/*.test.mjs
 pnpm test:desktop
 ```
 

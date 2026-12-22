@@ -4,6 +4,15 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// The indexed revision of an original, without its waveform or sidecars.
+#[derive(PartialEq)]
+pub(crate) struct SourceRevision {
+    pub rel_path: String,
+    pub kind: MediaKind,
+    pub size_bytes: u64,
+    pub mtime_ms: i64,
+}
+
 pub struct IndexDb {
     conn: Mutex<Connection>,
 }
@@ -247,6 +256,25 @@ impl IndexDb {
                 .map_err(|e| format!("sqlite update note failed: {e}"))?;
         }
         Self::get_asset_locked(&conn, id)
+    }
+
+    // Avoid loading waveforms, subtitles and notes on every cut change.
+    pub(crate) fn source_revision(&self, id: &str) -> Option<SourceRevision> {
+        let conn = self.conn.lock().ok()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT rel_path, media_kind, size_bytes, mtime_ms FROM assets WHERE id = ?1",
+            )
+            .ok()?;
+        stmt.query_row([id], |row| {
+            Ok(SourceRevision {
+                rel_path: row.get(0)?,
+                kind: MediaKind::from_str(&row.get::<_, String>(1)?),
+                size_bytes: row.get(2)?,
+                mtime_ms: row.get(3)?,
+            })
+        })
+        .ok()
     }
 
     pub fn get_asset(&self, id: &str) -> Result<Option<Asset>, String> {

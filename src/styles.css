@@ -1959,6 +1959,37 @@ body,
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
 }
 
+/* Only the native monitor looks through WKWebView. Paint the surrounding
+   canvas and sheet around its rounded bounds, behind all DOM controls. */
+html:has(.cut-layout.is-native),
+body:has(.cut-layout.is-native),
+#root:has(.cut-layout.is-native),
+.app-shell:has(.cut-layout.is-native),
+.stage-wrap:has(.cut-layout.is-native),
+.cut-layout.is-native,
+.cut-layout.is-native .cut-monitor-frame {
+  background: transparent;
+}
+
+.cut-layout.is-native { isolation: isolate; }
+body:has(.cut-layout.is-native)::before,
+.cut-layout.is-native::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: var(--monitor-inset);
+  z-index: -1;
+  border-radius: var(--radius-card);
+  box-shadow: 0 0 0 100vmax var(--surface-canvas);
+}
+.cut-layout.is-native::before { box-shadow: 0 0 0 100vmax var(--surface-lowest); }
+.cut-native-fade {
+  position: absolute;
+  inset: 0;
+  background: black;
+  pointer-events: none;
+}
+
 .cut-monitor-video {
   width: 100%;
   height: 100%;

@@ -182,6 +182,9 @@ export type PlaybackPlan = Record<TimelineClip["track"], PlaybackSpan[]> & { dur
 export interface CutState {
   cut: CutTimeline;
   playback: PlaybackPlan;
+  // An opaque handle supplied only for cuts supported by the native player.
+  nativePlan?: string;
+  nativeAudioOnly?: boolean;
   // Resolved once per cut revision in the same order as the export compositor.
   layers: Record<string, ResolvedLayer[]>;
   // Includes sidecar timings mapped to V1 until the first S1 edit.

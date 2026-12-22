@@ -394,7 +394,7 @@ fn first_edit_restores_a_valid_empty_yaml_document_and_history_is_bounded() {
 #[test]
 fn playback_and_layers_follow_the_snapshot_through_edit_and_undo() {
     let f = Fixture::new();
-    let desktop = |state| json!(crate::DesktopCutState::new(&f.rt.root, state));
+    let desktop = |state| json!(crate::DesktopCutState::new(&f.rt, state));
     let initial = desktop(f.read());
     assert_eq!(
         initial["playback"],
@@ -420,7 +420,7 @@ fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
     let path = f.rt.root.join("take.srt");
     let write =
         |text| fs::write(&path, format!("1\n00:00:00,000 --> 00:00:02,000\n{text}")).unwrap();
-    let desktop = |state| crate::DesktopCutState::new(&f.rt.root, state);
+    let desktop = |state| crate::DesktopCutState::new(&f.rt, state);
     write("first");
     let initial = desktop(f.read());
     let wire = json!(initial);
@@ -519,4 +519,99 @@ async fn subtitles_cli_replaces_a_track_atomically_in_one_editable_scope() {
         .is_some());
     assert_eq!(f.text(), BEFORE);
     assert!(f.read().can_redo);
+}
+
+#[tokio::test]
+async fn right_trim_resolves_each_linked_original_before_preview_and_commit() {
+    use crate::{
+        edit::{preview_clip_drag, Edge},
+        models::asset_id_for_rel_path,
+    };
+    let f = Fixture::new();
+    let voice = f.rt.root.join("voice.wav");
+    let silent = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=8000:cl=mono",
+            "-t",
+            "4.75",
+        ])
+        .arg(&voice)
+        .status()
+        .await
+        .unwrap();
+    assert!(silent.success());
+    f.rt.full_scan(false).unwrap();
+    let mut cut = f.read().cut;
+    let video = f.rt.db.get_by_rel_path("take.mov").unwrap().unwrap();
+    let voice_id = asset_id_for_rel_path("voice.wav");
+    cut.clips[0].asset_id.clone_from(&video.id);
+    cut.clips[1].asset_id.clone_from(&voice_id);
+    cut.clips[1].asset_rel_path = "voice.wav".into();
+    manifest::save_cut_file(&f.path, &cut).unwrap();
+    let before = f.text();
+    // The video fixture is deliberately undecodable. Indexed lengths should
+    // never trigger probes, and solo trims must leave the voice alone.
+    let probe = crate::media::ProbeInfo {
+        duration_ms: Some(3500),
+        ..Default::default()
+    };
+    f.rt.db
+        .update_ready(&video, &probe, None, None, None)
+        .unwrap();
+    let trim = |edge, solo| Edit::Trim {
+        clip: "v".into(),
+        edge,
+        solo,
+        delta: 12.,
+    };
+    let solo =
+        f.rt.edit_assets(&f.ep, &f.target, &trim(Edge::Right, true))
+            .await
+            .unwrap();
+    assert_eq!(solo.len(), 1);
+    assert_eq!(solo[0].id, video.id);
+    assert!(f
+        .rt
+        .edit_assets(&f.ep, &f.target, &trim(Edge::Left, false))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let edit = trim(Edge::Right, false);
+    let (preview, commit) = tokio::join!(
+        f.rt.edit_assets(&f.ep, &f.target, &edit),
+        f.rt.edit_assets(&f.ep, &f.target, &edit)
+    );
+    let durations = preview
+        .unwrap()
+        .into_iter()
+        .map(|asset| (asset.id, asset.duration_ms.unwrap()))
+        .collect();
+    let clips = preview_clip_drag(cut.clips, durations, edit.clone()).unwrap();
+    assert_eq!((clips[0].duration_sec, clips[1].duration_sec), (3.25, 4.5));
+    assert!(!f.read().can_undo);
+    assert_eq!(f.text(), before);
+    assert!(f
+        .rt
+        .db
+        .get_asset(&voice_id)
+        .unwrap()
+        .unwrap()
+        .duration_ms
+        .is_none());
+    let saved =
+        f.rt.edit_cut(&f.ep, &f.target, &edit, &commit.unwrap(), None)
+            .unwrap();
+    assert_eq!(json!(saved.cut.clips), json!(clips));
+    assert!(!f.step(Undo).unwrap().can_undo);
+    assert_eq!(f.text(), before);
+
+    // A replacement cannot inherit the cached duration of the old file.
+    fs::write(&voice, b"changed").unwrap();
+    assert!(f.rt.edit_assets(&f.ep, &f.target, &edit).await.is_err());
 }

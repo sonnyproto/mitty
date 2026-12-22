@@ -301,13 +301,18 @@ export function App() {
     reloadDraft();
   }, [reloadDraft]);
 
+  // Keep subscriptions live while navigation changes which cut or draft
+  // should be read. Re-registering asynchronously can lose entire updates.
+  const readers = useRef({ reloadCut, reloadDraft, memory });
+  useLayoutEffect(() => {
+    readers.current = { reloadCut, reloadDraft, memory };
+  }, [reloadCut, reloadDraft, memory]);
+
   useEffect(() => {
     let active = true;
-    const unlisteners: Array<() => void> = [];
-
-    (async () => {
-      const u1 = await api.onAssetUpdated((updated) => {
-        if (!active) return;
+    const subscriptions = [
+      api.onAssetUpdated((updated) => {
+        if (!active || !readers.current.memory) return;
         setAssets((prev) => {
           const idx = prev.findIndex((a) => a.id === updated.id);
           if (idx === -1) return [...prev, updated];
@@ -315,42 +320,38 @@ export function App() {
           next[idx] = updated;
           return next;
         });
-      });
-      const u2 = await api.onAssetRemoved((removedId) => {
-        if (!active) return;
+      }),
+      api.onAssetRemoved((removedId) => {
+        if (!active || !readers.current.memory) return;
         setAssets((prev) => prev.filter((a) => a.id !== removedId));
         setSelectedId((prev) => (prev === removedId ? null : prev));
-      });
-      const u3 = await api.onBoardReloaded((reloaded) => {
-        if (!active) return;
+      }),
+      api.onBoardReloaded((reloaded) => {
+        if (!active || !readers.current.memory) return;
         setAssets(reloaded);
-      });
-      const u4 = await api.onStructureUpdated((s) => {
-        if (!active) return;
+      }),
+      api.onStructureUpdated((s) => {
+        if (!active || !readers.current.memory) return;
         setStructure(s);
-        void memory?.refresh();
-      });
-      const u5 = await api.onCutChanged(() => {
-        if (!active) return;
-        reloadCut();
-      });
-      const u6 = await api.onDraftChanged(() => {
-        if (!active) return;
-        reloadDraft();
-      });
-      const u7 = await api.onStats((nextStats) => {
+        void readers.current.memory.refresh();
+      }),
+      api.onCutChanged(() => {
+        if (active) void readers.current.reloadCut();
+      }),
+      api.onDraftChanged(() => {
+        if (active) readers.current.reloadDraft();
+      }),
+      api.onStats((nextStats) => {
         if (!active) return;
         setStats(current => current.projectRoot === nextStats.projectRoot ? nextStats : current);
-      });
-      if (active) unlisteners.push(u1, u2, u3, u4, u5, u6, u7);
-      else [u1, u2, u3, u4, u5, u6, u7].forEach(fn => fn());
-    })();
+      }),
+    ];
 
     return () => {
       active = false;
-      unlisteners.forEach((fn) => fn());
+      for (const subscription of subscriptions) void subscription.then(unlisten => unlisten());
     };
-  }, [reloadCut, reloadDraft, memory]);
+  }, []);
 
   useEffect(() => {
     const refresh = () => {
@@ -1071,8 +1072,11 @@ export function App() {
       if (cmd.type === "prepare" && cmd.writes && memory?.dirty) {
         throw new Error("busy: resolve unsaved document edits first");
       }
-      if (cmd.type === "refresh" && cmd.rename) reflectRename(cmd.rename);
-      if (cmd.type === "refresh" && cmd.memory) return memory?.refresh();
+      if (cmd.type === "refresh") {
+        if (cmd.structure) setStructure(cmd.structure);
+        if (cmd.rename) reflectRename(cmd.rename);
+        if (cmd.memory || cmd.structure) return memory?.refresh();
+      }
       return;
     }
     if (cmd.type === "close") return handleBackToProjects();

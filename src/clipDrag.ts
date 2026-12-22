@@ -5,6 +5,8 @@ export type DragEdit = Extract<Edit, { op: "move" | "trim" }>;
 export interface DragSnapshot {
   clips: TimelineClip[];
   durationsMs: Record<string, number>;
+  unresolved: Set<string>;
+  resolving?: Promise<void>;
 }
 
 // Capture candidates once. Rust decides which linked clips actually change.
@@ -15,11 +17,35 @@ export function dragSnapshot(cut: CutTimeline, selected: TimelineClip, assets: R
     .map(({ id, linkId, track, assetId, assetRelPath, startSec, inSec, durationSec, fadeInSec, fadeOutSec }) =>
       ({ id, linkId, track, assetId, assetRelPath, startSec, inSec, durationSec, fadeInSec, fadeOutSec }));
   const durationsMs: Record<string, number> = Object.create(null);
-  for (const { assetId } of clips) {
-    const duration = assets.get(assetId)?.durationMs;
-    if (duration != null) durationsMs[assetId] = duration;
+  const unresolved = new Set<string>();
+  for (const { id, assetId } of clips) {
+    const asset = assets.get(assetId);
+    if (!asset || asset.mediaKind === "image") continue;
+    if (asset.durationMs && asset.durationMs > 0) durationsMs[assetId] = asset.durationMs;
+    else unresolved.add(id);
   }
-  return { clips, durationsMs };
+  return { clips, durationsMs, unresolved };
+}
+
+// Alt is captured on pointer-down. Resolve only the first real right-edge drag
+// that needs source limits, and share the result for the rest of that gesture.
+export function prepareTrim(
+  snapshot: DragSnapshot,
+  edit: DragEdit,
+  resolve: () => Promise<Record<string, number>>,
+): Promise<void> | undefined {
+  if (edit.op !== "trim" || edit.edge !== "right" || !snapshot.unresolved.size ||
+      (edit.solo && !snapshot.unresolved.has(edit.clip))) return;
+  return snapshot.resolving ??= resolve().then(durations => {
+    for (const { id, assetId } of snapshot.clips) {
+      if (edit.solo && id !== edit.clip) continue;
+      if (snapshot.unresolved.has(id) && !(durations[assetId] > 0)) {
+        throw new Error("Trim source changed during the drag");
+      }
+    }
+    Object.assign(snapshot.durationsMs, durations);
+    snapshot.unresolved.clear();
+  });
 }
 
 function withTimings(cut: CutTimeline, updates: TimelineClip[]): CutTimeline {

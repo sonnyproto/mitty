@@ -422,6 +422,33 @@ impl ProjectRuntime {
         Ok(())
     }
 
+    pub(crate) fn original_revision(&self, id: &str) -> Option<crate::db::SourceRevision> {
+        let revision = self.db.source_revision(id)?;
+        let rel = Path::new(&revision.rel_path);
+        (crate::models::asset_id_for_rel_path(&revision.rel_path) == id
+            && revision.kind != MediaKind::Image
+            && media::classify_media(rel) == Some(revision.kind)
+            && !media::should_ignore_path(rel))
+        .then_some(revision)
+    }
+
+    /// Resolve only current indexed audio/video originals, never a supplied path.
+    pub(crate) fn indexed_original(
+        &self,
+        id: &str,
+        revision: &crate::db::SourceRevision,
+    ) -> Option<PathBuf> {
+        if self.original_revision(id).as_ref() != Some(revision) {
+            return None;
+        }
+        let path = inside(&self.root, &revision.rel_path).ok()?;
+        let meta = path.symlink_metadata().ok()?;
+        (meta.is_file()
+            && meta.len() == revision.size_bytes
+            && media::mtime_ms(&meta) == revision.mtime_ms)
+            .then_some(path)
+    }
+
     pub async fn edit_assets(
         &self,
         ep: &EpisodeInfo,
@@ -431,6 +458,21 @@ impl ProjectRuntime {
         if !edit.needs_assets() {
             return Ok(Vec::new());
         }
+        if let Edit::Trim { clip, solo, .. } = edit {
+            let cut = manifest::read_cut_file(&target.editable_path(&self.root, ep)?)?;
+            let mut assets = Vec::new();
+            for id in edit::trim_sources(&cut, clip, *solo)? {
+                let Some(mut asset) = self.db.get_asset(id)? else {
+                    // Keep legacy offline clips editable without guessing paths.
+                    continue;
+                };
+                if asset.media_kind != MediaKind::Image && asset.duration_ms.unwrap_or(0) == 0 {
+                    asset.duration_ms = Some(self.trim_duration(&asset).await?);
+                }
+                assets.push(asset);
+            }
+            return Ok(assets);
+        }
         let mut assets = self.db.list_assets(None, false)?;
         let id = match edit {
             Edit::Append { asset, .. } => Some(find_asset(&assets, asset)?.id.clone()),
@@ -438,12 +480,6 @@ impl ProjectRuntime {
                 .source()
                 .map(|key| find_asset(&assets, key).map(|a| a.id.clone()))
                 .transpose()?,
-            Edit::Trim { clip, .. } => target
-                .read(&self.root, ep)?
-                .clips
-                .into_iter()
-                .find(|c| c.id == *clip)
-                .map(|c| c.asset_id),
             _ => None,
         };
         if let Some(id) = id {
