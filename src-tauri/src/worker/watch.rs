@@ -50,7 +50,18 @@ impl ProjectRuntime {
         });
         Ok(())
     }
+
+    fn refresh_sidecar(&self, path: &std::path::Path) {
+        if path
+            .strip_prefix(&self.root)
+            .is_ok_and(|relative| self.desktop_cut.sidecar_changed(relative))
+        {
+            self.emit("mitty:cut-changed", ());
+        }
+    }
+
     fn handle_srt_path(&self, srt_path: PathBuf) {
+        self.refresh_sidecar(&srt_path);
         let Some(parent) = srt_path.parent() else {
             return;
         };
@@ -82,6 +93,7 @@ impl ProjectRuntime {
             return Err("symbolic link in subtitle path".into());
         }
         let saved = manifest::save_sidecar_srt(&abs, srt_content)?;
+        self.refresh_sidecar(&manifest::sidecar_srt_path(&abs));
         self.db
             .update_srt(id, saved.as_deref())?
             .ok_or_else(|| "asset not found".to_string())

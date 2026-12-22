@@ -77,6 +77,7 @@ impl ProjectRuntime {
         }
 
         let removed = self.db.prune_missing(&discovered_rel_paths)?;
+        self.desktop_cut.sources_changed();
         for id in removed {
             self.emit("mitty:asset-removed", id);
         }
@@ -242,6 +243,7 @@ impl ProjectRuntime {
 
         if !abs_path.exists() {
             if let Ok(Some(removed_id)) = self.db.remove_by_rel_path(&rel_path) {
+                self.desktop_cut.sources_changed();
                 self.emit("mitty:asset-removed", removed_id);
                 self.emit("mitty:stats", self.stats());
                 if let Ok(structure) = self.structure() {
@@ -260,6 +262,7 @@ impl ProjectRuntime {
             if added_editorial {
                 let _ = self.persist_manifest();
             }
+            self.desktop_cut.sources_changed();
             self.emit("mitty:asset-updated", &asset);
             self.emit("mitty:stats", self.stats());
             if let Ok(structure) = self.structure() {

@@ -1,5 +1,6 @@
 //! Desktop session and command adapters. The CLI bridge shares the same active runtime.
 pub(crate) mod assets;
+pub(crate) mod cut_sync;
 pub(crate) mod cuts;
 pub(crate) mod documents;
 pub(crate) mod projects;

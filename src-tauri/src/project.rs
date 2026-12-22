@@ -1,4 +1,5 @@
 //! Filesystem operations used by both the Tauri commands and the agent CLI.
+use crate::cut_history::SharedCutState;
 use crate::descriptions;
 use crate::edit::{self, Edit};
 use crate::manifest;
@@ -490,7 +491,10 @@ impl ProjectRuntime {
             return Ok(Vec::new());
         }
         if let Edit::Trim { clip, solo, .. } = edit {
-            let cut = manifest::read_cut_file(&target.editable_path(&self.root, ep)?)?;
+            let cut = self
+                .edit_lock()?
+                .read_shared(&target.editable_path(&self.root, ep)?)?
+                .cut;
             let mut assets = Vec::new();
             for id in edit::trim_sources(&cut, clip, *solo)? {
                 let Some(mut asset) = self.db.get_asset(id)? else {
@@ -526,6 +530,20 @@ impl ProjectRuntime {
         Ok(assets)
     }
 
+    pub(crate) fn read_cut_shared(
+        &self,
+        ep: &EpisodeInfo,
+        target: &Target,
+        expect: Option<&str>,
+    ) -> Result<SharedCutState, String> {
+        let mut history = self.edit_lock()?;
+        self.check_episode(&ep.id, ep.implicit_root)?;
+        let state = history.read_target(&self.root, ep, target)?;
+        check_expected(&state.revision, expect)?;
+        Ok(state)
+    }
+
+    #[cfg(test)]
     pub fn edit_cut(
         &self,
         ep: &EpisodeInfo,
@@ -534,23 +552,33 @@ impl ProjectRuntime {
         assets: &[Asset],
         expect: Option<&str>,
     ) -> Result<crate::cut_history::CutState, String> {
-        self.change_cut(ep, target, |cut| {
-            check_revision(cut, expect)?;
-            edit::apply(cut, edit, assets)
-        })
+        self.edit_cut_shared(ep, target, edit, assets, expect)
+            .map(Into::into)
     }
 
-    pub fn change_cut(
+    pub(crate) fn edit_cut_shared(
         &self,
         ep: &EpisodeInfo,
         target: &Target,
+        edit: &Edit,
+        assets: &[Asset],
+        expect: Option<&str>,
+    ) -> Result<SharedCutState, String> {
+        self.change_cut_shared(ep, target, expect, |cut| edit::apply(cut, edit, assets))
+    }
+
+    pub(crate) fn change_cut_shared(
+        &self,
+        ep: &EpisodeInfo,
+        target: &Target,
+        expect: Option<&str>,
         change: impl FnOnce(&mut crate::models::CutTimeline) -> Result<(), String>,
-    ) -> Result<crate::cut_history::CutState, String> {
+    ) -> Result<SharedCutState, String> {
         let mut history = self.edit_lock()?;
         self.check_episode(&ep.id, ep.implicit_root)?;
         let current = self.resolve_episode(Some(&ep.id), Some(ep.implicit_root))?;
         let path = target.editable_path(&self.root, &current)?;
-        history.edit(&path, change)
+        history.edit_shared(&path, expect, change)
     }
 
     pub fn draft(
@@ -577,7 +605,14 @@ impl ProjectRuntime {
 }
 
 pub fn revision<T: serde::Serialize + ?Sized>(value: &T) -> String {
-    blake3::hash(&serde_json::to_vec(value).expect("serializable project value"))
+    // Keep the existing JSON byte stream and revision, without retaining a
+    // second full timeline or document just to hash it.
+    let mut writer = std::io::BufWriter::new(blake3::Hasher::new());
+    serde_json::to_writer(&mut writer, value).expect("serializable project value");
+    writer
+        .into_inner()
+        .expect("in-memory hash")
+        .finalize()
         .to_hex()
         .to_string()
 }
@@ -586,7 +621,14 @@ pub fn check_revision<T: serde::Serialize + ?Sized>(
     value: &T,
     expected: Option<&str>,
 ) -> Result<(), String> {
-    if expected.is_some_and(|v| revision(value) != v) {
+    if expected.is_none() {
+        return Ok(());
+    }
+    check_expected(&revision(value), expected)
+}
+
+pub(crate) fn check_expected(current: &str, expected: Option<&str>) -> Result<(), String> {
+    if expected.is_some_and(|v| current != v) {
         return Err("revision conflict: reread the document before editing".into());
     }
     Ok(())

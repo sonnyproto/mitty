@@ -10,7 +10,7 @@ use uuid::Uuid;
 pub const BASE: &str = "base";
 const OVERLAY_SCALE: f64 = 35.0;
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, clap::Args)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, clap::Args)]
 pub struct Placement {
     /// Horizontal center in percent of the frame (0 left, 50 center, 100 right).
     #[arg(long)]
@@ -55,7 +55,7 @@ impl Placement {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
     pub id: String,
@@ -71,7 +71,7 @@ pub struct Layer {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Composition {
     #[serde(default, skip_serializing_if = "Placement::empty")]
     pub base: Placement,

@@ -354,14 +354,50 @@ async fn live_cli_edit_uses_desktop_history_but_keeps_cli_shape() {
         cli::Cli::try_parse_from(["mitty", "cut", "move", "v", "--to", "2.5", "-a", "act-01"])
             .unwrap();
     let result = cli::execute(&f.rt, &cmd, true).await.unwrap();
+    assert!(matches!(&result, cli::Payload::Cut(cut) if cut.changed()));
+    let result = serde_json::to_value(result).unwrap();
     let state = f.read();
     assert_eq!(
         result,
         json!({"episode":"ep-01", "scope":"act", "act":"act-01", "cut":state.cut, "revision":project::revision(&state.cut)})
     );
     assert_eq!(state.cut.clips[1].start_sec, 2.5);
+    let repeated = cli::execute(&f.rt, &cmd, true).await.unwrap();
+    assert!(matches!(&repeated, cli::Payload::Cut(cut) if !cut.changed()));
+    assert_eq!(serde_json::to_value(repeated).unwrap(), result);
     f.step(Undo).unwrap();
     assert_eq!(f.text(), BEFORE);
+}
+
+#[tokio::test]
+async fn cli_show_checks_the_saved_revision_and_reads_current_sidecars() {
+    let f = Fixture::new();
+    let revision = project::revision(&f.read().cut);
+    let cmd = cli::Cli::try_parse_from([
+        "mitty", "cut", "show", "-a", "act-01", "--expect", &revision,
+    ])
+    .unwrap();
+    for text in ["first", "更新"] {
+        fs::write(
+            f.rt.root.join("take.srt"),
+            format!("1\n00:00:00,500 --> 00:00:02,000\n{text}\n"),
+        )
+        .unwrap();
+        let reply = cli::execute(&f.rt, &cmd, true).await.unwrap();
+        let data = serde_json::to_value(reply).unwrap();
+        assert_eq!(data["revision"], revision);
+        assert!(data["cut"].get("subtitles").is_none());
+        assert_eq!(data["subtitles"]["cues"][0]["text"], text);
+    }
+    fs::write(&f.path, format!("{BEFORE}subtitles: {{cues: []}}\n")).unwrap();
+    assert!(cli::execute(&f.rt, &cmd, true)
+        .await
+        .unwrap_err()
+        .starts_with("revision conflict"));
+    let show = cli::Cli::try_parse_from(["mitty", "cut", "show", "-a", "act-01"]).unwrap();
+    let data = serde_json::to_value(cli::execute(&f.rt, &show, true).await.unwrap()).unwrap();
+    assert_eq!(data["subtitles"], data["cut"]["subtitles"]);
+    assert_eq!(data["subtitles"]["cues"], json!([]));
 }
 
 #[test]
@@ -481,9 +517,12 @@ async fn subtitles_cli_replaces_a_track_atomically_in_one_editable_scope() {
         cli::Cli::try_parse_from(["mitty", "cut", "subtitles", json, scope, name]).unwrap()
     };
     let track = r##"{"style":{"color":"#FFFF00"},"cues":[{"id":"1","text":"new","startSec":0,"endSec":1}]}"##;
-    let res = cli::execute(&f.rt, &cli(track, "-a", "act-01"), true)
-        .await
-        .unwrap();
+    let res = serde_json::to_value(
+        cli::execute(&f.rt, &cli(track, "-a", "act-01"), true)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(res["cut"]["subtitles"], res["subtitles"]);
     assert_eq!(res["subtitles"]["style"]["color"], "#FFFF00");
     assert_eq!(res["subtitles"]["style"]["fontFamily"], "Montserrat");
@@ -614,4 +653,206 @@ async fn right_trim_resolves_each_linked_original_before_preview_and_commit() {
     // A replacement cannot inherit the cached duration of the old file.
     fs::write(&voice, b"changed").unwrap();
     assert!(f.rt.edit_assets(&f.ep, &f.target, &edit).await.is_err());
+}
+
+#[test]
+fn shared_snapshots_are_stable_across_reads_rejections_and_no_ops() {
+    let f = Fixture::new();
+    let read = |expect| f.rt.read_cut_shared(&f.ep, &f.target, expect).unwrap();
+    let first = read(None);
+    let canonical = serde_json::to_vec(&*first.cut).unwrap();
+    assert_eq!(first.revision, blake3::hash(&canonical).to_hex().as_str());
+    assert!(Arc::ptr_eq(&first.cut, &read(Some(&first.revision)).cut));
+    let change = |edit| {
+        f.rt.edit_cut_shared(&f.ep, &f.target, &edit, &[], Some(&first.revision))
+    };
+    let unchanged = change(move_pair(0.)).unwrap();
+    assert!(!unchanged.changed);
+    assert!(Arc::ptr_eq(&first.cut, &unchanged.cut));
+    // Validation rejects a fade after it has changed the edit candidate.
+    assert!(change(fade("v", 3., 1.)).is_err());
+    assert!(f
+        .rt
+        .change_cut_shared(&f.ep, &f.target, None, |cut| {
+            cut.version = 2;
+            Ok(())
+        })
+        .is_err());
+    assert!(Arc::ptr_eq(&first.cut, &read(None).cut));
+    assert_eq!(f.text(), BEFORE);
+    let next = change(move_pair(1.)).unwrap();
+    assert!(next.changed && next.can_undo);
+    assert!(!Arc::ptr_eq(&first.cut, &next.cut));
+    assert_eq!(first.cut.clips[0].start_sec, 0.);
+    assert!(Arc::ptr_eq(&next.cut, &read(None).cut));
+    assert!(change(move_pair(2.))
+        .unwrap_err()
+        .contains("revision conflict"));
+    let mut history = f.rt.edit_lock().unwrap();
+    assert!(history
+        .step_shared(&f.rt.root, &f.path, Undo, Some(&first.revision))
+        .is_err());
+    let restored = history
+        .step_shared(&f.rt.root, &f.path, Undo, Some(&next.revision))
+        .unwrap();
+    assert!(restored.changed && restored.can_redo);
+    assert_eq!(restored.revision, first.revision);
+    assert_eq!(f.text(), BEFORE);
+}
+
+#[test]
+fn same_size_and_timestamp_do_not_hide_external_edits_or_a_write_race() {
+    let f = Fixture::new();
+    f.edit(move_pair(1.));
+    let before = f.text();
+    let modified = fs::metadata(&f.path).unwrap().modified().unwrap();
+    let replace = |to| {
+        let text = before.replace("startSec: 1.0", to);
+        assert_eq!(text.len(), before.len());
+        assert_ne!(text, before);
+        fs::write(&f.path, &text).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&f.path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(fs::metadata(&f.path).unwrap().modified().unwrap(), modified);
+        text
+    };
+    replace("startSec: 2.0");
+    let state = f.read();
+    assert!(!state.can_undo && !state.can_redo);
+    assert_eq!(state.cut.clips[0].start_sec, 2.);
+    let mut history = f.rt.edit_lock().unwrap();
+    let result = history.edit_shared(&f.path, None, |candidate| {
+        replace("startSec: 3.0");
+        edit::apply(candidate, &move_pair(4.), &[])
+    });
+    assert!(result.unwrap_err().contains("revision conflict"));
+    let external = history.read_shared(&f.path).unwrap();
+    assert_eq!(external.cut.clips[0].start_sec, 3.);
+    assert!(!external.can_undo);
+}
+
+#[test]
+fn long_episode_scans_reuse_recent_edits_and_eviction_keeps_only_valid_history() {
+    let f = Fixture::new();
+    let mut ep = f.ep.clone();
+    for i in 2..=MAX_RESIDENT_CUTS + 4 {
+        let name = format!("act-{i:02}");
+        fs::create_dir(f.path.parent().unwrap().with_file_name(&name)).unwrap();
+        ep.acts.push(name);
+    }
+    let saved =
+        f.rt.edit_cut_shared(&ep, &f.target, &move_pair(1.), &[], None)
+            .unwrap();
+    let mut history = f.rt.edit_lock().unwrap();
+    for text in ["first", "second"] {
+        fs::write(
+            f.rt.root.join("take.srt"),
+            format!("1\n00:00:00,500 --> 00:00:01,000\n{text}"),
+        )
+        .unwrap();
+        let result = history
+            .read_target(&f.rt.root, &ep, &Target::Episode)
+            .unwrap();
+        assert_eq!(result.cut.subtitles.as_ref().unwrap().cues[0].text, text);
+        assert_eq!(result.cut.clips[0].start_sec, 1.);
+        assert!(!result.can_undo && !result.can_redo);
+        assert!(Arc::ptr_eq(
+            &saved.cut,
+            &history.read_shared(&f.path).unwrap().cut
+        ));
+    }
+    let evict = |history: &mut CutHistory| {
+        for name in ep.acts.iter().skip(1) {
+            history
+                .read_target(&f.rt.root, &ep, &Target::Act(name.clone()))
+                .unwrap();
+        }
+        assert_eq!(history.recent.len(), MAX_RESIDENT_CUTS);
+        assert_eq!(history.inactive.len(), 1);
+        assert!(history.inactive.contains_key(&f.path));
+    };
+    evict(&mut history);
+    let restored = history
+        .step_shared(&f.rt.root, &f.path, Undo, None)
+        .unwrap();
+    assert!(restored.can_redo);
+    assert_eq!(f.text(), BEFORE);
+    evict(&mut history);
+    fs::write(&f.path, format!("{BEFORE}# External change\n")).unwrap();
+    assert!(!history.read_shared(&f.path).unwrap().can_redo);
+    assert!(history.inactive.is_empty());
+}
+
+#[test]
+fn localized_history_keeps_small_splices_and_full_rewrites_restore_exact_utf8() {
+    let f = Fixture::new();
+    let mut cut = f.read().cut;
+    let clip = cut.clips[0].clone();
+    cut.clips = (0..MAX_RESTORED_CLIPS + 8)
+        .map(|i| {
+            let mut c = clip.clone();
+            c.id = format!("猫-{i}");
+            c.link_id = None;
+            c.start_sec = (i * 3) as f64;
+            c
+        })
+        .collect();
+    cut.extra.insert("title".into(), json!("夜景🐈"));
+    manifest::save_cut_file(&f.path, &cut).unwrap();
+    let original = f.text();
+    let mut history = f.rt.edit_lock().unwrap();
+    history
+        .edit_shared(&f.path, None, |cut| {
+            cut.extra.insert("title".into(), json!("夜景🐉"));
+            Ok(())
+        })
+        .unwrap();
+    let named = f.text();
+    history
+        .edit_shared(&f.path, None, |cut| {
+            cut.clips[15].fade_in_sec = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    let faded = f.text();
+    let steps = &history.recent.back().unwrap().history.undo;
+    assert!(steps[0].yaml.insert.len() < 8);
+    assert!(steps[1].yaml.insert.len() < 64);
+    assert_eq!(steps[1].clips.as_ref().unwrap().insert.len(), 1);
+    history
+        .edit_shared(&f.path, None, |cut| {
+            cut.clips.clear();
+            Ok(())
+        })
+        .unwrap();
+    assert!(history
+        .recent
+        .back()
+        .unwrap()
+        .history
+        .undo
+        .back()
+        .unwrap()
+        .clips
+        .is_none());
+    let cleared = f.text();
+    for (direction, texts) in [
+        (Undo, [&faded, &named, &original]),
+        (Redo, [&named, &faded, &cleared]),
+    ] {
+        for expected in texts {
+            let state = history
+                .step_shared(&f.rt.root, &f.path, direction, None)
+                .unwrap();
+            assert_eq!(&f.text(), expected);
+            assert_eq!(
+                state.revision,
+                project::revision(&manifest::read_cut_file(&f.path).unwrap())
+            );
+        }
+    }
 }

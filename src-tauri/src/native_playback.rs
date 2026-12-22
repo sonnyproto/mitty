@@ -159,7 +159,7 @@ impl Plan {
 pub(crate) struct Plans(Mutex<VecDeque<(String, Arc<Plan>)>>);
 
 #[cfg(target_os = "macos")]
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Registration {
     native_plan: String,

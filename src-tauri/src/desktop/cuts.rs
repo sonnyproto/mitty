@@ -1,87 +1,56 @@
+#[cfg(test)]
+pub(crate) use super::cut_sync::DesktopCutState;
 use super::AppState;
-#[cfg(target_os = "macos")]
-use crate::native_playback;
 use crate::{
-    cut_history::{CutState, Direction},
-    edit, layers, media,
+    cut_history::Direction,
+    edit, media,
     models::{self, CutTimeline},
-    sequence, subtitles,
-    worker::ProjectRuntime,
+    sequence,
 };
 use std::{collections::HashMap, path::PathBuf};
-use tauri::State;
-
-// Keep the monitor's derived data outside the editable cut, its revision and history.
-#[derive(serde::Serialize)]
-pub(crate) struct DesktopCutState {
-    #[serde(flatten)]
-    pub(crate) state: CutState,
-    layers: layers::ShotLayers,
-    playback: models::PlaybackPlan,
-    #[cfg(target_os = "macos")]
-    #[serde(flatten)]
-    native: Option<native_playback::Registration>,
-    pub(crate) subtitles: subtitles::SubtitleTrack,
-    highlights: subtitles::HighlightMap,
-}
-
-impl DesktopCutState {
-    pub(crate) fn new(rt: &ProjectRuntime, state: CutState) -> Self {
-        let playback = state.cut.playback_plan();
-        let subtitles = subtitles::effective_with_playback(&rt.root, &state.cut, Some(&playback));
-        let highlights = subtitles::track_highlights(&subtitles);
-        let layers = layers::for_monitor(&state.cut);
-        Self {
-            #[cfg(target_os = "macos")]
-            native: rt.native_plans.register(rt, &state.cut, &playback, &layers),
-            state,
-            subtitles,
-            highlights,
-            layers,
-            playback,
-        }
-    }
-}
+use tauri::{ipc::Response, State};
 
 #[tauri::command]
-pub(crate) fn get_cut(
+pub(crate) async fn get_cut(
     episode_id: String,
     implicit_root: bool,
     scope: Option<sequence::Scope>,
     act: Option<String>,
+    base: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DesktopCutState, String> {
+) -> Result<Response, String> {
     let rt = state.active()?;
     let mut history = rt.edit_lock()?;
     let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
     rt.check_episode(&episode_id, implicit_root)?;
     let target = sequence::Target::new(&ep, scope, act.as_deref())?;
-    let state = if target == sequence::Target::Episode {
-        CutState {
-            cut: target.read(&rt.root, &ep)?,
-            can_undo: false,
-            can_redo: false,
-        }
-    } else {
-        history.read(&target.editable_path(&rt.root, &ep)?)?
-    };
-    Ok(DesktopCutState::new(&rt, state))
+    let state = history.read_target(&rt.root, &ep, &target)?;
+    rt.desktop_cut
+        .reply(&rt, &ep, target, state, base.as_deref())
 }
 
 #[tauri::command]
-pub(crate) fn step_cut_history(
+pub(crate) async fn step_cut_history(
     episode_id: String,
     scope: sequence::Scope,
     act: Option<String>,
     direction: Direction,
+    expect: Option<String>,
+    base: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DesktopCutState, String> {
+) -> Result<Response, String> {
     let rt = state.active()?;
     let mut history = rt.edit_lock()?;
     let ep = rt.resolve_episode(Some(&episode_id), None)?;
     let target = sequence::Target::new(&ep, Some(scope), act.as_deref())?;
-    let state = history.step(&rt.root, &target.editable_path(&rt.root, &ep)?, direction)?;
-    Ok(DesktopCutState::new(&rt, state))
+    let state = history.step_shared(
+        &rt.root,
+        &target.editable_path(&rt.root, &ep)?,
+        direction,
+        expect.as_deref(),
+    )?;
+    rt.desktop_cut
+        .reply(&rt, &ep, target, state, base.as_deref())
 }
 
 #[tauri::command]
@@ -96,7 +65,7 @@ pub(crate) fn save_cut(
     let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
     let path = sequence::Target::Original.editable_path(&rt.root, &ep)?;
     edit::validate(&cut)?;
-    history.edit(&path, |current| {
+    history.edit_shared(&path, None, |current| {
         *current = cut;
         Ok(())
     })?;
@@ -163,13 +132,18 @@ pub(crate) async fn edit_cut(
     scope: Option<sequence::Scope>,
     act: Option<String>,
     edit: edit::Edit,
+    expect: Option<String>,
+    base: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DesktopCutState, String> {
+) -> Result<Response, String> {
     let rt = state.active()?;
     let ep = rt.resolve_episode(Some(&episode_id), None)?;
     let target = sequence::Target::new(&ep, scope, act.as_deref())?;
     let assets = rt.edit_assets(&ep, &target, &edit).await?;
-    let state = rt.change_cut(&ep, &target, |cut| {
+    if !state.is_current(&rt) {
+        return Err("active project changed".into());
+    }
+    let state = rt.change_cut_shared(&ep, &target, expect.as_deref(), |cut| {
         if let edit::Edit::Split { at, .. } = &edit {
             if !edit::can_split(cut, *at) {
                 return Ok(());
@@ -177,7 +151,8 @@ pub(crate) async fn edit_cut(
         }
         edit::apply(cut, &edit, &assets)
     })?;
-    Ok(DesktopCutState::new(&rt, state))
+    rt.desktop_cut
+        .reply(&rt, &ep, target, state, base.as_deref())
 }
 
 #[tauri::command]
@@ -193,9 +168,10 @@ pub(crate) async fn export_cut(
     let rt = state.active()?;
     rt.check_episode(&episode_id, implicit_root)?;
     let cut = {
-        let _guard = rt.edit_lock()?;
+        let mut history = rt.edit_lock()?;
         let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
-        sequence::Target::new(&ep, scope, act.as_deref())?.read(&rt.root, &ep)?
+        let target = sequence::Target::new(&ep, scope, act.as_deref())?;
+        history.read_target(&rt.root, &ep, &target)?.cut
     };
     let out = PathBuf::from(&output_path);
     media::export_master(&rt.root, &cut, &out, true, subtitles.unwrap_or_default()).await?;

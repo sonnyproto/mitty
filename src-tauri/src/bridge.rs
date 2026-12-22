@@ -1,7 +1,7 @@
 //! Local desktop control. A private user-cache file points at a random
 //! Unix-domain socket / Windows named pipe. No TCP server or project scripts.
 use crate::{
-    cli::{self, Action, Cli, Output},
+    cli::{self, Action, Cli, Output, Payload, Reply},
     manifest, AppState,
 };
 use interprocess::local_socket::{prelude::*, ListenerOptions, Name, Stream};
@@ -192,31 +192,30 @@ pub fn cleanup(app: &AppHandle) {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Request {
+struct Request<C = Cli> {
     protocol: u8,
     token: String,
-    cli: Cli,
+    cli: C,
 }
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-fn read<T: serde::de::DeserializeOwned>(conn: &mut Stream, limit: u64) -> Result<T, String> {
-    let mut buf = Vec::new();
+fn read<'a, T: Deserialize<'a>>(
+    conn: &mut impl Read,
+    limit: u64,
+    buf: &'a mut Vec<u8>,
+) -> Result<T, String> {
+    buf.clear();
     let n = BufReader::new(conn.take(limit + 1))
-        .read_until(b'\n', &mut buf)
+        .read_until(b'\n', buf)
         .map_err(|e| e.to_string())?;
     if n == 0 || n as u64 > limit || buf.last() != Some(&b'\n') {
         return Err("incomplete or oversized CLI message".into());
     }
-    serde_json::from_slice(&buf).map_err(|e| format!("CLI protocol: {e}"))
-}
-fn send<T: Serialize>(conn: &mut Stream, message: &T) -> Result<(), String> {
-    let mut bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    conn.write_all(&bytes).map_err(|e| e.to_string())
+    serde_json::from_slice(buf).map_err(|e| format!("CLI protocol: {e}"))
 }
 
-pub fn call(cli: &Cli) -> Output {
+pub fn call<'a, T: Deserialize<'a>>(cli: &Cli, frame: &'a mut Vec<u8>) -> Result<T, String> {
     let dir = directory()?;
     let unavailable =
         "no compatible running Mitty window. Run mitty ui launch for ui/--active commands";
@@ -245,16 +244,19 @@ pub fn call(cli: &Cli) -> Output {
     let req = Request {
         protocol: 1,
         token: session.token,
-        cli: cli.clone(),
+        cli,
     };
-    if serde_json::to_vec(&req).map_err(|e| e.to_string())?.len() as u64 >= MAX_BYTES {
+    frame.clear();
+    serde_json::to_writer(&mut *frame, &req).map_err(|e| e.to_string())?;
+    if frame.len() as u64 >= MAX_BYTES {
         return Err("desktop request exceeds 16 MiB".into());
     }
-    send(&mut conn, &req)?;
-    read::<Output>(&mut conn, MAX_BYTES * 8)?
+    frame.push(b'\n');
+    conn.write_all(frame).map_err(|e| e.to_string())?;
+    read::<Result<T, String>>(&mut conn, MAX_BYTES * 8, frame)?
 }
 
-fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
+fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
     if req.protocol != 1 || req.token != token {
         return Err("invalid CLI session".into());
     }
@@ -273,7 +275,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
                 return Err("close the project with ui close before quitting".into());
             }
             frontend(app, json!({"type":"quit"}))?;
-            return Ok(json!({"quitting":true}));
+            return Ok(Payload::Json(json!({"quitting":true})));
         }
         let terminal_input = std::env::var("MITTY_CLI_ALLOW_PTY").as_deref() == Ok("1");
         if let crate::cli::Ui::Terminal { input: Some(_), .. } = ui {
@@ -289,7 +291,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
             result["terminalInput"] = json!(terminal_input);
             result["desktopPid"] = json!(std::process::id());
         }
-        return Ok(result);
+        return Ok(Payload::Json(result));
     }
     if !cli.active && cli.project.is_none() {
         return Err("missing project guard".into());
@@ -303,7 +305,13 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
         return Err("active project changed".into());
     }
     let result = tauri::async_runtime::block_on(cli::execute(&rt, &cli, true))?;
-    if cli.writes() {
+    if let Payload::Cut(cut) = &result {
+        // Timeline edits have their own subscription. The generic refresh
+        // command only applies tree, rename and memory changes.
+        if cli.writes() && cut.changed() {
+            rt.emit("mitty:cut-changed", ());
+        }
+    } else if cli.writes() {
         let mut refresh = json!({"type":"refresh","rename":cli.rename_info(),"root":rt.root,
             "memory":matches!(cli.action, Action::Memory(_) | Action::Bible(_) | Action::Description(_))});
         // Text and timeline edits don't invalidate the media board. Avoid
@@ -313,7 +321,6 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
                 rt.emit("mitty:memory-changed", &rt.root)
             }
             Action::Draft(_) => rt.emit("mitty:draft-changed", ()),
-            Action::Cut { .. } => rt.emit("mitty:cut-changed", ()),
             _ => {
                 if let Ok(snapshot) = rt.snapshot() {
                     rt.emit("mitty:board-reloaded", snapshot.assets);
@@ -357,7 +364,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
                     let _ = conn.set_recv_timeout(Some(Duration::from_secs(5)));
                     let _ = conn.set_send_timeout(Some(Duration::from_secs(10)));
                 }
-                let request = read::<Request>(&mut conn, MAX_BYTES);
+                let request = read::<Request>(&mut conn, MAX_BYTES, &mut Vec::new());
                 let quit = matches!(
                     &request,
                     Ok(Request {
@@ -369,7 +376,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
                     })
                 );
                 let result = request.and_then(|r| serve(&app, r, &session.token));
-                let _ = send(&mut conn, &result);
+                let _ = cli::write_line(&mut conn, &result);
                 if quit && result.is_ok() {
                     drop(conn);
                     app.exit(0);
@@ -387,7 +394,8 @@ pub fn launch(cli: &Cli, terminal_input: bool) -> Output {
     let mut status = cli.clone();
     status.action = Action::Ui(crate::cli::Ui::State);
     status.project = None;
-    let running = match call(&status) {
+    let mut frame = Vec::new();
+    let running = match call::<Value>(&status, &mut frame) {
         Ok(data) => Some(data),
         Err(e) if e.starts_with("no compatible running") => None,
         Err(e) => return Err(e),
@@ -429,11 +437,48 @@ pub fn launch(cli: &Cli, terminal_input: bool) -> Output {
             return Err(format!("desktop exited before ready: {code}"));
         }
         std::thread::sleep(Duration::from_millis(100));
-        match call(&status) {
+        match call(&status, &mut frame) {
             Ok(data) => return Ok(data),
             Err(e) if e.starts_with("no compatible running") => continue,
             Err(e) => return Err(e),
         }
     }
     Err("desktop did not finish starting; inspect ui state before retrying".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::value::RawValue;
+
+    #[test]
+    fn borrowed_responses_preserve_errors_and_enforce_the_frame_limit() {
+        let mut frame = Vec::new();
+        let reply = b"{\"Ok\":{\"z\":42,\"a\":true}}\n";
+        let limit = reply.len() as u64;
+        let raw = read::<Result<&RawValue, String>>(&mut &reply[..], limit, &mut frame)
+            .unwrap()
+            .unwrap();
+        assert_eq!(raw.get(), r#"{"z":42,"a":true}"#);
+        assert!(read::<Result<&RawValue, String>>(&mut &reply[..], limit - 1, &mut frame).is_err());
+        assert!(read::<Result<&RawValue, String>>(
+            &mut &reply[..reply.len() - 1],
+            limit,
+            &mut frame
+        )
+        .is_err());
+        assert!(read::<Result<&RawValue, String>>(
+            &mut &b"{\"Ok\":invalid}\n"[..],
+            limit,
+            &mut frame
+        )
+        .is_err());
+
+        let conflict = "revision conflict: reread the document before editing";
+        let mut wire = Vec::new();
+        cli::write_line(&mut wire, &Err::<Payload, _>(conflict)).unwrap();
+        let result =
+            read::<Result<&RawValue, String>>(&mut &wire[..], MAX_BYTES, &mut frame).unwrap();
+        assert_eq!(result.unwrap_err(), conflict);
+    }
 }

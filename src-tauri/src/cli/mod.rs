@@ -1,4 +1,5 @@
 mod args;
+mod reply;
 use crate::{
     bridge, edit, manifest, media,
     models::{EpisodeInfo, ProjectStructure},
@@ -12,6 +13,7 @@ use args::{
 };
 pub(crate) use args::{Action, Cli, MemoryAction};
 use clap::Parser;
+pub(crate) use reply::{write_line, Payload, Reply};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,11 +35,9 @@ pub fn run_cli() -> i32 {
             return e.exit_code();
         }
     };
-    match run(cli) {
-        Ok(data) => {
-            println!("{}", json!({"ok":true,"data":data}));
-            0
-        }
+    let mut frame = Vec::new();
+    match run(cli, &mut frame).and_then(|data| reply::success(std::io::stdout().lock(), data)) {
+        Ok(()) => 0,
         Err(error) => {
             let conflict = error.starts_with("revision conflict") || error.starts_with("busy:");
             eprintln!(
@@ -107,10 +107,10 @@ fn absolute(p: &Path) -> Result<PathBuf, String> {
     std::path::absolute(p).map_err(|e| e.to_string())
 }
 
-fn run(mut cli: Cli) -> Output {
+fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
     // Resolve stdin and host paths here, never relative to the editor's launch directory.
     match &mut cli.action {
-        Action::Schema { commands } => return args::schema(commands),
+        Action::Schema { commands } => return args::schema(commands).map(Payload::Json),
         Action::Init { path } => {
             if cli.active || (cli.project.is_some() && path.is_some()) {
                 return Err("pass a single directory to init".into());
@@ -122,9 +122,9 @@ fn run(mut cli: Cli) -> Output {
             )?;
             project::init(&root)?;
             let root = canonical(&root)?;
-            return Ok(
+            return Ok(Payload::Json(
                 json!({"projectRoot":root,"structure":cli_structure(&manifest::discover_structure(&root,&[]))}),
-            );
+            ));
         }
         Action::Import { files, .. } => {
             for path in files {
@@ -160,7 +160,7 @@ fn run(mut cli: Cli) -> Output {
             if cli.project.is_some() {
                 return Err("use ui launch, then ui open PATH".into());
             }
-            return bridge::launch(&cli, permission);
+            return bridge::launch(&cli, permission).map(Payload::Json);
         }
         Action::Ui(ui) => {
             if let Ui::Open { path, .. } | Ui::Forget { path } = ui {
@@ -169,24 +169,23 @@ fn run(mut cli: Cli) -> Output {
             if let Some(p) = &cli.project {
                 cli.project = Some(canonical(p)?);
             }
-            return bridge::call(&cli);
+            return bridge::call(&cli, frame).map(Payload::Remote);
         }
         _ => {}
     }
     if cli.active {
-        return call_desktop(&cli);
+        return call_desktop(&cli, frame);
     }
     let root = project_path(cli.project.as_deref())?;
     cli.project = Some(root.clone());
     let Some(lease) = ProjectRuntime::try_lease(&root)? else {
-        return call_desktop(&cli);
+        return call_desktop(&cli, frame);
     };
     let rt = ProjectRuntime::open(root, None, lease)?;
     tauri::async_runtime::block_on(execute(&rt, &cli, false))
 }
 
-fn call_desktop(cli: &Cli) -> Output {
-    let data = bridge::call(cli)?;
+fn call_desktop<'a>(cli: &Cli, frame: &'a mut Vec<u8>) -> Result<Payload<'a>, String> {
     // Older desktop sessions silently ignore unknown flags on asset list.
     // Never pass their unfiltered results on to a generator.
     if matches!(
@@ -195,14 +194,18 @@ fn call_desktop(cli: &Cli) -> Output {
             references: true,
             ..
         })
-    ) && !data.as_array().is_some_and(|items| {
-        items
-            .iter()
-            .all(|a| a["referenceRejected"] == false && a["mediaKind"] == "image")
-    }) {
-        return Err("update and restart Mitty to filter reference images".into());
+    ) {
+        let data: Value = bridge::call(cli, frame)?;
+        if !data.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|a| a["referenceRejected"] == false && a["mediaKind"] == "image")
+        }) {
+            return Err("update and restart Mitty to filter reference images".into());
+        }
+        return Ok(Payload::Json(data));
     }
-    Ok(data)
+    bridge::call(cli, frame).map(Payload::Remote)
 }
 
 impl Cli {
@@ -526,22 +529,17 @@ async fn cut(
     expect: Option<&str>,
     scope: Option<crate::sequence::Scope>,
     act: Option<&str>,
-) -> Output {
+) -> Reply {
     rt.check_episode(&ep.id, ep.implicit_root)?;
     let target = crate::sequence::Target::new(ep, scope, act)?;
-    let cut = match cmd {
+    let state = match cmd {
         CutAction::Edit(edit) => {
             let assets = rt.edit_assets(ep, &target, edit).await?;
-            rt.edit_cut(ep, &target, edit, &assets, expect)?.cut
+            rt.edit_cut_shared(ep, &target, edit, &assets, expect)?
         }
-        CutAction::Show | CutAction::Export { .. } => {
-            let _guard = rt.edit_lock()?;
-            let value = target.read(&rt.root, ep)?;
-            check_revision(&value, expect)?;
-            value
-        }
+        CutAction::Show | CutAction::Export { .. } => rt.read_cut_shared(ep, &target, expect)?,
     };
-    let (scope_name, act_name) = match &target {
+    let (scope_name, act_name) = match target {
         crate::sequence::Target::Act(name) => ("act", Some(name)),
         crate::sequence::Target::Original => ("original", None),
         crate::sequence::Target::Episode => ("episode", None),
@@ -552,23 +550,19 @@ async fn cut(
         subtitles,
     } = cmd
     {
-        let path = media::export_master(&rt.root, &cut, output, *force, *subtitles).await?;
-        return Ok(
-            json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":revision(&cut)}),
-        );
+        let path = media::export_master(&rt.root, &state.cut, output, *force, *subtitles).await?;
+        return Ok(Payload::Json(
+            json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":state.revision}),
+        ));
     }
-    let subtitles = crate::subtitles::effective(&rt.root, &cut);
-    let mut result = json!({"episode":ep.id,"scope":scope_name,"act":act_name,
-        "revision":revision(&cut),"cut":cut});
-    if cut.subtitles.is_some() || !subtitles.cues.is_empty() {
-        result["subtitles"] = json!(subtitles);
-    }
-    Ok(result)
+    Ok(Payload::Cut(Box::new(reply::CutReply::new(
+        &rt.root, &ep.id, scope_name, act_name, state,
+    ))))
 }
 
 /// Open and closed projects use the same dispatcher. A one-shot inspection does
 /// not run hundreds of transcodes. Explicit indexing waits for each job.
-pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output {
+pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
     let needs_assets = matches!(
         cli.action,
         Action::Asset(_)
@@ -592,7 +586,7 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output 
         }
     }
     let s = rt.structure()?;
-    match &cli.action {
+    let data = match &cli.action {
         Action::Status | Action::Index => {
             let errors = rt
                 .db
@@ -665,7 +659,7 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output 
             expect,
             scope,
         } => {
-            cut(
+            return cut(
                 rt,
                 &episode(&s, cli.episode.as_deref())?,
                 command,
@@ -673,8 +667,9 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output 
                 *scope,
                 cli.act.as_deref(),
             )
-            .await
+            .await;
         }
         _ => Err("not a project operation".into()),
-    }
+    }?;
+    Ok(Payload::Json(data))
 }

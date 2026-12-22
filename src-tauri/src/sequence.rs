@@ -11,6 +11,7 @@ use serde_json::json;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, clap::ValueEnum)]
@@ -41,7 +42,7 @@ impl Target {
 
     pub fn read(&self, root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
         match self {
-            Self::Episode => assemble(root, ep),
+            Self::Episode => assemble(root, ep, |path| manifest::read_cut_file(path).map(Arc::new)),
             Self::Act(name) => manifest::read_cut_file(&act_cut(root, ep, name)?),
             Self::Original => manifest::read_cut(root, &ep.id, ep.implicit_root),
         }
@@ -159,13 +160,17 @@ struct ActSection {
     first_video_id: Option<String>,
 }
 
-fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
+pub(crate) fn assemble(
+    root: &Path,
+    ep: &EpisodeInfo,
+    mut read: impl FnMut(&Path) -> Result<Arc<CutTimeline>, String>,
+) -> Result<CutTimeline, String> {
     let mut assembled = CutTimeline::default();
     let mut captions = subtitles::SubtitleTrack::default();
     let mut sections = Vec::new();
     let mut start = 0.0;
     for name in ordered(root, ep)? {
-        let act = manifest::read_cut_file(&act_cut(root, ep, &name)?)?;
+        let act = read(&act_cut(root, ep, &name)?)?;
         edit::validate(&act).map_err(|e| format!("{} / {name}: {e}", ep.id))?;
         // An audio tail, a leading gap, and the clip's source in-point have
         // distinct meanings. Only shift the timeline positions.
@@ -199,13 +204,17 @@ fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
                 .min_by(|a, b| a.start_sec.total_cmp(&b.start_sec))
                 .map(|clip| clip.asset_id.clone()),
         });
-        for mut clip in act.clips {
+        let first = assembled.clips.len();
+        match Arc::try_unwrap(act) {
+            Ok(owned) => assembled.clips.extend(owned.clips),
+            Err(shared) => assembled.clips.extend_from_slice(&shared.clips),
+        }
+        for clip in &mut assembled.clips[first..] {
             clip.id.insert_str(0, &prefix);
             if let Some(link) = &mut clip.link_id {
                 link.insert_str(0, &prefix);
             }
             clip.start_sec += start;
-            assembled.clips.push(clip);
         }
         start += duration;
     }

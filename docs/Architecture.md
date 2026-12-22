@@ -54,6 +54,24 @@ An act owns its clips, links, layer placements and authored captions. An episode
 
 Keep derived data out of authored cuts, revision hashes for editable files and undo snapshots. For example, an absent subtitle track follows source sidecars. A saved empty track explicitly suppresses them. Opening the editor must preserve this distinction. Keep existing project layouts and unknown compatible fields readable.
 
+### Reusing an editable cut
+
+The Rust [cut history](../src-tauri/src/cut_history.rs) shares immutable parsed cuts within one open project. A warm read checks file identity and hashes the file contents so a change with the same length and timestamp still invalidates the cached copy. The editor checks the file again before replacing it and publishes the result after the write succeeds. Evicting a parsed cut preserves its session history. Undo stores the bytes needed to reconstruct the previous YAML, which can include comments and unknown fields.
+
+The cache holds up to 32 cuts and budgets 8 MiB for their YAML buffers. A single larger cut can stay resident. Parsed objects, history and monitor data use additional memory. An episode scan can read further acts without evicting the working set. Each changed edit still writes the complete YAML file atomically. A small undo can restore clips directly after verifying the resulting revision. Larger changes can require a full parse.
+
+Three questions need separate answers.
+
+| Question | Check |
+| --- | --- |
+| Can this session reuse a parsed file and its history? | Compare the on-disk file identity and content hash. |
+| Is an edit based on the current authored cut? | Compare the cut revision supplied with the edit. |
+| Can the desktop apply this update to the view it holds? | Match the project, episode, target and monitor snapshot. A sidecar, history or native playback change can affect that view even when the authored revision stays the same. |
+
+The [desktop monitor](../src-tauri/src/desktop/cut_sync.rs) keeps one derived view per project. For a small edit with stable clip identities it sends changed clips, affected playback intervals, gain envelopes and caption changes. Splice indices refer to the previous arrays. A change to clip order, composition or authored subtitles can require a full view. If the base no longer matches, fetch a fresh view without replaying a write. Discard replies for a view the user has left.
+
+The [CLI reply](../src-tauri/src/cli/reply.rs) serializes the shared cut directly to the output stream. A connected client can forward the JSON without building a second tree of clips. CLI callers still receive a complete cut.
+
 ## Playback boundary
 
 Rust computes [visible intervals per track](../src-tauri/crates/mitty-timeline/src/playback.rs) for the monitor, sidecar captions and export. At an overlap, the first clip in document order wins. An interval includes its start and excludes its end. A covered clip can resume later. Keep its original in-point and fade clock when it does.
@@ -101,3 +119,5 @@ pnpm test:desktop
 ```
 
 Add edge cases beside the Rust rule. Test interaction and stale responses at the desktop boundary. Use a disposable project for CLI and desktop comparisons. Check saved cut data, undo behavior and exported output in addition to the preview. Keep tests away from a filmmaker's active project.
+
+For a repeatable memory check, use 2,000 linked V1/A1 pairs and 1,000 authored cues. Open the project on Draft in a fresh desktop session. Run 120 connected `cut show` calls, then start a fresh session and alternate 120 fade edits on one clip. Record median command latency including process startup and JSON output. Sample the desktop process at the same iteration in each build. On macOS measure physical footprint separately from RSS. Repeat with Cut visible and wait for the displayed opacity to change after each edit. Report the WebContent process separately. The Rust test `large_cut_edit_payloads_and_watcher_echo_stay_small` checks serialized update size independently of rendering time.

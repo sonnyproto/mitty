@@ -1,15 +1,25 @@
-//! In-memory undo for editable cuts. The runtime's document lock covers the
-//! disk read, atomic replacement and history change as one operation.
-use crate::{edit, manifest, models::CutTimeline, project};
+//! Session-owned editable cuts. The runtime's document lock covers checking
+//! the file, replacing it atomically and publishing the next snapshot.
+use crate::{
+    edit, manifest,
+    models::{CutTimeline, EpisodeInfo, TimelineClip},
+    project,
+    sequence::{self, Target},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
 const MAX_EDITS: usize = 100;
+const MAX_RESIDENT_CUTS: usize = 32;
+// Budget for the YAML buffers. The active cut always fits, even on its own.
+const MAX_RESIDENT_YAML: usize = 8 * 1024 * 1024;
+const MAX_RESTORED_CLIPS: usize = 64;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +27,40 @@ pub struct CutState {
     pub cut: CutTimeline,
     pub can_undo: bool,
     pub can_redo: bool,
+}
+
+/// The CLI and desktop can keep reading this snapshot after releasing the lock.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SharedCutState {
+    pub cut: Arc<CutTimeline>,
+    pub revision: String,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    #[serde(skip)]
+    pub changed: bool,
+}
+
+impl From<CutState> for SharedCutState {
+    fn from(state: CutState) -> Self {
+        Self {
+            revision: project::revision(&state.cut),
+            cut: Arc::new(state.cut),
+            can_undo: state.can_undo,
+            can_redo: state.can_redo,
+            changed: false,
+        }
+    }
+}
+
+impl From<SharedCutState> for CutState {
+    fn from(state: SharedCutState) -> Self {
+        Self {
+            cut: Arc::unwrap_or_clone(state.cut),
+            can_undo: state.can_undo,
+            can_redo: state.can_redo,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -28,18 +72,108 @@ pub enum Direction {
 
 #[derive(Default)]
 pub struct CutHistory {
-    timelines: HashMap<PathBuf, Timeline>,
+    // A read-only tour of a project must not retain every parsed act. Only
+    // edited cuts keep their undo/redo stacks beyond the most recent views.
+    recent: VecDeque<Resident>,
+    inactive: HashMap<PathBuf, Timeline>,
 }
 
-#[derive(Default)]
+struct Resident {
+    path: PathBuf,
+    history: Timeline,
+    text: String,
+    cut: Arc<CutTimeline>,
+    revision: String,
+}
+
 struct Timeline {
-    head: Option<Revision>,
-    // Store original YAML, including custom fields, comments and generated IDs.
-    undo: VecDeque<String>,
-    redo: Vec<String>,
+    head: Revision,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+}
+
+/// Exact YAML is authoritative, including comments and generated IDs.
+/// A small clip replacement also lets common undo/redo steps reuse the
+/// resident model. Other edits only retain their YAML difference.
+struct Step {
+    yaml: Splice<u8>,
+    clips: Option<Splice<TimelineClip>>,
+    revision: String,
+}
+
+impl Step {
+    fn reverse(item: &Resident, cut: &CutTimeline, text: &str) -> Self {
+        let before = &item.cut;
+        let clips = if before.version == cut.version
+            && before.extra == cut.extra
+            && before.subtitles == cut.subtitles
+        {
+            Splice::between(&cut.clips, &before.clips, MAX_RESTORED_CLIPS)
+        } else {
+            None
+        };
+        Self {
+            yaml: Splice::between(text.as_bytes(), item.text.as_bytes(), usize::MAX).unwrap(),
+            clips,
+            revision: item.revision.clone(),
+        }
+    }
+
+    fn restore(&self, item: &Resident, text: &str) -> Result<(CutTimeline, String), String> {
+        if let Some(clips) = &self.clips {
+            let restored = CutTimeline {
+                clips: clips.apply(&item.cut.clips),
+                version: item.cut.version,
+                extra: item.cut.extra.clone(),
+                subtitles: item.cut.subtitles.clone(),
+            };
+            let revision = project::revision(&restored);
+            if revision == self.revision {
+                return Ok((restored, revision));
+            }
+        }
+        let restored = manifest::parse_cut(&item.path, text)?;
+        let revision = project::revision(&restored);
+        Ok((restored, revision))
+    }
+}
+
+struct Splice<T> {
+    start: usize,
+    remove: usize,
+    insert: Box<[T]>,
+}
+
+impl<T: PartialEq + Clone> Splice<T> {
+    fn between(from: &[T], to: &[T], limit: usize) -> Option<Self> {
+        let start = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+        let from = &from[start..];
+        let to = &to[start..];
+        let suffix = from
+            .iter()
+            .rev()
+            .zip(to.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let inserted = &to[..to.len() - suffix];
+        (inserted.len() <= limit).then(|| Self {
+            start,
+            remove: from.len() - suffix,
+            insert: inserted.into(),
+        })
+    }
+
+    fn apply(&self, from: &[T]) -> Vec<T> {
+        let mut result = Vec::with_capacity(from.len() - self.remove + self.insert.len());
+        result.extend_from_slice(&from[..self.start]);
+        result.extend_from_slice(&self.insert);
+        result.extend_from_slice(&from[self.start + self.remove..]);
+        result
+    }
 }
 
 // A recreated folder can contain a byte-for-byte copy of a previous cut.
+// This file identity is distinct from the canonical JSON revision clients see.
 #[derive(PartialEq)]
 struct Revision {
     hash: blake3::Hash,
@@ -50,123 +184,253 @@ struct Revision {
 }
 
 impl Revision {
-    fn new(path: &Path, text: &str) -> Self {
+    fn new(path: &Path, hash: blake3::Hash) -> Self {
         let meta = path.symlink_metadata().ok();
         Self {
-            hash: blake3::hash(text.as_bytes()),
+            hash,
             created: meta.as_ref().and_then(|m| m.created().ok()),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
             #[cfg(unix)]
             inode: meta.as_ref().map(std::os::unix::fs::MetadataExt::ino),
         }
     }
+
+    // Always check content, even for same-size edits with preserved timestamps.
+    // Stream a warm read without allocating another file-sized buffer.
+    fn read(path: &Path) -> Result<Self, String> {
+        let mut hasher = blake3::Hasher::new();
+        match fs::File::open(path).and_then(|file| hasher.update_reader(file)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+        Ok(Self::new(path, hasher.finalize()))
+    }
 }
 
-impl Timeline {
-    fn state(&self, cut: CutTimeline) -> CutState {
-        CutState {
-            cut,
-            can_undo: !self.undo.is_empty(),
-            can_redo: !self.redo.is_empty(),
+impl Resident {
+    fn state(&self, changed: bool) -> SharedCutState {
+        SharedCutState {
+            cut: Arc::clone(&self.cut),
+            revision: self.revision.clone(),
+            can_undo: !self.history.undo.is_empty(),
+            can_redo: !self.history.redo.is_empty(),
+            changed,
         }
     }
 
-    fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
+    fn write(&mut self, cut: CutTimeline, revision: String, text: String) -> Result<Step, String> {
+        let reverse = Step::reverse(self, &cut, &text);
         // The editor lease does not exclude external text editors.
-        if self.head != Some(Revision::new(path, &manifest::read_text(path)?)) {
+        if self.history.head != Revision::read(&self.path)? {
             return Err("revision conflict: the cut changed during the edit".into());
         }
-        fs::create_dir_all(path.parent().ok_or("missing cut directory")?)
+        fs::create_dir_all(self.path.parent().ok_or("missing cut directory")?)
             .map_err(|e| format!("failed to create cut dir: {e}"))?;
-        manifest::atomic_write(path, text.as_bytes())?;
-        self.head = Some(Revision::new(path, text));
-        Ok(())
+        manifest::atomic_write(&self.path, text.as_bytes())?;
+        self.history.head = Revision::new(&self.path, blake3::hash(text.as_bytes()));
+        self.text = text;
+        self.cut = Arc::new(cut);
+        self.revision = revision;
+        Ok(reverse)
     }
 }
 
 impl CutHistory {
-    fn open(&mut self, path: &Path) -> Result<(&mut Timeline, String, CutTimeline), String> {
-        let text = manifest::read_text(path)?;
-        let head = Some(Revision::new(path, &text));
-        let timeline = self.timelines.entry(path.to_owned()).or_default();
-        if timeline.head != head {
-            *timeline = Timeline {
-                head,
-                ..Timeline::default()
-            };
+    fn load(&mut self, path: &Path) -> Result<Resident, String> {
+        if let Some(i) = self.recent.iter().position(|item| item.path == path) {
+            let head = Revision::read(path)?;
+            let item = self.recent.remove(i).unwrap();
+            if item.history.head == head {
+                return Ok(item);
+            }
+            // Any external change, even invalid YAML, invalidates the old steps.
         }
+        let mut text = manifest::read_text(path)?;
+        let head = Revision::new(path, blake3::hash(text.as_bytes()));
+        let history = self
+            .inactive
+            .remove(path)
+            .filter(|history| history.head == head)
+            .unwrap_or_else(|| Timeline {
+                head,
+                undo: VecDeque::new(),
+                redo: Vec::new(),
+            });
         let cut = manifest::parse_cut(path, &text)?;
-        Ok((timeline, text, cut))
+        // Undo the first append to a valid empty document.
+        if text.is_empty() {
+            text = manifest::cut_text(&cut)?;
+        }
+        Ok(Resident {
+            path: path.to_owned(),
+            history,
+            text,
+            revision: project::revision(&cut),
+            cut: Arc::new(cut),
+        })
     }
 
+    fn retire(&mut self, item: Resident) {
+        if !item.history.undo.is_empty() || !item.history.redo.is_empty() {
+            self.inactive.insert(item.path, item.history);
+        }
+    }
+
+    fn fits(&self, additional: usize) -> bool {
+        let used: usize = self.recent.iter().map(|item| item.text.capacity()).sum();
+        self.recent.len() <= MAX_RESIDENT_CUTS && used + additional <= MAX_RESIDENT_YAML
+    }
+
+    fn trim(&mut self) {
+        while self.recent.len() > 1 && !self.fits(0) {
+            let old = self.recent.pop_front().unwrap();
+            self.retire(old);
+        }
+    }
+
+    fn open(&mut self, path: &Path) -> Result<&mut Resident, String> {
+        let item = self.load(path)?;
+        self.recent.push_back(item);
+        self.trim();
+        Ok(self.recent.back_mut().unwrap())
+    }
+
+    fn assembly_act(&mut self, path: &Path) -> Result<Arc<CutTimeline>, String> {
+        // A sequential scan of a long episode must not evict its first acts
+        // (or the active edit) on every traversal.
+        let item = self.load(path)?;
+        let cut = Arc::clone(&item.cut);
+        if self.recent.is_empty()
+            || (self.recent.len() < MAX_RESIDENT_CUTS && self.fits(item.text.capacity()))
+        {
+            self.recent.push_back(item);
+        } else {
+            self.retire(item);
+        }
+        Ok(cut)
+    }
+
+    pub fn read_shared(&mut self, path: &Path) -> Result<SharedCutState, String> {
+        Ok(self.open(path)?.state(false))
+    }
+
+    pub fn read_target(
+        &mut self,
+        root: &Path,
+        ep: &EpisodeInfo,
+        target: &Target,
+    ) -> Result<SharedCutState, String> {
+        if *target != Target::Episode {
+            return self.read_shared(&target.editable_path(root, ep)?);
+        }
+        // Recompute order and sidecar-dependent captions from current acts.
+        let cut = sequence::assemble(root, ep, |path| self.assembly_act(path))?;
+        Ok(CutState {
+            cut,
+            can_undo: false,
+            can_redo: false,
+        }
+        .into())
+    }
+
+    #[cfg(test)]
     pub fn read(&mut self, path: &Path) -> Result<CutState, String> {
-        let (timeline, _, cut) = self.open(path)?;
-        Ok(timeline.state(cut))
+        self.read_shared(path).map(Into::into)
     }
 
+    #[cfg(test)]
     pub fn edit(
         &mut self,
         path: &Path,
         change: impl FnOnce(&mut CutTimeline) -> Result<(), String>,
     ) -> Result<CutState, String> {
-        let (timeline, previous, mut cut) = self.open(path)?;
-        // A first append may have created the file. Undo it to a normal
-        // empty cut so readers outside Mitty still see a YAML document.
-        let previous = if previous.is_empty() {
-            manifest::cut_text(&cut)?
-        } else {
-            previous
-        };
-        let before = project::revision(&cut);
-        change(&mut cut)?;
-        if project::revision(&cut) != before {
-            timeline.write(path, &manifest::cut_text(&cut)?)?;
-            timeline.undo.push_back(previous);
-            if timeline.undo.len() > MAX_EDITS {
-                timeline.undo.pop_front();
-            }
-            timeline.redo.clear();
-        }
-        Ok(timeline.state(cut))
+        self.edit_shared(path, None, change).map(Into::into)
     }
 
+    pub fn edit_shared(
+        &mut self,
+        path: &Path,
+        expect: Option<&str>,
+        change: impl FnOnce(&mut CutTimeline) -> Result<(), String>,
+    ) -> Result<SharedCutState, String> {
+        let item = self.open(path)?;
+        project::check_expected(&item.revision, expect)?;
+        // A failed edit may have already mutated its candidate. Publish only
+        // after the file replacement succeeds and leave all readers untouched.
+        let mut cut = (*item.cut).clone();
+        change(&mut cut)?;
+        manifest::check_cut_version(cut.version)?;
+        let revision = project::revision(&cut);
+        if revision == item.revision {
+            return Ok(item.state(false));
+        }
+        let text = manifest::cut_text(&cut)?;
+        let reverse = item.write(cut, revision, text)?;
+        item.history.undo.push_back(reverse);
+        if item.history.undo.len() > MAX_EDITS {
+            item.history.undo.pop_front();
+        }
+        item.history.redo.clear();
+        let state = item.state(true);
+        self.trim();
+        Ok(state)
+    }
+
+    #[cfg(test)]
     pub fn step(
         &mut self,
         root: &Path,
         path: &Path,
         direction: Direction,
     ) -> Result<CutState, String> {
-        let (timeline, previous, cut) = self.open(path)?;
-        let text = match direction {
-            Direction::Undo => timeline.undo.back(),
-            Direction::Redo => timeline.redo.last(),
+        self.step_shared(root, path, direction, None)
+            .map(Into::into)
+    }
+
+    pub fn step_shared(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        direction: Direction,
+        expect: Option<&str>,
+    ) -> Result<SharedCutState, String> {
+        let item = self.open(path)?;
+        project::check_expected(&item.revision, expect)?;
+        let step = match direction {
+            Direction::Undo => item.history.undo.back(),
+            Direction::Redo => item.history.redo.last(),
         };
-        let Some(text) = text else {
-            return Ok(timeline.state(cut));
+        let Some(step) = step else {
+            return Ok(item.state(false));
         };
-        let restored = manifest::parse_cut(path, text)?;
+        // Byte splice boundaries can be inside a UTF-8 code point.
+        let text = String::from_utf8(step.yaml.apply(item.text.as_bytes()))
+            .map_err(|e| format!("invalid cut history: {e}"))?;
+        let (restored, revision) = step.restore(item, &text)?;
         edit::validate(&restored)?;
         // Offline clips already in the timeline should not prevent unrelated
         // edits. Do not bring back a deleted or moved source, including layers.
-        let existing: HashSet<_> = sources(&cut).collect();
+        let existing: HashSet<_> = sources(&item.cut).collect();
         for source in sources(&restored) {
             if !existing.contains(source) && !project::inside(root, source)?.is_file() {
                 return Err(format!("Cannot restore missing cut source: {source}"));
             }
         }
-        let text = text.clone();
-        timeline.write(path, &text)?;
+        let reverse = item.write(restored, revision, text)?;
         match direction {
             Direction::Undo => {
-                timeline.undo.pop_back();
-                timeline.redo.push(previous);
+                item.history.undo.pop_back();
+                item.history.redo.push(reverse);
             }
             Direction::Redo => {
-                timeline.redo.pop();
-                timeline.undo.push_back(previous);
+                item.history.redo.pop();
+                item.history.undo.push_back(reverse);
             }
         }
-        Ok(timeline.state(restored))
+        let state = item.state(true);
+        self.trim();
+        Ok(state)
     }
 }
 

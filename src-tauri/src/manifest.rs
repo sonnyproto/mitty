@@ -175,11 +175,16 @@ pub fn read_cut_file(path: &Path) -> Result<CutTimeline, String> {
     parse_cut(path, &read_text(path)?)
 }
 
+pub(crate) fn check_cut_version(version: u32) -> Result<(), String> {
+    if version != 1 {
+        return Err(format!("unsupported cut version {version}"));
+    }
+    Ok(())
+}
+
 pub fn parse_cut(path: &Path, raw: &str) -> Result<CutTimeline, String> {
     let cut: CutTimeline = parse_yaml(path, raw)?;
-    if cut.version != 1 {
-        return Err(format!("unsupported cut version {}", cut.version));
-    }
+    check_cut_version(cut.version)?;
     if let Some(track) = &cut.subtitles {
         track.validate()?;
     }
@@ -203,10 +208,12 @@ pub fn save_cut_file(path: &Path, cut: &CutTimeline) -> Result<(), String> {
 }
 
 pub fn cut_text(cut: &CutTimeline) -> Result<String, String> {
-    let yaml =
-        serde_yaml::to_string(cut).map_err(|e| format!("failed to serialize cut.yaml: {e}"))?;
-    let header = "# Mitty Cut Timeline — tracks: v1, a1, a2 (J-cut/L-cut via linkId), s1\n";
-    Ok(format!("{header}{yaml}"))
+    let mut bytes = "# Mitty Cut Timeline — tracks: v1, a1, a2 (J-cut/L-cut via linkId), s1\n"
+        .as_bytes()
+        .to_vec();
+    serde_yaml::to_writer(&mut bytes, cut)
+        .map_err(|e| format!("failed to serialize cut.yaml: {e}"))?;
+    String::from_utf8(bytes).map_err(|e| format!("failed to encode cut.yaml: {e}"))
 }
 
 fn list_subdirs(dir: &Path) -> Vec<String> {

@@ -343,6 +343,8 @@ Use `ui terminal --tab ID --input TEXT` to send text to a background tab without
 
 The commands `memory get PATH`, `draft get`, `srt get` and `cut show` return a `revision`. When several people or agents work together, pass the revision you read to the next write command. If the revision has changed, the CLI refuses to overwrite the newer version.
 
+For an editable cut, `revision` tracks the authored timeline. Editing a source SRT can change the effective `subtitles` returned by `cut show` while that revision stays the same. Use `srt get` and its own revision when editing a sidecar. Both connected and headless clients receive the full cut from `cut show` and successful timeline edits.
+
 ```sh
 mitty draft set --expect REVISION --file draft-next.md
 mitty srt set ASSET --expect REVISION --file subtitles.srt

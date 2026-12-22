@@ -128,7 +128,7 @@ impl Default for BoardManifest {
 }
 
 /// Plain-text multi-track timeline (`cut.yaml`) supporting J-cut & L-cut via `link_id`
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineClip {
     #[serde(default, skip_serializing_if = "crate::layers::Composition::empty")]

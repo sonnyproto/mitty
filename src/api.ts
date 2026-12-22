@@ -1,3 +1,4 @@
+import type { CutCursor, CutUpdate } from "./workspace/cutSync";
 import type { Edit } from "./control";
 import { prepareTrim, type DragEdit, type DragPreview, type DragSnapshot } from "./clipDrag";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -7,7 +8,6 @@ import type {
   BucketKind,
   CutHistoryDirection,
   CutNav,
-  CutState,
   CutTarget,
   CutTimeline,
   PipelineStats,
@@ -84,8 +84,8 @@ export const api = {
   orderActs(episodeId: string, names: string[], previous: string[]): Promise<ProjectStructure> {
     return invoke("order_acts", { episodeId, names, previous });
   },
-  getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget): Promise<CutState> {
-    return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null });
+  getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget, cursor?: CutCursor): Promise<CutUpdate> {
+    return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null, base: cursor?.snapshot });
   },
   async previewClipDrag(snapshot: DragSnapshot, edit: DragEdit, target: CutNav): Promise<DragPreview> {
     const ready = prepareTrim(snapshot, edit, () => invoke("resolve_trim_durations", {
@@ -95,11 +95,11 @@ export const api = {
     const { clips, durationsMs } = snapshot;
     return invoke("preview_clip_drag", { clips, durationsMs, edit });
   },
-  editCut(episodeId: string, edit: Edit, { scope, act }: CutTarget): Promise<CutState> {
-    return invoke("edit_cut", { episodeId, edit, scope, act: act ?? null });
+  editCut(episodeId: string, edit: Edit, { scope, act }: CutTarget, cursor?: CutCursor): Promise<CutUpdate> {
+    return invoke("edit_cut", { episodeId, edit, scope, act: act ?? null, base: cursor?.snapshot, expect: cursor?.revision });
   },
-  stepCutHistory(episodeId: string, direction: CutHistoryDirection, { scope, act }: CutTarget): Promise<CutState> {
-    return invoke("step_cut_history", { episodeId, scope, act: act ?? null, direction });
+  stepCutHistory(episodeId: string, direction: CutHistoryDirection, { scope, act }: CutTarget, cursor?: CutCursor): Promise<CutUpdate> {
+    return invoke("step_cut_history", { episodeId, scope, act: act ?? null, direction, base: cursor?.snapshot, expect: cursor?.revision });
   },
   saveCut(
     episodeId: string,

@@ -25,6 +25,7 @@ pub struct ProjectRuntime {
     board: Mutex<Board>,
     watcher: Mutex<Option<ProjectWatcher>>,
     documents: Mutex<CutHistory>,
+    pub(crate) desktop_cut: crate::desktop::cut_sync::CutCache,
     #[cfg(any(target_os = "macos", test))]
     pub(crate) native_plans: crate::native_playback::Plans,
     app: Option<AppHandle>,
@@ -70,6 +71,7 @@ impl ProjectRuntime {
             root,
             app,
             documents: Mutex::new(CutHistory::default()),
+            desktop_cut: Default::default(),
             #[cfg(any(target_os = "macos", test))]
             native_plans: Default::default(),
             jobs: MediaJobs::new(),
