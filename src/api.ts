@@ -1,17 +1,27 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { Edit } from "./control";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Asset,
+  BucketKind,
+  CutHistoryDirection,
+  CutState,
+  CutTarget,
   CutTimeline,
   PipelineStats,
   ProjectSnapshot,
+  MemoryIndex,
+  MemoryNote,
+  LocationTags,
   ProjectStructure,
+  SubtitleExport,
+  TrashItem,
 } from "./types";
 
 const isWindows =
   typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
-function mediaBase(bucket: "thumb" | "proxy" | "audio", filename: string): string {
+function mediaBase(bucket: "thumb" | "audio" | "video", filename: string): string {
   const encoded = encodeURIComponent(filename);
   return isWindows
     ? `http://mitty.localhost/${bucket}/${encoded}`
@@ -22,8 +32,8 @@ export function thumbUrl(filename: string | null): string | null {
   return filename ? mediaBase("thumb", filename) : null;
 }
 
-export function proxyUrl(filename: string | null): string | null {
-  return filename ? mediaBase("proxy", filename) : null;
+export function videoSourceUrl(asset: Asset): string {
+  return mediaBase("video", `${asset.id}_${asset.mtimeMs}`) + `?size=${asset.sizeBytes}`;
 }
 
 export function audioUrl(filename: string | null): string | null {
@@ -49,14 +59,35 @@ export const api = {
   toggleAssetPick(id: string, picked: boolean): Promise<Asset> {
     return invoke("toggle_asset_pick", { id, picked });
   },
+  setReferenceRejected(id: string, rejected: boolean): Promise<Asset> {
+    return invoke("set_reference_rejected", { id, rejected });
+  },
   rebuildIndex(): Promise<ProjectSnapshot> {
     return invoke("rebuild_index");
+  },
+  refreshProject(projectRoot: string): Promise<ProjectSnapshot> {
+    return invoke("refresh_project", { projectRoot });
+  },
+  locationTags(projectRoot: string, change?: { name: string; episodes: string[]; previous: string[] }): Promise<LocationTags> {
+    return invoke("location_tags", { projectRoot, change: change ?? null });
+  },
+  trashItem(projectRoot: string, target: TrashItem): Promise<ProjectSnapshot | null> {
+    return invoke("trash_item", { projectRoot, target });
   },
   getStats(): Promise<PipelineStats> {
     return invoke("get_stats");
   },
-  getCut(episodeId: string, implicitRoot: boolean): Promise<CutTimeline> {
-    return invoke("get_cut", { episodeId, implicitRoot });
+  orderActs(episodeId: string, names: string[], previous: string[]): Promise<ProjectStructure> {
+    return invoke("order_acts", { episodeId, names, previous });
+  },
+  getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget): Promise<CutState> {
+    return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null });
+  },
+  editCut(episodeId: string, edit: Edit, { scope, act }: CutTarget): Promise<CutState> {
+    return invoke("edit_cut", { episodeId, edit, scope, act: act ?? null });
+  },
+  stepCutHistory(episodeId: string, direction: CutHistoryDirection, { scope, act }: CutTarget): Promise<CutState> {
+    return invoke("step_cut_history", { episodeId, scope, act: act ?? null, direction });
   },
   saveCut(
     episodeId: string,
@@ -65,12 +96,17 @@ export const api = {
   ): Promise<void> {
     return invoke("save_cut", { episodeId, implicitRoot, cut });
   },
+  layerImage(relPath: string): Promise<string> {
+    return invoke("layer_image", { relPath });
+  },
   exportCut(
     episodeId: string,
     implicitRoot: boolean,
-    outputPath: string
+    outputPath: string,
+    { scope, act }: CutTarget,
+    subtitles: SubtitleExport
   ): Promise<string> {
-    return invoke("export_cut", { episodeId, implicitRoot, outputPath });
+    return invoke("export_cut", { episodeId, implicitRoot, outputPath, scope, act: act ?? null, subtitles });
   },
   archiveAssetToAct(
     id: string,
@@ -84,6 +120,25 @@ export const api = {
       implicitRoot,
       act,
     });
+  },
+  listMemory(projectRoot: string): Promise<MemoryIndex> {
+    return invoke("project_memory", { projectRoot, request: { op: "list" } });
+  },
+  memoryNote(projectRoot: string, path: string, text?: string, expect?: string): Promise<MemoryNote> {
+    const request = text === undefined ? { op: "get", path } : { op: "set", path, text, expect };
+    return invoke("project_memory", { projectRoot, request });
+  },
+  createMemory(projectRoot: string, path: string, folder: boolean): Promise<MemoryIndex | MemoryNote> {
+    return invoke("project_memory", { projectRoot, request: { op: folder ? "mkdir" : "create", path } });
+  },
+  importMemory(projectRoot: string, files: string[], into: string): Promise<MemoryIndex> {
+    return invoke("project_memory", { projectRoot, request: { op: "import", files, into: into || "." } });
+  },
+  revealMemory(projectRoot: string, path: string): Promise<void> {
+    return invoke("project_memory", { projectRoot, request: { op: "reveal", path: path || "." } });
+  },
+  renameMemory(projectRoot: string, oldPath: string, newPath: string): Promise<MemoryIndex> {
+    return invoke("project_memory", { projectRoot, request: { op: "rename", old: oldPath, new: newPath } });
   },
   getActDraft(
     episodeId: string,
@@ -100,8 +155,8 @@ export const api = {
   ): Promise<void> {
     return invoke("save_act_draft", { episodeId, implicitRoot, act, content });
   },
-  saveAssetSrt(id: string, srtContent: string): Promise<Asset> {
-    return invoke("save_asset_srt", { id, srtContent });
+  saveAssetSrt(id: string, srtContent: string, auto = false): Promise<Asset> {
+    return invoke("save_asset_srt", { id, srtContent, auto });
   },
   importMediaFiles(
     targetRelDir: string,
@@ -110,7 +165,7 @@ export const api = {
     return invoke("import_media_files", { targetRelDir, sourcePaths });
   },
   createBucket(
-    kind: "character" | "environment" | "act" | "episode",
+    kind: BucketKind,
     name: string,
     episodeId?: string,
     implicitRoot?: boolean
@@ -123,7 +178,7 @@ export const api = {
     });
   },
   renameBucket(
-    kind: "character" | "environment" | "act" | "episode",
+    kind: BucketKind,
     oldName: string,
     newName: string,
     episodeId?: string,
@@ -137,17 +192,17 @@ export const api = {
       implicitRoot: implicitRoot ?? null,
     });
   },
-  ptySpawn(cols: number, rows: number): Promise<void> {
-    return invoke("pty_spawn", { cols, rows });
+  ptySpawn(projectRoot: string, cols: number, rows: number, receive: (frame: ArrayBuffer) => void): Promise<string> {
+    return invoke("pty_spawn", { projectRoot, cols, rows, output: new Channel<ArrayBuffer>(receive) });
   },
-  ptyWrite(data: string): Promise<void> {
-    return invoke("pty_write", { data });
+  ptyWrite(sessionId: string, data: string): Promise<void> {
+    return invoke("pty_write", { sessionId, data });
   },
-  ptyResize(cols: number, rows: number): Promise<void> {
-    return invoke("pty_resize", { cols, rows });
+  ptyResize(sessionId: string, cols: number, rows: number): Promise<void> {
+    return invoke("pty_resize", { sessionId, cols, rows });
   },
-  ptyKill(): Promise<void> {
-    return invoke("pty_kill");
+  ptyKill(sessionId: string): Promise<void> {
+    return invoke("pty_kill", { sessionId });
   },
   onAssetUpdated(cb: (asset: Asset) => void): Promise<UnlistenFn> {
     return listen<Asset>("mitty:asset-updated", (e) => cb(e.payload));
@@ -166,17 +221,14 @@ export const api = {
   onCutChanged(cb: () => void): Promise<UnlistenFn> {
     return listen("mitty:cut-changed", () => cb());
   },
+  onMemoryChanged(cb: (root: string) => void): Promise<UnlistenFn> {
+    return listen<string>("mitty:memory-changed", e => cb(e.payload));
+  },
   onDraftChanged(cb: () => void): Promise<UnlistenFn> {
     return listen("mitty:draft-changed", () => cb());
   },
   onStats(cb: (stats: PipelineStats) => void): Promise<UnlistenFn> {
     return listen<PipelineStats>("mitty:stats", (e) => cb(e.payload));
-  },
-  onPtyData(cb: (bytes: number[]) => void): Promise<UnlistenFn> {
-    return listen<number[]>("mitty:pty-data", (e) => cb(e.payload));
-  },
-  onPtyExit(cb: () => void): Promise<UnlistenFn> {
-    return listen("mitty:pty-exit", () => cb());
   },
 };
 

@@ -1,0 +1,478 @@
+use super::*;
+use crate::{
+    cli, edit::Edit, layers::LayerEdit, models::EpisodeInfo, sequence::Target,
+    worker::ProjectRuntime,
+};
+use clap::Parser;
+use serde_json::json;
+use std::sync::Arc;
+use Direction::{Redo, Undo};
+
+const BEFORE: &str = r#"# Original author comment
+custom: preserved
+clips:
+  - id: v
+    track: v1
+    linkId: pair
+    assetId: take
+    assetRelPath: take.mov
+    startSec: 0
+    inSec: 0.25
+    durationSec: 3
+    composition:
+      layers:
+        - {id: mark, assetId: badge, assetRelPath: badge.png, custom: blue}
+  - {id: a, track: a1, linkId: pair, assetId: take, assetRelPath: take.mov, startSec: 0, inSec: 0.25, durationSec: 3}
+"#;
+
+struct Fixture {
+    rt: Arc<ProjectRuntime>,
+    ep: EpisodeInfo,
+    target: Target,
+    path: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        project::init(&root).unwrap();
+        fs::write(root.join("take.mov"), []).unwrap();
+        fs::write(root.join("badge.png"), []).unwrap();
+        let lease = ProjectRuntime::try_lease(&root).unwrap().unwrap();
+        let rt = ProjectRuntime::open(root, None, lease).unwrap();
+        let ep = project::episode(&rt.structure().unwrap(), None).unwrap();
+        let target = Target::Act("act-01".into());
+        let path = target.editable_path(&rt.root, &ep).unwrap();
+        fs::write(&path, BEFORE).unwrap();
+        Self {
+            rt,
+            ep,
+            target,
+            path,
+            _temp: temp,
+        }
+    }
+
+    fn edit(&self, edit: Edit) -> CutState {
+        self.rt
+            .edit_cut(&self.ep, &self.target, &edit, &[], None)
+            .unwrap()
+    }
+
+    fn step(&self, direction: Direction) -> Result<CutState, String> {
+        self.rt
+            .edit_lock()?
+            .step(&self.rt.root, &self.path, direction)
+    }
+
+    fn read(&self) -> CutState {
+        self.rt.edit_lock().unwrap().read(&self.path).unwrap()
+    }
+
+    fn text(&self) -> String {
+        fs::read_to_string(&self.path).unwrap()
+    }
+}
+
+fn move_pair(to: f64) -> Edit {
+    Edit::Move {
+        clip: "v".into(),
+        to,
+        solo: false,
+    }
+}
+
+fn fade(id: &str, fade_in_sec: f64, fade_out_sec: f64) -> Edit {
+    Edit::Fade {
+        clip: id.into(),
+        fade_in_sec,
+        fade_out_sec,
+    }
+}
+
+#[test]
+fn fades_are_independent_and_round_trip_through_history_and_assembly() {
+    let f = Fixture::new();
+    assert!(!f.edit(fade("v", 0., 0.)).can_undo);
+    assert_eq!(f.text(), BEFORE);
+    let wire = json!({"op":"fade", "clip":"v", "fadeInSec":0.25, "fadeOutSec":0.5});
+    let video = f.edit(serde_json::from_value(wire).unwrap());
+    assert_eq!(video.cut.clips[0].link_id, video.cut.clips[1].link_id);
+    assert_eq!(video.cut.clips[1].fade_in_sec, 0.);
+    assert_eq!(video.cut.clips[1].fade_out_sec, 0.);
+    let saved = f.text();
+    assert!(saved.contains("fadeInSec: 0.25") && saved.contains("fadeOutSec: 0.5"));
+    f.edit(fade("a", 1., 0.));
+    let assembly = Target::Episode.read(&f.rt.root, &f.ep).unwrap();
+    assert_eq!(assembly.clips[0].fade_in_sec, 0.25);
+    assert_eq!(assembly.clips[0].fade_out_sec, 0.5);
+    assert_eq!(assembly.clips[1].fade_in_sec, 1.);
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), saved);
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+    f.step(Redo).unwrap();
+    assert_eq!(f.text(), saved);
+    f.edit(fade("v", 0., 0.));
+    assert!(!f.text().contains("fade"));
+}
+
+#[test]
+fn invalid_fades_leave_history_and_disk_untouched() {
+    let f = Fixture::new();
+    for edit in [
+        fade("missing", 0., 0.),
+        fade("v", -0.001, 1.),
+        fade("a", 0., -1.),
+        fade("a", f64::NAN, 0.),
+        fade("v", 0., f64::INFINITY),
+        fade("v", 1., 2.001),
+    ] {
+        assert!(f.rt.edit_cut(&f.ep, &f.target, &edit, &[], None).is_err());
+    }
+    assert!(!f.read().can_undo);
+    assert_eq!(f.text(), BEFORE);
+}
+
+#[test]
+fn trims_prioritize_the_stationary_fade_and_splits_keep_only_outer_edges() {
+    use crate::edit::Edge;
+    let f = Fixture::new();
+    f.edit(fade("v", 1.5, 0.5));
+    f.edit(fade("a", 0.25, 2.5));
+    let trim = |edge, delta| {
+        f.edit(Edit::Trim {
+            clip: "v".into(),
+            edge,
+            delta,
+            solo: false,
+        })
+    };
+    let fades = |state: CutState| {
+        state
+            .cut
+            .clips
+            .iter()
+            .map(|c| (c.fade_in_sec, c.fade_out_sec))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fades(trim(Edge::Left, 2.)), [(0.5, 0.5), (0., 1.)]);
+    f.step(Undo).unwrap();
+    assert_eq!(fades(trim(Edge::Right, -2.)), [(1., 0.), (0.25, 0.75)]);
+    f.step(Undo).unwrap();
+    let split = f.edit(Edit::Split {
+        clip: Some("v".into()),
+        at: 1.,
+    });
+    assert_eq!(fades(split), [(1., 0.), (0., 0.5), (0.25, 0.), (0., 2.)]);
+}
+
+#[test]
+fn linked_split_is_one_step_and_restores_exact_ids_layers_and_yaml() {
+    let f = Fixture::new();
+    let split = f.edit(Edit::Split {
+        clip: Some("v".into()),
+        at: 1.0,
+    });
+    assert_eq!(split.cut.clips.len(), 4);
+    assert_eq!(split.cut.clips[1].link_id, split.cut.clips[3].link_id);
+    let after = f.text();
+    assert!(!after.contains("canUndo") && !after.contains("canRedo"));
+    let ui = serde_json::to_value(f.read()).unwrap();
+    assert_eq!(
+        ui,
+        json!({"cut": split.cut, "canUndo": true, "canRedo": false})
+    );
+
+    let undone = f.step(Undo).unwrap();
+    assert!(!undone.can_undo && undone.can_redo);
+    assert_eq!(f.text(), BEFORE);
+    assert_eq!(f.step(Undo).unwrap().cut.clips.len(), 2);
+    let restored = f.step(Redo).unwrap();
+    assert!(restored.can_undo && !restored.can_redo);
+    assert_eq!(f.text(), after);
+    assert_eq!(
+        project::revision(&restored.cut),
+        project::revision(&split.cut)
+    );
+    assert_eq!(f.step(Redo).unwrap().cut.clips.len(), 4);
+}
+
+#[test]
+fn no_ops_and_failed_edits_keep_redo_until_a_real_change() {
+    let f = Fixture::new();
+    f.edit(move_pair(1.0));
+    f.step(Undo).unwrap();
+    let same = f.edit(move_pair(0.0));
+    assert!(same.can_redo && !same.can_undo);
+    assert!(f
+        .rt
+        .edit_cut(&f.ep, &f.target, &move_pair(-1.0), &[], None)
+        .is_err());
+    assert!(f
+        .rt
+        .edit_cut(&f.ep, &f.target, &move_pair(2.0), &[], Some("stale"))
+        .is_err());
+    assert!(f.read().can_redo);
+    assert_eq!(f.text(), BEFORE);
+    assert!(!f.edit(move_pair(3.0)).can_redo);
+    assert_eq!(f.step(Redo).unwrap().cut.clips[1].start_sec, 3.0);
+    assert!(!f.step(Undo).unwrap().can_undo);
+}
+
+#[test]
+fn switching_acts_episodes_original_and_projects_keeps_stacks_independent() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let rt = &f.rt;
+    f.edit(move_pair(1.0));
+    fs::create_dir_all(rt.root.join("episodes/ep-01/acts/act-02")).unwrap();
+    fs::create_dir_all(rt.root.join("episodes/ep-02/acts/act-01")).unwrap();
+    let s = rt.structure().unwrap();
+    let ep = project::episode(&s, Some("ep-01")).unwrap();
+    let ep2 = project::episode(&s, Some("ep-02")).unwrap();
+    for (owner, target) in [
+        (&ep, Target::Original),
+        (&ep, Target::Act("act-02".into())),
+        (&ep2, f.target.clone()),
+    ] {
+        let path = target.editable_path(&rt.root, owner).unwrap();
+        fs::write(&path, BEFORE).unwrap();
+        assert!(!rt.edit_lock().unwrap().read(&path).unwrap().can_undo);
+        rt.edit_cut(owner, &target, &move_pair(2.0), &[], None)
+            .unwrap();
+        assert!(
+            rt.edit_lock()
+                .unwrap()
+                .step(&rt.root, &path, Undo)
+                .unwrap()
+                .can_redo
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), BEFORE);
+    }
+    assert!(Target::Episode.editable_path(&rt.root, &ep).is_err());
+    assert!(rt
+        .edit_cut(&ep, &Target::Episode, &move_pair(3.0), &[], None)
+        .is_err());
+    assert!(!other.step(Undo).unwrap().can_redo);
+    assert_eq!(f.read().cut.clips[0].start_sec, 1.0);
+    assert!(!f.step(Undo).unwrap().can_undo);
+    assert_eq!(f.text(), BEFORE);
+    rt.shutdown();
+    assert!(f.step(Redo).is_err());
+    let lease = ProjectRuntime::try_lease(&rt.root).unwrap().unwrap();
+    let reopened = ProjectRuntime::open(rt.root.clone(), None, lease).unwrap();
+    assert!(
+        !reopened
+            .edit_lock()
+            .unwrap()
+            .read(&f.path)
+            .unwrap()
+            .can_redo
+    );
+}
+
+#[test]
+fn external_edits_and_recreated_folders_cannot_be_overwritten_by_stale_history() {
+    let f = Fixture::new();
+    f.edit(move_pair(1.0));
+    let external = format!("{}# Changed by another editor\n", f.text());
+    fs::write(&f.path, &external).unwrap();
+    assert!(!f.step(Undo).unwrap().can_redo);
+    assert_eq!(f.text(), external);
+
+    f.edit(move_pair(2.0));
+    let moved = f.path.parent().unwrap().with_file_name("renamed");
+    fs::rename(f.path.parent().unwrap(), &moved).unwrap();
+    fs::create_dir(f.path.parent().unwrap()).unwrap();
+    fs::copy(moved.join("cut.yaml"), &f.path).unwrap();
+    assert!(!f.read().can_undo);
+    assert_eq!(f.step(Undo).unwrap().cut.clips[0].start_sec, 2.0);
+
+    f.edit(move_pair(3.0));
+    fs::write(&f.path, "clips: [broken").unwrap();
+    assert!(f.step(Undo).is_err());
+    assert_eq!(f.text(), "clips: [broken");
+    fs::remove_file(&f.path).unwrap();
+    assert!(!f.step(Undo).unwrap().can_undo);
+    assert!(!f.path.exists());
+}
+
+#[test]
+fn missing_clips_or_layers_block_restoration_without_consuming_the_step() {
+    let f = Fixture::new();
+    f.edit(Edit::Layer {
+        command: LayerEdit::Remove {
+            clip: "v".into(),
+            id: "mark".into(),
+        },
+    });
+    let badge = f.rt.root.join("badge.png");
+    fs::remove_file(&badge).unwrap();
+    assert!(f.step(Undo).unwrap_err().contains("badge.png"));
+    assert!(f.read().can_undo);
+    fs::write(badge, []).unwrap();
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+
+    f.edit(Edit::Delete { clip: "a".into() });
+    let take = f.rt.root.join("take.mov");
+    fs::remove_file(&take).unwrap();
+    assert!(f.step(Undo).unwrap_err().contains("take.mov"));
+    assert!(f.read().cut.clips.is_empty());
+    fs::write(take, []).unwrap();
+    assert_eq!(f.step(Undo).unwrap().cut.clips.len(), 2);
+}
+
+#[tokio::test]
+async fn live_cli_edit_uses_desktop_history_but_keeps_cli_shape() {
+    let f = Fixture::new();
+    let cmd =
+        cli::Cli::try_parse_from(["mitty", "cut", "move", "v", "--to", "2.5", "-a", "act-01"])
+            .unwrap();
+    let result = cli::execute(&f.rt, &cmd, true).await.unwrap();
+    let state = f.read();
+    assert_eq!(
+        result,
+        json!({"episode":"ep-01", "scope":"act", "act":"act-01", "cut":state.cut, "revision":project::revision(&state.cut)})
+    );
+    assert_eq!(state.cut.clips[1].start_sec, 2.5);
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+}
+
+#[test]
+fn first_edit_restores_a_valid_empty_yaml_document_and_history_is_bounded() {
+    let f = Fixture::new();
+    fs::remove_file(&f.path).unwrap();
+    f.rt.edit_lock()
+        .unwrap()
+        .edit(&f.path, |cut| {
+            *cut = manifest::parse_cut(&f.path, BEFORE)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(f.step(Undo).unwrap().cut.clips.is_empty());
+    assert!(serde_yaml::from_str::<CutTimeline>(&f.text())
+        .unwrap()
+        .clips
+        .is_empty());
+    f.step(Redo).unwrap();
+    for n in 1..=MAX_EDITS + 1 {
+        f.edit(move_pair(n as f64));
+    }
+    for _ in 0..MAX_EDITS {
+        f.step(Undo).unwrap();
+    }
+    assert!(!f.read().can_undo);
+    assert_eq!(f.read().cut.clips[0].start_sec, 1.0);
+}
+
+#[test]
+fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
+    let f = Fixture::new();
+    let path = f.rt.root.join("take.srt");
+    let write =
+        |text| fs::write(&path, format!("1\n00:00:00,000 --> 00:00:02,000\n{text}")).unwrap();
+    let desktop = |state| crate::DesktopCutState::new(&f.rt.root, state);
+    write("first");
+    let initial = desktop(f.read());
+    let wire = json!(initial);
+    assert!(wire["cut"].get("subtitles").is_none());
+    assert_eq!(wire["subtitles"]["cues"][0]["text"], "first");
+    assert_eq!(wire["subtitles"]["cues"][0]["endSec"], 1.75);
+    assert_eq!(wire["canUndo"], false);
+    assert_eq!(f.text(), BEFORE);
+
+    write("second");
+    let second = desktop(f.read());
+    assert_eq!(second.subtitles.cues[0].text, "second");
+    assert_eq!(
+        project::revision(&initial.state.cut),
+        project::revision(&second.state.cut)
+    );
+    let moved = desktop(f.edit(move_pair(1.)));
+    assert_eq!(moved.subtitles.cues[0].start_sec, 1.);
+    assert!(moved.state.cut.subtitles.is_none());
+    assert!(!f.text().contains("subtitles:"));
+    let before = f.text();
+    let mut track = moved.subtitles;
+    track.cues[0].text = "independent".into();
+    track.cues[0].style = Some(crate::subtitles::SubtitleStyle {
+        color: "#0088CC".into(),
+        ..Default::default()
+    });
+    let wire = json!({"op":"subtitles","subtitles":track});
+    let edited = f.edit(serde_json::from_value(wire).unwrap());
+    assert_eq!(edited.cut.subtitles.as_ref(), Some(&track));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "1\n00:00:00,000 --> 00:00:02,000\nsecond"
+    );
+    let saved = f.text();
+    write("third");
+    assert_eq!(desktop(f.read()).subtitles, track);
+    let undone = desktop(f.step(Undo).unwrap());
+    assert!(undone.state.can_redo && undone.state.cut.subtitles.is_none());
+    assert_eq!(undone.subtitles.cues[0].text, "third");
+    assert_eq!(f.text(), before);
+    assert_eq!(desktop(f.step(Redo).unwrap()).subtitles, track);
+    assert_eq!(f.text(), saved);
+    // A media edit never ripples the authored track.
+    assert_eq!(desktop(f.edit(move_pair(0.))).subtitles, track);
+    let empty = f.edit(Edit::Subtitles {
+        subtitles: Box::default(),
+    });
+    assert!(empty.cut.subtitles.is_some());
+    assert!(desktop(f.read()).subtitles.cues.is_empty());
+    assert_eq!(desktop(f.step(Undo).unwrap()).subtitles, track);
+}
+
+#[tokio::test]
+async fn subtitles_cli_replaces_a_track_atomically_in_one_editable_scope() {
+    let f = Fixture::new();
+    let cli = |json: &str, scope: &str, name: &str| {
+        cli::Cli::try_parse_from(["mitty", "cut", "subtitles", json, scope, name]).unwrap()
+    };
+    let track = r##"{"style":{"color":"#FFFF00"},"cues":[{"id":"1","text":"new","startSec":0,"endSec":1}]}"##;
+    let res = cli::execute(&f.rt, &cli(track, "-a", "act-01"), true)
+        .await
+        .unwrap();
+    assert_eq!(res["cut"]["subtitles"], res["subtitles"]);
+    assert_eq!(res["subtitles"]["style"]["color"], "#FFFF00");
+    assert_eq!(res["subtitles"]["style"]["fontFamily"], "Montserrat");
+    assert_eq!(res["subtitles"]["cues"][0]["text"], "new");
+    assert!(Target::Original
+        .read(&f.rt.root, &f.ep)
+        .unwrap()
+        .subtitles
+        .is_none());
+    let saved = f.text();
+    assert!(cli::execute(&f.rt, &cli(track, "--scope", "episode"), true)
+        .await
+        .is_err());
+    let too_long = track.replace("\"endSec\":1", "\"endSec\":4");
+    assert!(cli::execute(&f.rt, &cli(&too_long, "-a", "act-01"), true)
+        .await
+        .is_err());
+    assert_eq!(saved, f.text());
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+    cli::execute(&f.rt, &cli(track, "--scope", "original"), true)
+        .await
+        .unwrap_err();
+    let original = Target::Original.editable_path(&f.rt.root, &f.ep).unwrap();
+    fs::write(&original, BEFORE).unwrap();
+    cli::execute(&f.rt, &cli(track, "--scope", "original"), true)
+        .await
+        .unwrap();
+    assert!(Target::Original
+        .read(&f.rt.root, &f.ep)
+        .unwrap()
+        .subtitles
+        .is_some());
+    assert_eq!(f.text(), BEFORE);
+    assert!(f.read().can_redo);
+}

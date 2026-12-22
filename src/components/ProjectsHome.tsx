@@ -1,3 +1,4 @@
+import { useEditing } from "../control";
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Plus, X, ArrowUpRight, Folder } from "lucide-react";
@@ -49,6 +50,7 @@ export function ProjectsHome({
     }
   });
   const [creating, setCreating] = useState(false);
+  useEditing(modalOpen || creating);
 
   useEffect(() => {
     if (!location) {
@@ -180,7 +182,7 @@ export function ProjectsHome({
               </p>
               <p className="projects-sub">
                 Create a new film project or open an existing local folder to
-                start organizing characters, environments, acts, and cuts.
+                start organizing episodes, characters and locations.
               </p>
             </div>
           ) : (

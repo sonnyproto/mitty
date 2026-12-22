@@ -1,0 +1,33 @@
+@font-face {
+  font-family: "Montserrat";
+  src: url("../../src-tauri/fonts/Montserrat.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+.subtitle-surface {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  height: 1080px;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.subtitle-line {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: -.15em;
+  padding: .15em .4em;
+  border-radius: .15em;
+  width: max-content;
+  max-width: calc(88% + .8em);
+  line-height: 1.25;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  paint-order: stroke fill;
+  -webkit-font-smoothing: antialiased;
+}

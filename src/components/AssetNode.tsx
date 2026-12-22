@@ -1,3 +1,4 @@
+import { useEditing } from "../control";
 import React, { useEffect, useState } from "react";
 import {
   Star,
@@ -6,54 +7,93 @@ import {
   Plus,
   Archive,
   Check,
+  EyeOff,
   Subtitles,
   Loader2,
   AlertCircle,
   Volume2,
 } from "lucide-react";
-import type { Asset } from "../types";
-import { formatDuration, proxyUrl, thumbUrl } from "../api";
-import { ensureTimedSrt, previewSrtSummary } from "../srt";
+import type { Asset, TrashHandler } from "../types";
+import { TrashButton } from "./TrashButton";
+import { VideoPlayButton } from "./VideoPreview";
+import { formatDuration, thumbUrl, videoSourceUrl } from "../api";
+import { previewSrtSummary } from "../srt";
+import { VOICE_HEIGHT } from "../libraryCanvas";
 
 export const NODE_WIDTH = 268;
 export const NODE_HEIGHT = 198;
 
+export function ReferenceToggle({ asset, onToggle }: {
+  asset: Asset;
+  onToggle: (asset: Asset) => void;
+}) {
+  const rejected = asset.referenceRejected;
+  return (
+    <button
+      type="button"
+      className="reference-toggle"
+      aria-label={`Use ${asset.name} as a core reference`}
+      aria-pressed={!rejected}
+      title={rejected ? "Restore as a core reference" : "Reject and exclude from video generation"}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(asset);
+      }}
+    >
+      {rejected ? <EyeOff size={14} aria-hidden /> : <Check size={14} aria-hidden />}
+      {rejected ? "Rejected" : "Core"}
+    </button>
+  );
+}
+
 interface AssetNodeProps {
   asset: Asset;
   isSelected: boolean;
-  isPlayingProxy: boolean;
-  isPlayingAudio: boolean;
+  isHoveringVideo: boolean;
+  voice?: { progress: number; error?: string };
+  compactVoice?: boolean;
   archiveLabel?: string | null;
   pickActionLabel?: string | null;
+  cutLabel: string;
   showSrtStrip?: boolean;
   onPointerDown: (e: React.PointerEvent, asset: Asset) => void;
   onMouseEnter: (asset: Asset) => void;
   onMouseLeave: (asset: Asset) => void;
   onTogglePick: (e: React.MouseEvent, asset: Asset) => void;
-  onToggleAudio: (e: React.MouseEvent, asset: Asset) => void;
+  onToggleReference?: (asset: Asset) => void;
+  onTrash: TrashHandler;
+  onToggleAudio: (asset: Asset) => void;
+  onPlayVideo: (asset: Asset) => void;
   onAddToCut: (e: React.MouseEvent, asset: Asset) => void;
   onArchiveToAct?: (e: React.MouseEvent, asset: Asset) => void;
-  onSaveSrt?: (asset: Asset, srtContent: string) => void;
+  onSaveSrt?: (asset: Asset, srtContent: string, auto: boolean) => void;
 }
 
 export const AssetNode = React.memo(function AssetNode({
   asset,
   isSelected,
-  isPlayingProxy,
-  isPlayingAudio,
+  isHoveringVideo,
+  voice,
+  compactVoice,
   archiveLabel,
   pickActionLabel,
+  cutLabel,
   showSrtStrip,
   onPointerDown,
   onMouseEnter,
   onMouseLeave,
   onTogglePick,
+  onToggleReference,
+  onTrash,
   onToggleAudio,
+  onPlayVideo,
   onAddToCut,
   onArchiveToAct,
   onSaveSrt,
 }: AssetNodeProps) {
   const [editingSrt, setEditingSrt] = useState(false);
+  useEditing(editingSrt);
   const [srtDraft, setSrtDraft] = useState(asset.srtText ?? "");
 
   useEffect(() => {
@@ -63,22 +103,18 @@ export const AssetNode = React.memo(function AssetNode({
   }, [asset.srtText, editingSrt]);
 
   const thumb = thumbUrl(asset.thumbFile);
-  const proxy =
-    isPlayingProxy && asset.mediaKind === "video"
-      ? proxyUrl(asset.proxyFile)
-      : null;
+  const hoverSrc = isHoveringVideo && asset.mediaKind === "video" ? videoSourceUrl(asset) : null;
+  const [failedHover, setFailedHover] = useState<string | null>(null);
+  const hoverFailed = hoverSrc && hoverSrc === failedHover;
 
   const isAudio = asset.mediaKind === "audio";
+  const isPlayingAudio = !!voice && !voice.error;
+  const voiceError = voice?.error ?? (!asset.audioFile && asset.status === "error"
+    ? "Preview unavailable. Check the source and refresh the project." : undefined);
   const bars = asset.waveform ?? Array.from({ length: 36 }, () => 0.18);
   const srtSummary = previewSrtSummary(asset.srtText);
-  const durationSec = (asset.durationMs ?? 3000) / 1000;
-
   const commitSrt = (autoFormat: boolean) => {
-    const finalText = autoFormat
-      ? ensureTimedSrt(srtDraft, durationSec)
-      : srtDraft.trim();
-    setSrtDraft(finalText);
-    onSaveSrt?.(asset, finalText);
+    onSaveSrt?.(asset, srtDraft.trim(), autoFormat);
     setEditingSrt(false);
   };
 
@@ -93,13 +129,13 @@ export const AssetNode = React.memo(function AssetNode({
       <div
         className={`arena-block${isSelected ? " is-selected" : ""}${
           asset.picked ? " is-picked" : ""
-        }${isAudio ? " is-audio" : ""}`}
-        style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
+        }${isAudio ? " is-audio" : ""}${compactVoice ? " is-voice" : ""}`}
+        style={{ width: NODE_WIDTH, height: compactVoice ? VOICE_HEIGHT : NODE_HEIGHT }}
         onPointerDown={(e) => onPointerDown(e, asset)}
-        onMouseEnter={() => onMouseEnter(asset)}
+        onMouseEnter={() => { setFailedHover(null); onMouseEnter(asset); }}
         onMouseLeave={() => onMouseLeave(asset)}
       >
-        <div className="block-media">
+        <div className={`block-media${onToggleReference && asset.referenceRejected ? " is-rejected" : ""}`}>
           {isAudio ? (
             <div className="audio-well">
               <div className="audio-well-head">
@@ -109,11 +145,10 @@ export const AssetNode = React.memo(function AssetNode({
                     isPlayingAudio ? " is-playing" : ""
                   }`}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => onToggleAudio(e, asset)}
+                  onClick={(e) => { e.stopPropagation(); onToggleAudio(asset); }}
                   disabled={!asset.audioFile}
-                  title={
-                    isPlayingAudio ? "Stop voice track" : "Play voice track"
-                  }
+                  title={isPlayingAudio ? "Stop voice track" : "Play voice track"}
+                  aria-label={`${isPlayingAudio ? "Stop" : "Play"} ${asset.name}`}
                 >
                   {isPlayingAudio ? (
                     <Square size={11} fill="currentColor" />
@@ -123,7 +158,7 @@ export const AssetNode = React.memo(function AssetNode({
                 </button>
                 <span className="audio-tag">
                   <Volume2 size={11} />
-                  VOICE / AUDIO
+                  {compactVoice ? "VOICE" : "VOICE / AUDIO"}
                 </span>
                 {asset.durationMs !== null && (
                   <span className="audio-dur">
@@ -131,15 +166,21 @@ export const AssetNode = React.memo(function AssetNode({
                   </span>
                 )}
               </div>
-              <div className="waveform-bars">
-                {bars.map((v, i) => (
-                  <span
-                    key={i}
-                    className={`wf-bar${isPlayingAudio ? " is-live" : ""}`}
-                    style={{ height: `${Math.max(10, Math.round(v * 100))}%` }}
-                  />
-                ))}
-              </div>
+              {voiceError || !asset.audioFile ? (
+                <div className="audio-message" role={voiceError ? "alert" : "status"}>
+                  {voiceError ?? "Preparing voice preview…"}
+                </div>
+              ) : (
+                <div className="waveform-bars">
+                  {bars.map((v, i) => (
+                    <span
+                      key={i}
+                      className={`wf-bar${voice && i < voice.progress * bars.length ? " is-live" : ""}`}
+                      style={{ height: `${Math.max(10, Math.round(v * 100))}%` }}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           ) : thumb ? (
             <img
@@ -159,10 +200,12 @@ export const AssetNode = React.memo(function AssetNode({
             </div>
           )}
 
-          {proxy && (
+          {hoverSrc && !hoverFailed && (
             <video
-              src={proxy}
-              className="block-proxy-video"
+              aria-hidden
+              src={hoverSrc}
+              className="block-hover-video"
+              onError={() => setFailedHover(hoverSrc)}
               autoPlay
               muted
               loop
@@ -171,7 +214,10 @@ export const AssetNode = React.memo(function AssetNode({
             />
           )}
 
+          {asset.mediaKind === "video" && <VideoPlayButton asset={asset} onPlay={onPlayVideo} />}
+
           <div className="block-actions">
+            <TrashButton className="block-icon-btn" label={asset.name} item={{ kind: "asset", id: asset.id }} onTrash={onTrash} />
             {archiveLabel && onArchiveToAct && (
               <button
                 type="button"
@@ -190,14 +236,14 @@ export const AssetNode = React.memo(function AssetNode({
                 className={`block-pill-btn${asset.picked ? " is-picked" : ""}`}
                 title={
                   asset.picked
-                    ? `Remove from ${pickActionLabel}`
-                    : `Select clip into ${pickActionLabel}`
+                    ? "Remove from Selects"
+                    : "Add to Selects"
                 }
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => onTogglePick(e, asset)}
               >
                 {asset.picked ? <Check size={11} /> : <Plus size={11} />}
-                <span>{asset.picked ? "In Act" : pickActionLabel}</span>
+                <span>{asset.picked ? "Selected" : pickActionLabel}</span>
               </button>
             ) : (
               <>
@@ -206,7 +252,7 @@ export const AssetNode = React.memo(function AssetNode({
                   <button
                     type="button"
                     className="block-icon-btn"
-                    title="Append to Cut timeline"
+                    title={`Append to ${cutLabel}`}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => onAddToCut(e, asset)}
                   >
@@ -216,7 +262,8 @@ export const AssetNode = React.memo(function AssetNode({
                 <button
                   type="button"
                   className={`block-icon-btn${asset.picked ? " is-picked" : ""}`}
-                  title={asset.picked ? "Unpick" : "Pick frame"}
+                  title={compactVoice ? asset.picked ? "Unpick primary voice" : "Mark primary voice"
+                    : asset.picked ? "Unpick" : "Pick frame"}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => onTogglePick(e, asset)}
                 >
@@ -229,14 +276,14 @@ export const AssetNode = React.memo(function AssetNode({
             )}
           </div>
 
-          {!isAudio && asset.mediaKind === "video" && (
+          {asset.mediaKind === "video" && (
             <div className="block-pill-bottom">
               {asset.durationMs !== null && (
                 <span>{formatDuration(asset.durationMs)}</span>
               )}
-              {asset.status !== "ready" && (
+              {hoverFailed ? <span>Hover preview unavailable</span> : asset.status !== "ready" && (
                 <span className="pill-soft">
-                  {asset.status === "thumb_ready" ? "THUMB" : "QUEUE"}
+                  {asset.status === "error" ? "Indexing failed" : "Indexing…"}
                 </span>
               )}
             </div>
@@ -248,6 +295,7 @@ export const AssetNode = React.memo(function AssetNode({
             {asset.name}
           </span>
           {asset.picked && <span className="pick-dot" title="Picked" />}
+          {onToggleReference && <ReferenceToggle asset={asset} onToggle={onToggleReference} />}
         </div>
       </div>
 

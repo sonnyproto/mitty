@@ -1,4 +1,9 @@
-use crate::models::{CutTimeline, MediaKind};
+mod subtitle_render;
+
+use crate::{
+    models::{CutTimeline, MediaKind, TimelineClip},
+    subtitles::{self, SubtitleTrack},
+};
 use serde::Deserialize;
 use std::path::Path;
 use tokio::process::Command;
@@ -8,6 +13,18 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[allow(unused_mut)]
 fn quiet_cmd(program: &str) -> Command {
+    // LaunchServices normally omits Homebrew's bin directory. Keep the
+    // caller's explicit PATH first and cover both Apple Silicon and Intel.
+    #[cfg(target_os = "macos")]
+    let program = {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()])
+            .map(|dir| dir.join(program))
+            .find(|file| file.is_file())
+            .unwrap_or_else(|| program.into())
+    };
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -44,6 +61,14 @@ struct FfprobeFormat {
     duration: Option<String>,
 }
 
+pub fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub fn classify_media(path: &Path) -> Option<MediaKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -55,6 +80,9 @@ pub fn classify_media(path: &Path) -> Option<MediaKind> {
 }
 
 pub fn should_ignore_path(path: &Path) -> bool {
+    if path.starts_with(crate::notes::DIR) {
+        return true;
+    }
     for comp in path.components() {
         if let Some(name) = comp.as_os_str().to_str() {
             if name.starts_with('.') || name == "node_modules" || name == "target" {
@@ -159,16 +187,7 @@ pub async fn generate_thumbnail(
             cmd.args(["-ss", &format!("{sec:.2}")]);
         }
         cmd.arg("-i").arg(src);
-        cmd.args([
-            "-frames:v",
-            "1",
-            "-vf",
-            scale,
-            "-q:v",
-            "4",
-            "-f",
-            "image2",
-        ]);
+        cmd.args(["-frames:v", "1", "-vf", scale, "-q:v", "4", "-f", "image2"]);
         cmd.arg(&tmp);
         cmd
     };
@@ -309,100 +328,356 @@ pub async fn extract_waveform(src: &Path, bars: usize) -> Option<Vec<f32>> {
     )
 }
 
-pub async fn generate_proxy(src: &Path, dst: &Path) -> Result<(), String> {
-    if let Ok(meta) = tokio::fs::metadata(dst).await {
-        if meta.len() > 0 {
-            return Ok(());
-        }
-    }
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleExport {
+    #[default]
+    None,
+    Burn,
+    Srt,
+}
 
-    let tmp = dst.with_extension("tmp.mp4");
-    let scale = "scale=trunc(min(960\\,iw)/2)*2:trunc(min(540\\,ih)/2)*2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2";
-
-    #[cfg(target_os = "macos")]
+/// Render next to the requested destination. A failed encode never truncates
+/// a previous master, even when the user explicitly permits replacement.
+pub async fn export_master(
+    root: &Path,
+    cut: &CutTimeline,
+    path: &Path,
+    overwrite: bool,
+    mode: SubtitleExport,
+) -> Result<std::path::PathBuf, String> {
+    crate::edit::validate(cut)?;
+    let extension = if mode == SubtitleExport::Srt {
+        "srt"
+    } else {
+        "mp4"
+    };
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case(extension))
     {
-        let hw_out = quiet_cmd("ffmpeg")
-            .args(["-y", "-loglevel", "error", "-i"])
-            .arg(src)
-            .args([
-                "-vf",
-                scale,
-                "-c:v",
-                "h264_videotoolbox",
-                "-b:v",
-                "1200k",
-                "-g",
-                "15",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "96k",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
-            ])
-            .arg(&tmp)
-            .output()
-            .await;
-
-        if let Ok(out) = hw_out {
-            if out.status.success() {
-                if let Ok(meta) = tokio::fs::metadata(&tmp).await {
-                    if meta.len() > 0 {
-                        tokio::fs::rename(&tmp, dst)
-                            .await
-                            .map_err(|e| format!("proxy rename failed: {e}"))?;
-                        return Ok(());
-                    }
-                }
+        return Err(format!("export requires an .{extension} path"));
+    }
+    if path.exists() && !overwrite {
+        return Err("output exists; use --force to replace it".into());
+    }
+    if path.is_symlink() {
+        return Err("cannot replace a symbolic link".into());
+    }
+    let parent = path.parent().ok_or("invalid export destination")?;
+    let dest = if path.exists() {
+        crate::cli::canonical(path)?
+    } else {
+        crate::cli::canonical(parent)?.join(path.file_name().ok_or("missing output filename")?)
+    };
+    let root_abs = crate::cli::canonical(root)?;
+    if dest.starts_with(root_abs.join(".mitty")) {
+        return Err("cannot export into the project's private cache".into());
+    }
+    if dest.exists()
+        && ["assets", "generations", "episodes", "acts", "memory"]
+            .iter()
+            .any(|dir| dest.starts_with(root_abs.join(dir)))
+    {
+        return Err("output would overwrite project media; choose another filename".into());
+    }
+    if mode == SubtitleExport::Srt && dest.starts_with(&root_abs) {
+        // A new .srt beside a take would silently change its source captions
+        // even when there wasn't an existing file for --force to protect.
+        let matches = |source: &Path| {
+            let sidecar = crate::manifest::sidecar_srt_path(source);
+            sidecar == dest
+                || sidecar.exists() && crate::cli::canonical(&sidecar).ok().as_ref() == Some(&dest)
+        };
+        for clip in &cut.clips {
+            if matches(&root_abs.join(&clip.asset_rel_path))
+                || clip
+                    .composition
+                    .layers
+                    .iter()
+                    .any(|layer| matches(&root_abs.join(&layer.asset_rel_path)))
+            {
+                return Err("output would change source subtitles; choose another filename".into());
             }
         }
-        let _ = tokio::fs::remove_file(&tmp).await;
+        if dest.exists()
+            && std::fs::read_dir(parent)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .any(|entry| classify_media(&entry.path()).is_some() && matches(&entry.path()))
+        {
+            return Err("output would overwrite project subtitles; choose another filename".into());
+        }
     }
+    let tmp = tempfile::Builder::new()
+        .prefix(".mitty-export-")
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(parent)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
 
-    let sw_out = quiet_cmd("ffmpeg")
-        .args(["-y", "-loglevel", "error", "-i"])
+    let mut track = None;
+    if mode != SubtitleExport::None {
+        let mut timed = subtitles::effective(root, cut);
+        let end = cut.duration_sec();
+        timed.cues.retain_mut(|cue| {
+            cue.start_sec = cue.start_sec.max(0.);
+            cue.end_sec = cue.end_sec.min(end);
+            cue.end_sec > cue.start_sec && !cue.text.trim().is_empty()
+        });
+        timed
+            .cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        if timed.cues.is_empty() {
+            return Err("no subtitles within this cut to export".into());
+        }
+        track = Some(timed);
+    }
+    match (mode, track) {
+        (SubtitleExport::Srt, Some(track)) => {
+            // SRT is independent of the media decoder and of installed fonts.
+            tokio::fs::write(&tmp, subtitle_render::srt(&track))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        (_, track) => render_master(root, cut, &dest, &tmp, track).await?,
+    }
+    if overwrite {
+        tmp.persist(&dest)
+    } else {
+        tmp.persist_noclobber(&dest)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+async fn render_master(
+    root: &Path,
+    cut: &CutTimeline,
+    dest: &Path,
+    tmp: &Path,
+    track: Option<SubtitleTrack>,
+) -> Result<(), String> {
+    let mut render = cut.clone();
+    let mut audio = std::collections::HashMap::new();
+    for c in &cut.clips {
+        let src = crate::project::inside(root, &c.asset_rel_path)?;
+        if crate::cli::canonical(&src)? == dest {
+            return Err("output would overwrite source media".into());
+        }
+        for layer in &c.composition.layers {
+            let source = crate::project::inside(root, &layer.asset_rel_path)?;
+            if crate::cli::canonical(&source)? == dest {
+                return Err("output would overwrite a layer source".into());
+            }
+        }
+        // Silent generated video still has a linked A1 in the editor. Omit only
+        // the empty stream so ffmpeg can export it with or without a voiceover.
+        if c.track != "v1" && !audio.contains_key(&c.asset_rel_path) {
+            audio.insert(c.asset_rel_path.clone(), probe_media(&src).await?.has_audio);
+        }
+    }
+    render
+        .clips
+        .retain(|c| c.track == "v1" || audio.get(&c.asset_rel_path) == Some(&true));
+    export_cut_ffmpeg(root, &render, tmp, track).await
+}
+
+/// Build a transparent, bounded proxy only when an image is used as a layer.
+/// The normal board continues to use its small JPEG thumbnails.
+pub async fn layer_image(src: &Path, dest: &Path) -> Result<(), String> {
+    if dest.is_symlink() {
+        return Err("invalid layer cache path".into());
+    }
+    if dest.is_file() && dest.metadata().is_ok_and(|m| m.len() > 0) {
+        return Ok(());
+    }
+    let tmp = tempfile::Builder::new()
+        .suffix(".png")
+        .tempfile_in(dest.parent().ok_or("missing cache directory")?)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let output = quiet_cmd("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-i"])
         .arg(src)
         .args([
+            "-frames:v",
+            "1",
             "-vf",
-            scale,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "28",
-            "-g",
-            "15",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
+            r"scale=min(960\,iw):min(540\,ih):force_original_aspect_ratio=decrease,format=rgba",
         ])
         .arg(&tmp)
         .output()
         .await
-        .map_err(|e| format!("ffmpeg proxy spawn failed: {e}"))?;
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() || !tmp.metadata().is_ok_and(|m| m.len() > 0) {
+        return Err(format!(
+            "image layer preview failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    tmp.persist(dest).map_err(|e| e.to_string())?;
+    Ok(())
+}
 
-    if !sw_out.status.success() {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        let stderr = String::from_utf8_lossy(&sw_out.stderr);
-        return Err(format!("ffmpeg proxy error: {}", stderr.trim()));
+// A clip can be visible in several spans. Keep its own clock for fades, even
+// when a higher priority clip hides part of the beginning, middle or end.
+pub(crate) struct PlaybackSpan<'a> {
+    pub(crate) clip: &'a TimelineClip,
+    pub(crate) start_sec: f64,
+    pub(crate) end_sec: f64,
+}
+
+impl PlaybackSpan<'_> {
+    fn in_sec(&self) -> f64 {
+        self.clip.in_sec + (self.start_sec - self.clip.start_sec)
     }
 
-    tokio::fs::rename(&tmp, dst)
-        .await
-        .map_err(|e| format!("proxy rename failed: {e}"))?;
-    Ok(())
+    fn fade_filters(&self) -> String {
+        let c = self.clip;
+        if c.fade_in_sec == 0. && c.fade_out_sec == 0. {
+            return String::new();
+        }
+        let prefix = if c.track == "v1" { "" } else { "a" };
+        let offset = self.start_sec - c.start_sec;
+        let mut filters = Vec::new();
+        if offset > 0. {
+            filters.push(format!("{prefix}setpts=PTS+round({offset:.6}/TB)"));
+        }
+        for (kind, start, duration) in [
+            ("in", 0., c.fade_in_sec),
+            ("out", c.duration_sec - c.fade_out_sec, c.fade_out_sec),
+        ] {
+            if duration > 0. {
+                // FFmpeg reads microseconds. A rounded d=0 would select its
+                // default frame/sample count instead of a very short fade.
+                filters.push(format!(
+                    "{prefix}fade=t={kind}:st={:.6}:d={:.6}",
+                    start.max(0.),
+                    duration.max(0.000_001)
+                ));
+            }
+        }
+        if offset > 0. {
+            filters.push(format!("{prefix}setpts=PTS-STARTPTS"));
+        }
+        filters.join(",")
+    }
+}
+
+// The monitor plays the first clip covering a time on a given track. Reduce
+// overlaps to the same non-overlapping spans before concatenating or mixing.
+// Moving one act must never stretch the act that follows it.
+pub(crate) fn playback_spans<'a>(cut: &'a CutTimeline, track: &str) -> Vec<PlaybackSpan<'a>> {
+    let mut events = Vec::new();
+    for (index, c) in cut
+        .clips
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.track == track)
+    {
+        events.push((c.start_sec, index, true));
+        events.push((c.start_sec + c.duration_sec, index, false));
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut active = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    let mut current: Option<usize> = None;
+    let mut start = 0.;
+    for (at, index, entering) in events {
+        if entering {
+            active.insert(index);
+        } else {
+            active.remove(&index);
+        }
+        let next = active.first().copied();
+        if next == current {
+            continue;
+        }
+        if let Some(previous) = current.filter(|_| at > start) {
+            result.push(PlaybackSpan {
+                clip: &cut.clips[previous],
+                start_sec: start,
+                end_sec: at,
+            });
+        }
+        current = next;
+        start = at;
+    }
+    result
+}
+
+// Quantize absolute boundaries once. Rounding each shot's length independently
+// causes a visible drift against the audio over a long episode.
+fn frame_at(time: f64) -> u64 {
+    (24.0 * time).round() as u64
+}
+
+fn black_frames(count: u64, filters: &mut Vec<String>, labels: &mut Vec<String>) {
+    if count == 0 {
+        return;
+    }
+    let label = format!("vgap_{}", labels.len());
+    filters.push(format!(
+        "color=c=black:s=1920x1080:r=24,trim=end_frame={count},format=yuv420p[{label}]"
+    ));
+    labels.push(format!("[{label}]"));
+}
+
+/// Only shots with a composition need a compositor. The ordinary cuts keep
+/// their single-input fast path. No layer audio is routed into A1 or A2.
+fn compose_shot(
+    root: &Path,
+    span: &PlaybackSpan<'_>,
+    frames: u64,
+    cmd: &mut Command,
+    filters: &mut Vec<String>,
+    next: &mut usize,
+) -> Result<String, String> {
+    let clip = span.clip;
+    let shot = &clip.composition;
+    let mut stack = std::iter::once(None)
+        .chain(shot.layers.iter().map(Some))
+        .map(|layer| (layer, shot.resolved(layer)))
+        .collect::<Vec<_>>();
+    // Stable order on ties, matching the preview and the source document.
+    stack.sort_by_key(|(layer, p)| p.z.unwrap_or(i32::from(layer.is_some())));
+    let duration = span.end_sec - span.start_sec;
+    let mut background = format!("frame_{}", *next);
+    filters.push(format!(
+        "color=c=black:s=1920x1080:r=24,trim=end_frame={frames},format=yuv420p[{background}]"
+    ));
+    for (layer, p) in stack {
+        let idx = *next;
+        *next += 1;
+        let rel = layer.map_or(&clip.asset_rel_path, |l| &l.asset_rel_path);
+        let source = crate::project::inside(root, rel)?;
+        cmd.arg("-i").arg(&source);
+        let timing = if classify_media(&source) == Some(MediaKind::Image) {
+            "trim=end_frame=1,setpts=PTS-STARTPTS".into()
+        } else {
+            let offset = span.in_sec() - layer.map_or(0.0, |l| l.anchor_sec);
+            let start = offset.max(0.0);
+            let hold = (-offset).max(0.0);
+            // Short overlays hold their last picture, including after a split.
+            format!("setpts=PTS-STARTPTS,tpad=start_mode=clone:start_duration={hold:.3}:stop_mode=clone:stop=-1,trim=start={start:.3}:duration={duration:.3},setpts=PTS-STARTPTS,fps=24")
+        };
+        let factor = p
+            .scale
+            .unwrap_or(if layer.is_some() { 35.0 } else { 100.0 })
+            / 100.0;
+        let w = (960.0 * factor).round() as i32 * 2;
+        let h = (540.0 * factor).round() as i32 * 2;
+        let x = (19.2 * p.x.unwrap_or(50.0)).round() as i32;
+        let y = (10.8 * p.y.unwrap_or(50.0)).round() as i32;
+        filters.push(format!("[{idx}:v]{timing},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuva420p[fg_{idx}]"));
+        let combined = format!("stack_{idx}");
+        filters.push(format!("[{background}][fg_{idx}]overlay=x={x}-w/2:y={y}-h/2:eof_action=repeat:repeatlast=1:shortest=0[{combined}]"));
+        background = combined;
+    }
+    Ok(format!("[{background}]"))
 }
 
 /// Renders a multi-track `CutTimeline` (V1 + A1/A2 with J-cut/L-cut overlap)
@@ -411,14 +686,17 @@ pub async fn export_cut_ffmpeg(
     project_root: &Path,
     cut: &CutTimeline,
     output_path: &Path,
+    subtitles: Option<SubtitleTrack>,
 ) -> Result<(), String> {
-    let mut v_clips: Vec<_> = cut.clips.iter().filter(|c| c.track == "v1").collect();
-    v_clips.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-    let a_clips: Vec<_> = cut
+    let v_clips = playback_spans(cut, "v1");
+    let mut a_clips = playback_spans(cut, "a1");
+    a_clips.extend(playback_spans(cut, "a2"));
+    let end_frame = cut
         .clips
         .iter()
-        .filter(|c| c.track == "a1" || c.track == "a2")
-        .collect();
+        .map(|c| frame_at(c.start_sec + c.duration_sec))
+        .max()
+        .unwrap_or(0);
 
     if v_clips.is_empty() && a_clips.is_empty() {
         return Err("timeline is empty".to_string());
@@ -432,52 +710,102 @@ pub async fn export_cut_ffmpeg(
 
     // Build video chain (fills gaps with black frames so start_sec is exact)
     let mut v_concat_labels: Vec<String> = Vec::new();
-    let mut cursor = 0.0f64;
-
-    for clip in &v_clips {
-        let gap = clip.start_sec - cursor;
-        if gap > 0.04 {
-            let label = format!("vgap_{}", v_concat_labels.len());
-            filter_parts.push(format!(
-                "color=c=black:s=1920x1080:r=24:d={gap:.3},format=yuv420p[{label}]"
-            ));
-            v_concat_labels.push(format!("[{label}]"));
+    let mut cursor = 0;
+    for span in &v_clips {
+        let clip = span.clip;
+        let start = frame_at(span.start_sec);
+        let end = frame_at(span.end_sec);
+        let frames = end - start;
+        if frames == 0 {
+            continue;
         }
-        let abs = project_root.join(&clip.asset_rel_path);
-        cmd.arg("-i").arg(abs);
-        let label = format!("vc_{input_idx}");
-        let end_sec = clip.in_sec + clip.duration_sec;
-        filter_parts.push(format!(
-            "[{input_idx}:v]trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=24,format=yuv420p[{label}]",
-            clip.in_sec, end_sec
-        ));
-        v_concat_labels.push(format!("[{label}]"));
-        cursor = clip.start_sec + clip.duration_sec;
-        input_idx += 1;
+        black_frames(
+            start.saturating_sub(cursor),
+            &mut filter_parts,
+            &mut v_concat_labels,
+        );
+        cursor = end;
+        let out = if !clip.composition.empty() {
+            compose_shot(
+                project_root,
+                span,
+                frames,
+                &mut cmd,
+                &mut filter_parts,
+                &mut input_idx,
+            )?
+        } else {
+            let abs = project_root.join(&clip.asset_rel_path);
+            cmd.arg("-i").arg(abs);
+            let label = format!("vc_{input_idx}");
+            let end_sec = span.in_sec() + (span.end_sec - span.start_sec);
+            filter_parts.push(format!(
+                "[{input_idx}:v]trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,tpad=stop_mode=clone:stop=-1,trim=end_frame={frames},format=yuv420p[{label}]",
+                span.in_sec(), end_sec
+            ));
+            input_idx += 1;
+            format!("[{label}]")
+        };
+        // Fade the finished shot, including all overlays, to or from black.
+        let fades = span.fade_filters();
+        if fades.is_empty() {
+            v_concat_labels.push(out);
+        } else {
+            let faded = format!("[faded_{input_idx}]");
+            filter_parts.push(format!("{out}{fades}{faded}"));
+            v_concat_labels.push(faded);
+        }
     }
+
+    // Match the monitor during audio-only acts and trailing voiceovers.
+    black_frames(
+        end_frame.saturating_sub(cursor),
+        &mut filter_parts,
+        &mut v_concat_labels,
+    );
 
     // Build audio chains (adelay places each audio clip at exact start_sec for J-cut/L-cut!)
     let mut a_mix_labels: Vec<String> = Vec::new();
-    for clip in &a_clips {
-        let abs = project_root.join(&clip.asset_rel_path);
+    for span in &a_clips {
+        let abs = project_root.join(&span.clip.asset_rel_path);
         cmd.arg("-i").arg(abs);
         let label = format!("ac_{input_idx}");
-        let end_sec = clip.in_sec + clip.duration_sec;
-        let delay_ms = (clip.start_sec.max(0.0) * 1000.0).round() as u64;
+        let end_sec = span.in_sec() + (span.end_sec - span.start_sec);
+        let delay_ms = (span.start_sec.max(0.0) * 1000.0).round() as u64;
+        // Gain belongs to the source clip, before timeline delay and mixing.
+        let mut fades = span.fade_filters();
+        if !fades.is_empty() {
+            fades.push(',');
+        }
         filter_parts.push(format!(
-            "[{input_idx}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},aformat=sample_rates=48000:channel_layouts=stereo[{label}]",
-            clip.in_sec, end_sec
+            "[{input_idx}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS,{fades}adelay={delay_ms}|{delay_ms},aformat=sample_rates=48000:channel_layouts=stereo[{label}]",
+            span.in_sec(), end_sec
         ));
         a_mix_labels.push(format!("[{label}]"));
         input_idx += 1;
     }
 
+    // Keep the overlay alive until ffmpeg has consumed it. Positioning it last
+    // preserves cue timing across shots, fades, audio-only sections and gaps.
+    let mut overlay = None;
     if !v_concat_labels.is_empty() {
-        filter_parts.push(format!(
-            "{}concat=n={}:v=1:a=0[vout]",
+        let mut video = format!(
+            "{}concat=n={}:v=1:a=0",
             v_concat_labels.join(""),
             v_concat_labels.len()
-        ));
+        );
+        if let Some(track) = subtitles {
+            let file =
+                tokio::task::spawn_blocking(move || subtitle_render::overlay(&track, end_frame))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            cmd.args(["-f", "apng", "-i"]).arg(file.path());
+            overlay = Some(file);
+            video.push_str(&format!(
+                ",settb=1/24[base];[{input_idx}:v]settb=1/24[captions];[base][captions]overlay=eof_action=repeat:repeatlast=1"
+            ));
+        }
+        filter_parts.push(format!("{video}[vout]"));
     }
 
     if a_mix_labels.len() == 1 {
@@ -494,15 +822,7 @@ pub async fn export_cut_ffmpeg(
 
     if !v_concat_labels.is_empty() {
         cmd.args([
-            "-map",
-            "[vout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "18",
-            "-pix_fmt",
+            "-map", "[vout]", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt",
             "yuv420p",
         ]);
     }
@@ -516,6 +836,7 @@ pub async fn export_cut_ffmpeg(
         .output()
         .await
         .map_err(|e| format!("ffmpeg export spawn failed: {e}"))?;
+    drop(overlay);
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

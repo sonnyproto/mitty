@@ -10,17 +10,24 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
+  <a href="#why-mitty">Why Mitty?</a> &nbsp;·&nbsp;
   <a href="docs/Desktop.md">Desktop guide</a> &nbsp;·&nbsp;
   <a href="docs/CLI.md">CLI guide</a> &nbsp;·&nbsp;
   <a href="#contributing">Contributing</a> &nbsp;·&nbsp;
   <a href="LICENSE">MIT License</a>
 </p>
 
-[![Mitty editing the opening of Age of Cats, with the episode outline, selected takes, video preview, two audio tracks, and a terminal](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
+[![Arnold Buckley delivers his televised address in Age of Cats. The Mitty editor shows the subtitled shot above the S1 caption track, picture and dialogue.](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
 
-<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Preview of the upcoming editor</sub></p>
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Act cut with subtitles</sub></p>
 
-The [quick start](#quick-start) covers the current desktop build on `main`. The screenshot and guides preview the next version, which adds character profiles, separate act timelines, and a CLI.
+## Why Mitty?
+
+We named Mitty after *The Secret Life of Walter Mitty*. Walter spends years caring for other people's photographs before he sets out on an adventure of his own. We love the care he brings to both.
+
+Filmmaking takes that same devotion to craft. Sometimes it means moving a cut by two frames so a joke lands. Sometimes it means coming back to a film you nearly gave up on.
+
+*For everyone with the passion to dream up a film and the resilience to finish it.*
 
 ## From takes to an episode
 
@@ -28,7 +35,7 @@ Bring footage from your preferred generator or camera. Each act has its own scri
 
 - **Compare takes.** Hover for a silent preview and collect the strongest versions in **Selects**. Keep alternate takes on disk for later.
 - **Edit the episode.** Trim picture and dialogue independently and add a voiceover on a second audio track.
-- **Render locally.** Preview lightweight copies while you edit. Mitty uses the original files to export the episode as a 1080p MP4 at 24 fps.
+- **Render locally.** Mitty plays the original videos while you edit and exports the episode as a 1080p MP4 at 24 fps.
 
 ## Quick start
 
@@ -44,15 +51,17 @@ pnpm tauri dev
 ### Make your first cut
 
 1. Click **New Project**, enter a name and location, then click **Create**.
-2. Open **Board → Generations**. Click **Import** and choose a video.
-3. Open **Cut** and click **+** beside the take in **Picks & Voices**. Press <kbd>Space</kbd> to preview the timeline.
-4. Choose **Export** to save the MP4.
+2. Under **Episode 01 → Act 01**, open **Generations**, click **Import** and choose a video.
+3. Click **Select** on the take. Open **Selects** and click **+** to add it to the timeline.
+4. Open **Act cut** and press <kbd>Space</kbd> to preview. Open **Episode cut** and choose **Export episode** to save the MP4.
 
 [Desktop guide](docs/Desktop.md) · [Keyboard shortcuts](docs/Desktop.md#keyboard-shortcuts) · [Project folder layout](docs/Desktop.md#project-folder-layout)
 
-## Preview the next version
+## Assemble an episode
 
-The upcoming editor lets you keep a profile beside each character’s artwork and voices, choose **Core** reference images, and assemble an episode from individual **Act cut** timelines. The CLI example below requires that development build. The CLI installer is not yet on `main`.
+Click the project name to switch episodes. Each **Act cut** appears as one block in **Episode cut**. Drag a block to reorder the acts or double-click it to edit the picture, audio and subtitles.
+
+Keep character profiles beside their artwork and voices. Tag a shared location with every episode that uses it. Style captions on **S1** and export a clean MP4, an MP4 with subtitles or a separate SRT.
 
 ### Edit from the command line
 

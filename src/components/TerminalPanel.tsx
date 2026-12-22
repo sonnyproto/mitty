@@ -1,189 +1,118 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import "@xterm/xterm/css/xterm.css";
-import { Terminal as TerminalIcon, Sun, Moon, RotateCcw } from "lucide-react";
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, Plus, Terminal as TerminalIcon, X } from "lucide-react";
 import { api } from "../api";
+import { useEditing, type TerminalCommand, type TerminalControl, type TerminalState } from "../control";
+import { TerminalSession, type Shell } from "./TerminalSession";
 
 interface TerminalPanelProps {
   projectRoot: string;
   visible: boolean;
+  onVisibleChange: (visible: boolean) => void;
+  control: React.Ref<TerminalControl>;
 }
 
-const LIGHT_THEME: ITheme = {
-  background: "#ffffff",
-  foreground: "#1f1f1f",
-  cursor: "#0b57d0",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#d3e3fd",
-  black: "#1f1f1f",
-  red: "#c5221f",
-  green: "#137333",
-  yellow: "#b06000",
-  blue: "#0b57d0",
-  magenta: "#8430ce",
-  cyan: "#007b83",
-  white: "#e8eaed",
-  brightBlack: "#5f6368",
-  brightRed: "#d93025",
-  brightGreen: "#188038",
-  brightYellow: "#e37400",
-  brightBlue: "#1a73e8",
-  brightMagenta: "#a142f4",
-  brightCyan: "#129eaf",
-  brightWhite: "#ffffff",
-};
+const MAX_NAME = 64;
+type Tab = { id: number; name: string };
 
-const DARK_THEME: ITheme = {
-  background: "#13151a",
-  foreground: "#e8eaed",
-  cursor: "#8ab4f8",
-  cursorAccent: "#13151a",
-  selectionBackground: "#3c4043",
-  black: "#202124",
-  red: "#f28b82",
-  green: "#81c995",
-  yellow: "#fdd663",
-  blue: "#8ab4f8",
-  magenta: "#d7aefb",
-  cyan: "#78d9ec",
-  white: "#e8eaed",
-  brightBlack: "#80868b",
-  brightRed: "#f6aea9",
-  brightGreen: "#a8dab5",
-  brightYellow: "#fde293",
-  brightBlue: "#aecbfa",
-  brightMagenta: "#e9d2fd",
-  brightCyan: "#a1e4f2",
-  brightWhite: "#ffffff",
-};
-
-const THEME_KEY = "mitty:term-dark";
-
-export function TerminalPanel({ projectRoot, visible }: TerminalPanelProps) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const termRef = useRef<XTerm | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const [dark, setDark] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(THEME_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }: TerminalPanelProps) {
+  const [tabs, setTabs] = useState<Tab[]>([{ id: 1, name: "Terminal 1" }]);
+  const [activeTab, setActiveTab] = useState<number | null>(1);
   const [width, setWidth] = useState(430);
-  const [bootNonce, setBootNonce] = useState(0);
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [shells] = useState(() => new Map<number, Shell>());
+  const nextId = useRef(2);
+  const strip = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLLabelElement>(null);
+  const navigating = useRef(false);
+  useEditing(renaming !== null);
 
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
+  const state = (items = tabs, selected = activeTab, shown = visible, size = width): TerminalState => ({
+    visible: shown, width: size, activeTab: selected,
+    tabs: items.map(t => ({ ...t, status: shells.get(t.id)?.status ?? "starting" })),
+  });
 
-    const term = new XTerm({
-      fontFamily: '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace',
-      fontSize: 12.5,
-      lineHeight: 1.38,
-      cursorBlink: true,
-      cursorStyle: "bar",
-      scrollback: 4000,
-      theme: dark ? DARK_THEME : LIGHT_THEME,
-      allowProposedApi: false,
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(host);
-
-    termRef.current = term;
-    fitRef.current = fit;
-
-    let active = true;
-    const unlisteners: Array<() => void> = [];
-
-    const fitAndResize = () => {
-      try {
-        fit.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          api.ptyResize(term.cols, term.rows).catch(() => {});
-        }
-      } catch {
-        // hidden or zero-sized
-      }
-    };
-
-    (async () => {
-      const u1 = await api.onPtyData((bytes) => {
-        if (!active) return;
-        term.write(new Uint8Array(bytes));
-      });
-      const u2 = await api.onPtyExit(() => {
-        if (!active) return;
-        term.writeln("\r\n\x1b[90m[shell exited]\x1b[0m");
-      });
-      unlisteners.push(u1, u2);
-
-      requestAnimationFrame(() => {
-        if (!active) return;
-        try {
-          fit.fit();
-        } catch {
-          // ignore
-        }
-        const cols = term.cols || 80;
-        const rows = term.rows || 24;
-        api.ptySpawn(cols, rows).catch((err) => {
-          term.writeln(`\x1b[31mFailed to start terminal: ${String(err)}\x1b[0m`);
-        });
-      });
-    })();
-
-    const onDataDisposable = term.onData((data) => {
-      api.ptyWrite(data).catch(() => {});
-    });
-
-    const ro = new ResizeObserver(() => {
-      fitAndResize();
-    });
-    ro.observe(host);
-
-    return () => {
-      active = false;
-      ro.disconnect();
-      onDataDisposable.dispose();
-      unlisteners.forEach((fn) => fn());
-      api.ptyKill().catch(() => {});
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectRoot, bootNonce]);
-
-  useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = dark ? DARK_THEME : LIGHT_THEME;
+  // The CLI addresses stable tab IDs, never strip positions, labels or native handles.
+  const change = ({ mode, name, tab, width: size, input, enter }: Omit<TerminalCommand, "type">) => {
+    if (name != null && mode !== "new" && mode !== "rename") throw new Error("--name requires new or rename");
+    if (tab != null && mode !== "select" && mode !== "rename" && mode !== "close" && input == null) {
+      throw new Error("--tab requires select, rename, close or --input");
     }
-    try {
-      localStorage.setItem(THEME_KEY, dark ? "1" : "0");
-    } catch {
-      // ignore
+    if ((mode === "select" || mode === "close") && tab == null) throw new Error("specify --tab with a tab ID from list");
+    if (mode === "list" && size != null) throw new Error("list cannot change the terminal width");
+    if (mode === "list") return state();
+    const title = name?.trim();
+    if ((mode === "rename" || name != null) && (!title || title.length > MAX_NAME || /[\x00-\x1f\x7f]/.test(title))) {
+      throw new Error(`terminal name must be 1–${MAX_NAME} characters on one line`);
     }
-  }, [dark]);
+    const id = tab ?? activeTab;
+    const index = tabs.findIndex(t => t.id === id);
+    if (tab != null && index < 0) throw new Error("unknown terminal tab");
+    if (input != null) {
+      if (size != null || mode != null) throw new Error("send input separately from panel changes");
+      const sessionId = id != null && shells.get(id)?.sessionId;
+      if (!sessionId) throw new Error("terminal is not running");
+      return api.ptyWrite(sessionId, input + (enter ? "\r" : ""));
+    }
+
+    let items = tabs;
+    let selected = activeTab;
+    let shown = visible;
+    switch (mode) {
+      case "show": shown = true; break;
+      case "hide": shown = false; break;
+      case "new":
+        selected = nextId.current++;
+        items = [...tabs, { id: selected, name: title ?? `Terminal ${selected}` }];
+        shown = true;
+        break;
+      case "select":
+        selected = id;
+        shown = true;
+        if (id === activeTab && id != null) shells.get(id)?.focus();
+        break;
+      case "rename":
+        if (id == null) throw new Error("no active terminal tab");
+        items = tabs.map(t => t.id === id ? { ...t, name: title! } : t);
+        break;
+      case "close":
+        items = tabs.filter(t => t.id !== id);
+        if (id === activeTab) selected = (items[index] ?? items[index - 1])?.id ?? null;
+        break;
+    }
+    setTabs(items);
+    setActiveTab(selected);
+    if (size != null) setWidth(size);
+    if (shown !== visible) onVisibleChange(shown);
+    return state(items, selected, shown, size ?? width);
+  };
+  useImperativeHandle(control, () => ({ state, change }));
+
+  useLayoutEffect(() => {
+    if (!visible || !strip.current) return;
+    const list = strip.current;
+    const available = list.clientWidth + (picker.current?.offsetWidth ?? 0);
+    const total = Array.from(list.children).reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
+    setOverflow(total > available + 0.5);
+    list.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab, tabs, width, visible, overflow, renaming]);
 
   useEffect(() => {
-    if (!visible) return;
-    const id = requestAnimationFrame(() => {
-      try {
-        fitRef.current?.fit();
-        const t = termRef.current;
-        if (t && t.cols > 0 && t.rows > 0) {
-          api.ptyResize(t.cols, t.rows).catch(() => {});
-          t.focus();
-        }
-      } catch {
-        // ignore
-      }
-    });
-    return () => cancelAnimationFrame(id);
-  }, [visible, width]);
+    if (!visible || activeTab == null) return;
+    if (navigating.current) {
+      strip.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+      navigating.current = false;
+    } else {
+      shells.get(activeTab)?.focus();
+    }
+  }, [activeTab, visible, shells]);
+
+  const select = (tab: number) => change({ mode: "select", tab });
+  const finishName = (tab: Tab, value: string) => {
+    const name = value.trim();
+    if (name && name !== tab.name) change({ mode: "rename", tab: tab.id, name });
+    setRenaming(null);
+  };
 
   const handleResizeDrag = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -203,45 +132,96 @@ export function TerminalPanel({ projectRoot, visible }: TerminalPanelProps) {
 
   return (
     <aside
-      className={`terminal-panel${dark ? " is-dark" : ""}`}
-      style={{
-        width,
-        display: visible ? "flex" : "none",
-      }}
+      className="terminal-panel"
+      aria-label="Terminal"
+      style={{ width, display: visible ? "flex" : "none" }}
+      onKeyDown={e => e.stopPropagation()}
     >
-      <div
-        className="terminal-resize-grip"
-        onPointerDown={handleResizeDrag}
-        title="Drag to resize terminal"
-      />
+      <div className="terminal-resize-grip" onPointerDown={handleResizeDrag} title="Drag to resize terminal" />
 
       <div className="terminal-header">
-        <div className="agent-title">
-          <TerminalIcon size={14} />
-          <span>Terminal</span>
+        <div className="term-tabs" role="tablist" aria-label="Terminal tabs" ref={strip}>
+          {tabs.map((tab, i) => (
+            <div key={tab.id} className={`term-tab${tab.id === activeTab ? " is-active" : ""}`}>
+              {renaming === tab.id ? (
+                <input
+                  id={`term-tab-${tab.id}`} className="term-rename"
+                  aria-label="Rename terminal"
+                  defaultValue={tab.name}
+                  maxLength={MAX_NAME}
+                  autoFocus
+                  onFocus={e => e.currentTarget.select()}
+                  onBlur={e => finishName(tab, e.currentTarget.value.replace(/[\x00-\x1f\x7f]/g, " "))}
+                  onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+                    e.preventDefault();
+                    const input = e.currentTarget;
+                    if (e.key === "Escape") input.value = tab.name;
+                    input.blur();
+                    shells.get(tab.id)?.focus();
+                  }}
+                />
+              ) : (
+                <button
+                  role="tab" type="button" className="term-label"
+                  id={`term-tab-${tab.id}`} aria-controls={`term-panel-${tab.id}`}
+                  aria-selected={tab.id === activeTab} tabIndex={tab.id === activeTab ? 0 : -1}
+                  title={`${tab.name} · Double-click to rename`}
+                  onClick={() => select(tab.id)}
+                  onDoubleClick={() => setRenaming(tab.id)}
+                  onKeyDown={e => {
+                    if (e.key === "F2") { e.preventDefault(); setRenaming(tab.id); }
+                    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                      e.preventDefault();
+                      if (tabs.length < 2) return;
+                      navigating.current = true;
+                      const step = e.key === "ArrowLeft" ? -1 : 1;
+                      select(tabs[(i + step + tabs.length) % tabs.length].id);
+                    }
+                  }}
+                >
+                  <TerminalIcon size={13} aria-hidden />
+                  <span>{tab.name}</span>
+                </button>
+              )}
+              <button
+                type="button" className="term-close" aria-label={`Close ${tab.name}`}
+                title={`Close ${tab.name} and end its shell`}
+                onClick={() => {
+                  setRenaming(null);
+                  change({ mode: "close", tab: tab.id });
+                  if (activeTab !== null && tab.id !== activeTab) shells.get(activeTab)?.focus();
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
         </div>
-
-        <div className="terminal-head-actions">
-          <button
-            type="button"
-            className="term-icon-btn"
-            onClick={() => setBootNonce((n) => n + 1)}
-            title="Restart shell"
-          >
-            <RotateCcw size={13} />
-          </button>
-          <button
-            type="button"
-            className="term-icon-btn"
-            onClick={() => setDark((d) => !d)}
-            title={dark ? "Switch to light terminal" : "Switch to dark terminal"}
-          >
-            {dark ? <Sun size={13} /> : <Moon size={13} />}
-          </button>
-        </div>
+        {overflow && (
+          <label ref={picker} className="term-icon-btn term-picker" title="All terminal tabs">
+            <ChevronDown size={15} aria-hidden />
+            <select aria-label="All terminal tabs" value={activeTab ?? ""} onChange={e => select(Number(e.target.value))}>
+              {tabs.map(t => <option key={t.id} value={t.id}>{t.id} · {t.name}</option>)}
+            </select>
+          </label>
+        )}
+        <button type="button" className="term-icon-btn" aria-label="New terminal" title="New terminal"
+          onClick={() => change({ mode: "new" })}>
+          <Plus size={16} />
+        </button>
       </div>
-
-      <div className="terminal-body" ref={hostRef} />
+      {tabs.map(tab => (
+        <TerminalSession key={tab.id} id={tab.id} projectRoot={projectRoot}
+          active={visible && tab.id === activeTab} shells={shells} />
+      ))}
+      {!tabs.length && (
+        <div className="term-empty">
+          <button type="button" onClick={() => change({ mode: "new" })}>
+            <Plus size={14} /> New terminal
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

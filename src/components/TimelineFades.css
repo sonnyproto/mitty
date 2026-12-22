@@ -1,0 +1,88 @@
+.tl-toolbar .tl-fades {
+  display: flex;
+  flex: none;
+  gap: 5px;
+  padding: 0 8px;
+  margin-left: 4px;
+  font: 550 12px var(--font-sans);
+  border-radius: var(--radius-pill);
+  color: var(--primary);
+  background: var(--surface-low);
+}
+.tl-toolbar .tl-fades[data-active="true"],
+.tl-toolbar .tl-fades[aria-expanded="true"] { background: var(--primary-container); }
+.tl-fades b { font: 600 11px var(--font-mono); }
+@container cut (max-width: 340px) {
+  .tl-toolbar .tl-fades { margin-left: 0; padding: 0 5px; }
+  .tl-fades span { display: none; }
+}
+
+.tl-fade-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  width: min(310px, 100vw - 16px);
+  max-height: calc(100vh - 16px);
+  border: 1px solid var(--outline-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-lowest);
+  color: var(--on-surface-variant);
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.16);
+  font: 12px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.tl-fade-panel::backdrop { background: transparent; }
+.tl-fade-panel form { padding: 14px; }
+.tl-fade-panel header, .tl-fade-panel footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.tl-fade-panel strong { color: var(--on-surface); font-size: 14px; }
+.tl-fade-name {
+  margin: 3px 0 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-fade-field {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) 62px 7px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.tl-fade-field input { min-width: 0; width: 100%; margin: 0; }
+.tl-fade-field input[type="range"] { accent-color: var(--primary); cursor: pointer; }
+.tl-fade-field input[type="number"] {
+  appearance: textfield;
+  border: 1px solid var(--outline);
+  border-radius: 7px;
+  height: 28px;
+  padding: 0 6px;
+  text-align: right;
+  font: 12px var(--font-mono);
+}
+.tl-fade-field input::-webkit-inner-spin-button { -webkit-appearance: none; }
+.tl-fade-panel :focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.tl-fade-panel [role="alert"] { color: var(--warm-accent); }
+.tl-fade-values { color: var(--on-surface); margin-bottom: 6px; }
+.tl-fade-panel footer { margin-top: 12px; }
+.tl-fade-panel footer button { height: 30px; padding: 0 12px; min-width: 0; }
+.tl-fade-panel footer button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-fade-panel footer button:first-child { margin-right: auto; flex: none; }
+.tl-fade-panel footer button:not(.tb-btn-ink) { box-shadow: none; color: var(--primary); }
+
+.tl-fade-ramp {
+  position: absolute;
+  pointer-events: none;
+  bottom: 3px;
+  height: 7px;
+  min-width: min(10px, 50%);
+  filter: drop-shadow(0 0 1px white);
+}
+.tl-fade-ramp.is-in { left: 0; }
+.tl-fade-ramp.is-out { right: 0; transform: scaleX(-1); }
+.tl-clip-v1 .tl-fade-ramp { height: 10px; }

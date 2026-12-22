@@ -71,12 +71,13 @@ pub struct Asset {
     pub size_bytes: u64,
     pub mtime_ms: i64,
     pub thumb_file: Option<String>,
-    pub proxy_file: Option<String>,
     pub audio_file: Option<String>,
     pub waveform: Option<Vec<f32>>,
     pub canvas_x: f64,
     pub canvas_y: f64,
     pub picked: bool,
+    #[serde(default)]
+    pub reference_rejected: bool,
     pub note: String,
     pub srt_text: Option<String>,
     pub error: Option<String>,
@@ -85,16 +86,26 @@ pub struct Asset {
 /// Editorial metadata persisted in plain-text `.mitty/board.yaml`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssetEditorial {
+    // Retain extension fields written by agents and newer compatible editors.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
     pub x: f64,
     pub y: f64,
     #[serde(default)]
     pub picked: bool,
+    // Old boards and new imports are core references by default. Keep this
+    // independent of take selection and starred voices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_rejected: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardManifest {
+    // Retain extension fields written by agents and newer compatible editors.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
     #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default)]
@@ -109,6 +120,7 @@ impl Default for BoardManifest {
     fn default() -> Self {
         Self {
             version: 1,
+            extra: BTreeMap::new(),
             assets: BTreeMap::new(),
         }
     }
@@ -118,6 +130,11 @@ impl Default for BoardManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineClip {
+    #[serde(default, skip_serializing_if = "crate::layers::Composition::empty")]
+    pub composition: crate::layers::Composition,
+    // Retain extension fields written by agents and newer compatible editors.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
     pub id: String,
     /// "v1", "a1", or "a2"
     pub track: String,
@@ -129,23 +146,49 @@ pub struct TimelineClip {
     pub start_sec: f64,
     pub in_sec: f64,
     pub duration_sec: f64,
+    // Fades belong to this clip, even when its position is linked to a partner.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_in_sec: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_out_sec: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutTimeline {
+    // Retain extension fields written by agents and newer compatible editors.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
     #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default)]
     pub clips: Vec<TimelineClip>,
+    /// Absent follows V1 sidecars. An authored empty track stays empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<crate::subtitles::SubtitleTrack>,
 }
 
 impl Default for CutTimeline {
     fn default() -> Self {
         Self {
             version: 1,
+            extra: BTreeMap::new(),
             clips: Vec::new(),
+            subtitles: None,
         }
+    }
+}
+
+impl CutTimeline {
+    pub fn duration_sec(&self) -> f64 {
+        self.clips
+            .iter()
+            .map(|c| c.start_sec + c.duration_sec)
+            .fold(0., f64::max)
     }
 }
 
@@ -163,7 +206,10 @@ pub struct EpisodeInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStructure {
     pub characters: Vec<String>,
-    pub environments: Vec<String>,
+    #[serde(alias = "environments")]
+    pub locations: Vec<String>,
+    #[serde(default)]
+    pub props: Vec<String>,
     pub episodes: Vec<EpisodeInfo>,
     pub has_unsorted: bool,
 }

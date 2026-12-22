@@ -6,6 +6,13 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: { terminal: ["@xterm/xterm", "@xterm/addon-fit"] },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

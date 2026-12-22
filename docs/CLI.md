@@ -1,7 +1,5 @@
 # Make an animated episode with the Mitty CLI
 
-> **Development preview.** The CLI is part of the upcoming editor. For the current desktop build, see the [quick start](../README.md#quick-start).
-
 You can edit the same project from the desktop app and the command line. All project commands work with the app closed. Open the app when you want to preview the cut, play a take or have someone review the footage.
 
 ## Install the CLI and explore commands
@@ -32,7 +30,7 @@ During development, you can run `pnpm --silent cli --project /path/to/project st
 
 ## Project memory
 
-Each project starts with an empty `memory/` folder shared by all its episodes and acts. Open **Episodes** and find **Memory** below the episode list to create notes and nested folders, import files or open the folder in your file manager. Hover over a subfolder to create items inside it. Click the pencil or press F2 to rename an item. Script drafts stay in each act's `draft.md`.
+Each project starts with an empty `memory/` folder shared by all its episodes and acts. Open **Episodes** and find **Memory** below the active episode to create notes and nested folders, import files or open the folder in your file manager. Hover over a subfolder to create items inside it. Click the pencil or press F2 to rename an item. Script drafts stay in each act's `draft.md`.
 
 ```sh
 mitty memory list
@@ -83,6 +81,8 @@ Opening a character, location or prop defaults to `--tab all`. Characters show t
 - Characters and Locations each list every entry in their own tab. Click the collection name to collapse it. The count beside a collection is the number of entries. The count at the end of a row is the number of assets in that entry. Long lists render only rows near the viewport. Search and keyboard navigation cover every entry.
 - **Filter media** in the toolbar searches file paths and notes on the current canvas. It works independently of the library search.
 
+In **Locations**, use [Episode tags](Desktop.md#find-locations-by-episode) to link one shared location to several episodes. The sidebar filter changes only the desktop list. `mitty library` and `mitty location list` search the shared project library independently of that filter.
+
 You can search by name with the app closed. The `library` command returns three arrays, `characters`, `locations` and `props`. Limit the results with `--kind character`, `--kind location` or `--kind prop`.
 
 ```sh
@@ -125,15 +125,15 @@ Use `mitty asset reject ID` to exclude an image and `mitty asset restore ID` to 
 
 ## Edit acts and render an episode
 
-Open **Episode cut** or **Act cut** in the sidebar. The buttons at the top choose what to preview and export. Each scope has its own default export filename.
+Use `mitty episode list` to find episode IDs. Pass `-e EP` when the project has multiple episodes. In the desktop editor, [switch episodes](Desktop.md#switch-or-create-an-episode) by clicking the project name, then open **Episode cut** or **Act cut** in the sidebar.
 
 | Button | What it plays | How to edit |
 | --- | --- | --- |
-| **Episode** | Mitty assembles the acts in playback order on demand. Empty acts take no time. Each act runs to the end of the last clip on V1, A1 or A2. | Drag the dotted handles in the sidebar or **Act Order**. You can also click the arrow buttons or focus a handle and press ↑ or ↓. Click an act name to jump to it or the scissors to edit it. |
+| **Episode** | Mitty assembles the acts in playback order on demand. Empty acts take no time. Each act runs to the end of the last clip on V1, A1 or A2. | Click a block to seek, drag it to reorder acts or double-click it to edit the act. **Show tracks** reveals the individual tracks. **Show acts** restores the blocks. |
 | **Act** | A single act's timeline, saved in that act's `cut.yaml`. | Switching from **Episode** opens the act at the playhead. Use the menu to change acts. Edit shots, audio and layers here. |
-| **Original** | The earlier episode timeline, saved in the episode's `cut.yaml`. | Edit and export it independently. Reordering acts leaves this timeline intact. |
+| **Original** | An independent timeline saved in the episode’s `cut.yaml`. | Edit and export it independently. Reordering acts leaves this timeline intact. |
 
-This example assumes the first episode has two acts. Pass every act in the episode to `act order` exactly once. Mitty saves the order in the episode's `acts/order.json` and keeps folder names and asset paths unchanged. New acts go at the end.
+This example assumes the first episode has two acts. The final two exports require subtitles within the episode. Pass every act in the episode to `act order` exactly once. Mitty saves the order in the episode's `acts/order.json` and keeps folder names and asset paths unchanged. New acts go at the end.
 
 ```sh
 mitty act list -e ep-01
@@ -144,9 +144,16 @@ mitty cut show -e ep-01 --scope original
 mitty cut export ../ep-01-episode.mp4 -e ep-01 --scope episode
 mitty cut export ../ep-01-act-02-cut.mp4 -e ep-01 -a act-02
 mitty cut export ../ep-01-original.mp4 -e ep-01 --scope original
+mitty cut export ../ep-01-captioned.mp4 -e ep-01 --scope episode --subtitles burn
+mitty cut export ../ep-01.srt -e ep-01 --scope episode --subtitles srt
 ```
 
-In the assembled episode, `cut.sections` lists `act`, `startSec` and `durationSec` for each section. The assembly supports preview and export only. Pass `-e EP -a ACT` to read or edit an individual act. Commands that omit both `-a` and `--scope` still target **Original**, including `mitty ui go cut`. CLI edits use the scope in the command regardless of which scope the window displays.
+The desktop [episode timeline](Desktop.md#arrange-acts-on-the-episode-timeline) opens with one block for each nonempty act. Both display modes use the same full assembly. In `mitty cut show -e ep-01 --scope episode`, read these JSON fields.
+
+- `data.cut.sections` gives `act`, `startSec` and `durationSec` for every act in playback order, including zero-duration acts.
+- `data.cut.clips` contains the individual V1, A1 and A2 clips at episode times. `data.subtitles.cues` contains the assembled S1 captions.
+
+To change a clip or caption, run `mitty cut show -e ep-01 -a act-02` and use the IDs and local times from that act. Episode IDs for clips and cues include an act prefix. Use `act order` to reorder the assembly. Commands that omit both `-a` and `--scope` target **Original**, including `mitty ui go cut`. CLI edits use the scope in the command regardless of the displayed view.
 
 ## Create a rough cut from imported media
 
@@ -174,7 +181,11 @@ mitty cut show -a act-01
 mitty cut export ../preview.mp4 --scope episode
 ```
 
-The `index` command waits for preview generation and reports `errors`. With the app closed, imports register assets and Mitty creates proxies as needed. Previews use the cache. Exports use the originals and match the desktop format of 1080p MP4 at 24 fps. Sidecar subtitles appear in previews. Exports do not burn them in automatically.
+With the app closed, imports register assets. Run `index` to prepare metadata, thumbnails, waveforms and standalone audio previews. Check `errors` in the result for any failures. Mitty plays videos and their sound directly from the original files. Indexing does not transcode video.
+
+MP4 exports use the original media at 1080p and 24 fps. The default `--subtitles none` leaves the picture clean. Use `--subtitles burn` to render the selected cut’s subtitles, including per-cue styles and animation. Mitty bundles [Montserrat](../src-tauri/fonts/OFL.txt) and uses installed fonts for other families and additional scripts. Burning uses FFmpeg’s APNG decoder and overlay filter. It works without libass.
+
+Use `--subtitles srt` with a separate `.srt` filename to export UTF-8 text and timing only. SRT export requires no video encoding. Both subtitle modes omit cues outside the cut and stop at the end of the media. Choose a different filename from any source take’s sidecar.
 
 If the destination exists, pass `--force`. Even with that flag, Mitty protects the source files in the current cut and existing media in `assets/`, `generations/`, `episodes/`, `acts/` and `memory/`. Use a separate output directory for finished videos.
 
@@ -182,7 +193,7 @@ If the destination exists, pass `--force`. Even with that flag, Mitty protects t
 
 | Task | Command |
 | --- | --- |
-| Create a project, inspect its structure and statistics, build proxies | `init PATH`, `status`, `index` |
+| Create a project, inspect its structure and statistics, index media | `init PATH`, `status`, `index` |
 | Characters, locations, props, episodes and acts | `character`, `location`, `prop`, `episode` and `act` each support `list`, `create NAME` and `rename OLD NEW`. |
 | Project memory | `memory list [DIR]`, `memory mkdir`, `memory create`, `memory get`, `memory set`, `memory import`, `memory rename`, `memory reveal` |
 | Act order | `act order -e EP ACT...` |
@@ -192,12 +203,42 @@ If the destination exists, pass `--force`. Even with that flag, Mitty protects t
 | Search, select takes and star voices | `asset list --search QUERY --kind audio --picked`, `asset show ID`, `asset pick ID`, `asset unpick ID` |
 | Manage reference images | `asset list --references`, `asset reject ID`, `asset list --include-rejected`, `asset restore ID` |
 | Move canvas cards, add notes and archive takes | `asset move ID X Y`, `asset note ID TEXT`, `asset archive ID -a ACT` |
-| Subtitles | `srt get ID`, `srt set ID --file FILE`, `srt set ID --auto --text TEXT`, `srt clear ID` |
+| Source subtitles | `srt get ID`, `srt set ID --file FILE`, `srt set ID --auto --text TEXT`, `srt clear ID` |
+| S1 subtitle track | `cut show -a ACT`, `cut subtitles TRACK_JSON -a ACT`. Use `--scope original` for the original cut. |
 | Rough cuts and voiceovers | `cut show`, `cut append ASSET [--at SEC]`. Video creates linked V1 and A1 clips. Standalone audio goes to A2. |
 | Split, unlink or remove clips | `cut split [CLIP] --at SEC`, `cut unlink CLIP`, `cut delete CLIP`. Deleting a linked clip removes its partner from the timeline too. The source files remain intact. |
 | Move, trim and make J-cuts or L-cuts | `cut move CLIP --to SEC`, `cut trim CLIP left --delta 0.2`, `cut trim CLIP right --delta -0.1 --solo`. Positive deltas move the edge right, negative deltas left. `--solo` works like holding Alt. |
+| Fade a single clip | `cut fade CLIP --in 0.3 --out 0.5`. Supply both durations in seconds. Use zero to clear an edge. |
 | Images and videos in a shot | `cut layer add`, `cut layer set`, `cut layer replace`, `cut layer reset`, `cut layer remove` |
-| Export | `cut export PATH.mp4` with `--scope episode`, `-a ACT` or `--scope original` |
+| Export | `cut export PATH.mp4 [--subtitles burn]` or `cut export PATH.srt --subtitles srt` with `--scope episode`, `-a ACT` or `--scope original` |
+
+## Edit cut subtitles
+
+Run `mitty cut show -a act-01` first. The response includes `data.subtitles` when the cut has an authored S1 track or visible sidecar cues. On an untouched cut, Mitty reads the current V1 source files’ `.srt` sidecars and applies trims, repeats, gaps and overlaps. These cues are absent from `data.cut` and its revision. Changing a sidecar alone does not change that revision.
+
+The following example **replaces the entire S1 track** on an act at least two seconds long. Copy the current `data.subtitles` and edit its cues to keep existing captions. Use `--expect REVISION` with the cut revision to guard against competing timeline edits.
+
+```sh
+mitty cut subtitles '{"style":{"fontSize":52},"cues":[{"id":"intro","startSec":0.2,"endSec":2,"text":"Opening title"}]}' -a act-01
+```
+
+- Use unique cue IDs and absolute times in seconds within the cut. Overlaps are allowed. Use `\n` for a line break inside a caption. Each cue can have its own complete `style` in place of the track style.
+- Use the style object returned by `cut show` to preserve all settings. Missing fields take cinematic defaults. The `preset` field accepts `cinematic`, `retro`, `anime` or `tiktok`. Changing this label alone leaves the other style fields at their supplied or default values. To reproduce a customized look, supply its actual values, including `fontFamily`, `fontSize`, `fontWeight`, `letterSpacing`, `color`, `strokeColor`, `strokeWidth`, `shadowOpacity`, `opacity`, `backgroundOpacity`, `bottomPercent`, `animation` and `highlightColor`. Sizes are in pixels at 1080p. Colors are `#RRGGBB` and opacity values range from 0 to 1. Animations are `none`, `fade` or `highlight`. Highlight advances evenly across words or across graphemes in an unspaced CJK phrase.
+- The first edit saves the whole track in `cut.yaml`. Later edits to source sidecars or V1 clips leave those saved cues in place. Passing `'{"cues":[]}'` clears the track and keeps it independent. Source sidecars remain unchanged. Undoing the first edit in the open desktop project restores live sidecar timing.
+- Each act and the original cut have separate tracks. The read-only episode places each act’s cues at the act offset and cuts them off at the act boundary. Shortening the media can hide saved captions. Extending it reveals them again.
+
+## Fade video or audio
+
+Run `mitty cut show -a act-01` to find the clip IDs. Replace `VIDEO_ID` and `AUDIO_ID` with the IDs of the individual clips, even when V1 and A1 are linked.
+
+```sh
+mitty cut fade VIDEO_ID --in 0.5 --out 0.75 -a act-01
+mitty cut fade AUDIO_ID --in 0 --out 1 -a act-01
+```
+
+V1 fades the complete shot, including its layers, from or to black. A1 and A2 fade each clip from or to silence before mixing. Both durations must be finite and non-negative, and their sum cannot exceed the clip length. The optional `fadeInSec` and `fadeOutSec` fields in `cut.yaml` and `cut show` default to zero.
+
+Splitting keeps the fade-in on the left piece and the fade-out on the right. Trimming preserves the opposite edge first. Mitty shortens fades as needed to fit the remaining clip.
 
 ## Edit shot layers
 
@@ -221,7 +262,7 @@ When updating the default layout, agents can use `set` without `--manual`. Use `
 
 - `x` and `y` give the layer's center as percentages of the frame, from 0 to 100, measured from the top left. Layers start centered. Size ranges from 1% to 400%. At 100%, the full image fits in the frame with its aspect ratio preserved. New overlays default to 35%. The frame clips anything outside its edges.
 - `--z` takes an integer. Higher values appear in front. For equal values, the newer layer appears in front. The main image is called `base` and defaults to 0. New layers start at the front. `mitty cut layer remove CLIP badge` removes only the overlay from this shot and keeps the source file.
-- Overlay videos play muted and hold their last frame if they end before the shot does. Splitting and trimming preserve source timing. A replacement `base` video must cover the original in-point and duration. Preview subtitles follow the replacement video. A1 and A2 stay unchanged.
+- Overlay videos play muted and hold their last frame if they end before the shot does. Splitting and trimming preserve source timing. A replacement `base` video must cover the original in-point and duration. S1 follows the replacement video until the first subtitle edit. A1 and A2 stay unchanged.
 - All of these edits work with the app closed. With the app open, run `mitty ui go cut -e EP -a ACT` or `mitty ui go cut -e EP --scope original` to open an editable timeline. Use `mitty ui seek SEC` to find the shot, then `mitty ui layers badge` to pause and select the layer. In `mitty ui state`, `transport.layers` reports effective values from back to front. The `manual` field identifies manual adjustments. Run `mitty ui layers --close` to close the panel.
 
 ## Control the desktop app
@@ -258,9 +299,13 @@ mitty ui pause
 | Terminal tabs | `ui terminal list`, `ui terminal new`, `ui terminal select --tab ID`, `ui terminal rename --tab ID --name NAME`, `ui terminal close --tab ID` |
 | Inspect the window and dismiss messages | `ui state`, `ui dismiss` |
 
+The sidebar shows one active episode. Use `ui go cut -e EP --scope episode` to switch directly to another episode’s assembly. In `ui state`, `episode` identifies the active episode and `tree` reports expansion for all episodes. The `transport.clips` list contains individual clip IDs in both episode views. Selecting a clip with `ui select ID` opens the detailed tracks automatically.
+
 Pass dialog choices directly as arguments. The app may report `busy` while someone edits a draft, subtitles, a tab name or layer values, or drags a clip or layer.
 
-During a source preview, `ui state` reports the open asset in `preview` and the player's clock, mute, pause, end and error state in `video`. In a cut, `transport.audio.a1` and `transport.audio.a2` report source time in seconds, pause state, media errors and cumulative seek counts. These clocks use the individual clip's in-point. The cut playhead uses timeline time.
+During a source preview, `ui state` reports the open asset in `preview` and the player's clock, mute, pause, end and error state in `video`. Once the player loads the video, `video.videoWidth` and `video.videoHeight` give the intrinsic dimensions in pixels, independent of window size.
+
+In a cut, `transport.audio.a1` and `transport.audio.a2` report source time in seconds, pause state, media errors and cumulative seek counts. These clocks use the individual clip's in-point. The cut playhead uses timeline time.
 
 ## Terminal tabs
 
@@ -291,7 +336,7 @@ mitty srt set ASSET --expect REVISION --file subtitles.srt
 mitty cut --expect REVISION split CLIP --at 1.2
 ```
 
-Mitty still reads `acts/`, `.mitty/cut.yaml` and `assets/scenes/` at the root of older projects. Adding a second episode moves the legacy acts and cut into the first episode. Canvas data, drafts, cuts and sidecar subtitles remain plain text for review. After closing the project, you can rebuild the SQLite index, proxies and session locks.
+Mitty still reads `acts/`, `.mitty/cut.yaml` and `assets/scenes/` at the root of older projects. Adding a second episode moves the legacy acts and cut into the first episode. Canvas data, drafts, cuts and sidecar subtitles remain plain text for review. After closing the project, you can rebuild the SQLite index, thumbnail and audio caches and session locks.
 
 Local control uses Unix domain sockets or Windows named pipes. Mitty stores session descriptors in the user's cache directory and keeps control tokens out of project files. Update both the CLI and desktop app to versions that support the protocol. Close older windows before the first upgrade.
 

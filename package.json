@@ -7,7 +7,11 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "cli": "cargo run --quiet --manifest-path src-tauri/Cargo.toml --bin mitty-cli --",
+    "cli:build": "cargo build --manifest-path src-tauri/Cargo.toml --bin mitty-cli",
+    "cli:install": "pnpm build && cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin mitty-cli && node scripts/install-cli.mjs",
+    "test:desktop": "pnpm build && node scripts/test-desktop.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

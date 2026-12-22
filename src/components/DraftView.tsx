@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEditing } from "../control";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface DraftViewProps {
   title: string;
@@ -15,9 +16,22 @@ export function DraftView({
 }: DraftViewProps) {
   const [draft, setDraft] = useState(content);
   const [savedState, setSavedState] = useState<"saved" | "saving">("saved");
-  const timerRef = useRef<number | null>(null);
+  useEditing(savedState === "saving");
+  const queued = useRef<{ timer: number; save: () => void } | null>(null);
 
+  // A debounced save is tied to its original act. Flush before changing
+  // views and never replace text being typed with an older watcher response.
+  const flush = useCallback(() => {
+    const next = queued.current;
+    if (!next) return;
+    queued.current = null;
+    window.clearTimeout(next.timer);
+    next.save();
+  }, []);
+
+  useEffect(() => () => flush(), [filePathLabel, flush]);
   useEffect(() => {
+    if (queued.current) return;
     setDraft(content);
     setSavedState("saved");
   }, [content, filePathLabel]);
@@ -25,28 +39,21 @@ export function DraftView({
   const handleChange = (val: string) => {
     setDraft(val);
     setSavedState("saving");
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-    timerRef.current = window.setTimeout(() => {
-      onSave(val);
-      setSavedState("saved");
-    }, 320);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
+    if (queued.current) window.clearTimeout(queued.current.timer);
+    queued.current = {
+      timer: window.setTimeout(flush, 320),
+      save: () => {
+        onSave(val);
+        setSavedState("saved");
+      },
     };
-  }, []);
+  };
 
   return (
     <div className="draft-page">
       <div className="draft-sheet">
         <div className="draft-meta">
-          <code>{filePathLabel}</code>
+          <code title={filePathLabel}>{filePathLabel}</code>
           <span className="draft-status">
             {savedState === "saving" ? "Saving…" : "Synced"}
           </span>
@@ -54,9 +61,11 @@ export function DraftView({
         <h1 className="draft-heading">{title}</h1>
         <textarea
           className="draft-editor"
-          placeholder={`Write scene beats, dialogue ideas, shot prompts, or rough notes…\n\nClaude Code can edit ${filePathLabel} directly and changes appear live.`}
+          aria-label={title}
+          placeholder={"Write scene beats, dialogue, shot prompts, or rough notes…\n\nEdits from Codex and Claude Code appear here automatically."}
           value={draft}
           onChange={(e) => handleChange(e.target.value)}
+          onBlur={flush}
         />
       </div>
     </div>

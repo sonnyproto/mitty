@@ -10,8 +10,8 @@ pub struct IndexDb {
 
 impl IndexDb {
     pub fn open(db_path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(db_path)
-            .map_err(|e| format!("failed to open sqlite index: {e}"))?;
+        let conn =
+            Connection::open(db_path).map_err(|e| format!("failed to open sqlite index: {e}"))?;
 
         conn.execute_batch(
             "
@@ -33,12 +33,12 @@ impl IndexDb {
                 size_bytes INTEGER NOT NULL,
                 mtime_ms INTEGER NOT NULL,
                 thumb_file TEXT,
-                proxy_file TEXT,
                 audio_file TEXT,
                 waveform_json TEXT,
                 canvas_x REAL NOT NULL DEFAULT 0.0,
                 canvas_y REAL NOT NULL DEFAULT 0.0,
                 picked INTEGER NOT NULL DEFAULT 0,
+                reference_rejected INTEGER NOT NULL DEFAULT 0,
                 note TEXT NOT NULL DEFAULT '',
                 srt_text TEXT,
                 error TEXT
@@ -55,6 +55,20 @@ impl IndexDb {
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN audio_file TEXT", []);
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN waveform_json TEXT", []);
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN srt_text TEXT", []);
+        let has_reference_state: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name = 'reference_rejected')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("inspect reference state: {e}"))?;
+        if !has_reference_state {
+            conn.execute(
+                "ALTER TABLE assets ADD COLUMN reference_rejected INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("add reference state: {e}"))?;
+        }
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -72,13 +86,13 @@ impl IndexDb {
             INSERT INTO assets (
                 id, rel_path, name, media_kind, status,
                 width, height, duration_ms, fps,
-                size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                canvas_x, canvas_y, picked, note, srt_text, error
+                size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9,
-                ?10, ?11, ?12, ?13, ?14, ?15,
-                ?16, ?17, ?18, ?19, ?20, ?21
+                ?10, ?11, ?12, ?13, ?14,
+                ?15, ?16, ?17, ?18, ?19, ?20, ?21
             )
             ON CONFLICT(id) DO UPDATE SET
                 rel_path = excluded.rel_path,
@@ -87,13 +101,17 @@ impl IndexDb {
                 status = excluded.status,
                 size_bytes = excluded.size_bytes,
                 mtime_ms = excluded.mtime_ms,
-                thumb_file = COALESCE(excluded.thumb_file, assets.thumb_file),
-                proxy_file = COALESCE(excluded.proxy_file, assets.proxy_file),
-                audio_file = COALESCE(excluded.audio_file, assets.audio_file),
-                waveform_json = COALESCE(excluded.waveform_json, assets.waveform_json),
+                width = excluded.width,
+                height = excluded.height,
+                duration_ms = excluded.duration_ms,
+                fps = excluded.fps,
+                thumb_file = excluded.thumb_file,
+                audio_file = excluded.audio_file,
+                waveform_json = excluded.waveform_json,
                 canvas_x = excluded.canvas_x,
                 canvas_y = excluded.canvas_y,
                 picked = excluded.picked,
+                reference_rejected = excluded.reference_rejected,
                 note = excluded.note,
                 srt_text = excluded.srt_text,
                 error = excluded.error
@@ -111,7 +129,6 @@ impl IndexDb {
                 asset.size_bytes as i64,
                 asset.mtime_ms,
                 asset.thumb_file,
-                asset.proxy_file,
                 asset.audio_file,
                 waveform_json,
                 asset.canvas_x,
@@ -120,92 +137,75 @@ impl IndexDb {
                 asset.note,
                 asset.srt_text,
                 asset.error,
+                asset.reference_rejected,
             ],
         )
         .map_err(|e| format!("sqlite upsert failed: {e}"))?;
         Ok(())
     }
 
-    pub fn update_stage_one(
+    // Only the job for the currently indexed revision can publish results.
+    pub fn update_ready(
         &self,
-        id: &str,
-        width: Option<u32>,
-        height: Option<u32>,
-        duration_ms: Option<u64>,
-        fps: Option<f64>,
+        asset: &Asset,
+        probe: &crate::media::ProbeInfo,
         thumb_file: Option<&str>,
         audio_file: Option<&str>,
         waveform: Option<&[f32]>,
-        status: AssetStatus,
     ) -> Result<Option<Asset>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let wf_json = waveform.and_then(|w| serde_json::to_string(w).ok());
-        conn.execute(
-            "
+        let changed = conn
+            .execute(
+                "
             UPDATE assets
-            SET width = COALESCE(?2, width),
-                height = COALESCE(?3, height),
-                duration_ms = COALESCE(?4, duration_ms),
-                fps = COALESCE(?5, fps),
-                thumb_file = COALESCE(?6, thumb_file),
-                audio_file = COALESCE(?7, audio_file),
-                waveform_json = COALESCE(?8, waveform_json),
-                status = ?9,
-                error = NULL
-            WHERE id = ?1
-            ",
-            params![
-                id,
-                width,
-                height,
-                duration_ms.map(|v| v as i64),
-                fps,
-                thumb_file,
-                audio_file,
-                wf_json,
-                status.as_str(),
-            ],
-        )
-        .map_err(|e| format!("sqlite update_stage_one failed: {e}"))?;
-        Self::get_asset_locked(&conn, id)
-    }
-
-    pub fn update_proxy_ready(
-        &self,
-        id: &str,
-        proxy_file: &str,
-        waveform: Option<&[f32]>,
-    ) -> Result<Option<Asset>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let wf_json = waveform.and_then(|w| serde_json::to_string(w).ok());
-        conn.execute(
-            "
-            UPDATE assets
-            SET proxy_file = ?2,
-                waveform_json = COALESCE(?3, waveform_json),
+            SET width = ?2,
+                height = ?3,
+                duration_ms = ?4,
+                fps = ?5,
+                thumb_file = ?6,
+                audio_file = ?7,
+                waveform_json = ?8,
                 status = 'ready',
                 error = NULL
-            WHERE id = ?1
+            WHERE id = ?1 AND mtime_ms = ?9 AND size_bytes = ?10
             ",
-            params![id, proxy_file, wf_json],
-        )
-        .map_err(|e| format!("sqlite update_proxy_ready failed: {e}"))?;
-        Self::get_asset_locked(&conn, id)
+                params![
+                    asset.id,
+                    probe.width,
+                    probe.height,
+                    probe.duration_ms.map(|v| v as i64),
+                    probe.fps,
+                    thumb_file,
+                    audio_file,
+                    wf_json,
+                    asset.mtime_ms,
+                    asset.size_bytes,
+                ],
+            )
+            .map_err(|e| format!("sqlite update_ready failed: {e}"))?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Self::get_asset_locked(&conn, &asset.id)
     }
 
-    pub fn update_error(&self, id: &str, err: &str) -> Result<Option<Asset>, String> {
+    pub fn update_error(&self, asset: &Asset, err: &str) -> Result<Option<Asset>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
+        let changed = conn.execute(
             "
             UPDATE assets
             SET status = CASE WHEN thumb_file IS NOT NULL OR audio_file IS NOT NULL THEN 'thumb_ready' ELSE 'error' END,
                 error = ?2
-            WHERE id = ?1
+            WHERE id = ?1 AND mtime_ms = ?3 AND size_bytes = ?4
             ",
-            params![id, err],
+            params![asset.id, err, asset.mtime_ms, asset.size_bytes],
         )
         .map_err(|e| format!("sqlite update_error failed: {e}"))?;
-        Self::get_asset_locked(&conn, id)
+        if changed == 0 {
+            return Ok(None);
+        }
+        Self::get_asset_locked(&conn, &asset.id)
     }
 
     pub fn update_position(&self, id: &str, x: f64, y: f64) -> Result<Option<Asset>, String> {
@@ -243,13 +243,25 @@ impl IndexDb {
             .map_err(|e| format!("sqlite update picked failed: {e}"))?;
         }
         if let Some(n) = note {
-            conn.execute(
-                "UPDATE assets SET note = ?2 WHERE id = ?1",
-                params![id, n],
-            )
-            .map_err(|e| format!("sqlite update note failed: {e}"))?;
+            conn.execute("UPDATE assets SET note = ?2 WHERE id = ?1", params![id, n])
+                .map_err(|e| format!("sqlite update note failed: {e}"))?;
         }
         Self::get_asset_locked(&conn, id)
+    }
+
+    pub fn get_asset(&self, id: &str) -> Result<Option<Asset>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::get_asset_locked(&conn, id)
+    }
+
+    pub fn set_reference_rejected(&self, id: &str, rejected: bool) -> Result<Asset, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE assets SET reference_rejected = ?2 WHERE id = ?1",
+            params![id, rejected],
+        )
+        .map_err(|e| format!("update reference state: {e}"))?;
+        Self::get_asset_locked(&conn, id)?.ok_or_else(|| "asset not found".to_string())
     }
 
     pub fn sync_from_manifest(&self, manifest: &BoardManifest) -> Result<(), String> {
@@ -257,10 +269,16 @@ impl IndexDb {
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| format!("sqlite tx start failed: {e}"))?;
+        // An external editor may have removed an entry entirely.
+        tx.execute(
+            "UPDATE assets SET reference_rejected = 0 WHERE reference_rejected = 1",
+            [],
+        )
+        .map_err(|e| format!("reset reference state: {e}"))?;
         for (rel_path, ed) in &manifest.assets {
             tx.execute(
-                "UPDATE assets SET canvas_x = ?2, canvas_y = ?3, picked = ?4, note = ?5 WHERE rel_path = ?1",
-                params![rel_path, ed.x, ed.y, if ed.picked { 1 } else { 0 }, ed.note],
+                "UPDATE assets SET canvas_x = ?2, canvas_y = ?3, picked = ?4, note = ?5, reference_rejected = ?6 WHERE rel_path = ?1",
+                params![rel_path, ed.x, ed.y, ed.picked, ed.note, ed.reference_rejected],
             )
             .map_err(|e| format!("sqlite sync manifest failed: {e}"))?;
         }
@@ -313,14 +331,27 @@ impl IndexDb {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                    size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                    canvas_x, canvas_y, picked, note, srt_text, error
+                    size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
              FROM assets WHERE rel_path = ?1",
             params![rel_path],
             Self::row_to_asset,
         )
         .optional()
         .map_err(|e| e.to_string())
+    }
+
+    // Structure lookups need only paths, not every waveform or subtitle.
+    pub fn asset_paths(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut query = conn
+            .prepare("SELECT rel_path FROM assets")
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())
     }
 
     pub fn list_assets(
@@ -334,32 +365,32 @@ impl IndexDb {
         let sql = match (q.is_some(), picked_only) {
             (true, true) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                        size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error
+                        size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
                  FROM assets
                  WHERE picked = 1 AND (LOWER(rel_path) LIKE ?1 OR LOWER(note) LIKE ?1)
                  ORDER BY rel_path ASC"
             }
             (true, false) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                        size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error
+                        size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
                  FROM assets
                  WHERE LOWER(rel_path) LIKE ?1 OR LOWER(note) LIKE ?1
                  ORDER BY rel_path ASC"
             }
             (false, true) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                        size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error
+                        size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
                  FROM assets
                  WHERE picked = 1
                  ORDER BY rel_path ASC"
             }
             (false, false) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                        size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error
+                        size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
                  FROM assets
                  ORDER BY rel_path ASC"
             }
@@ -416,8 +447,8 @@ impl IndexDb {
     fn get_asset_locked(conn: &Connection, id: &str) -> Result<Option<Asset>, String> {
         conn.query_row(
             "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
-                    size_bytes, mtime_ms, thumb_file, proxy_file, audio_file, waveform_json,
-                    canvas_x, canvas_y, picked, note, srt_text, error
+                    size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
+                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
              FROM assets WHERE id = ?1",
             params![id],
             Self::row_to_asset,
@@ -431,9 +462,9 @@ impl IndexDb {
         let status_str: String = row.get(4)?;
         let duration: Option<i64> = row.get(7)?;
         let size_bytes: i64 = row.get(9)?;
-        let wf_json: Option<String> = row.get(14)?;
+        let wf_json: Option<String> = row.get(13)?;
         let waveform = wf_json.and_then(|s| serde_json::from_str::<Vec<f32>>(&s).ok());
-        let picked_int: i64 = row.get(17)?;
+        let picked_int: i64 = row.get(16)?;
         Ok(Asset {
             id: row.get(0)?,
             rel_path: row.get(1)?,
@@ -447,15 +478,15 @@ impl IndexDb {
             size_bytes: size_bytes.max(0) as u64,
             mtime_ms: row.get(10)?,
             thumb_file: row.get(11)?,
-            proxy_file: row.get(12)?,
-            audio_file: row.get(13)?,
+            audio_file: row.get(12)?,
             waveform,
-            canvas_x: row.get(15)?,
-            canvas_y: row.get(16)?,
+            canvas_x: row.get(14)?,
+            canvas_y: row.get(15)?,
             picked: picked_int != 0,
-            note: row.get(18)?,
-            srt_text: row.get(19)?,
-            error: row.get(20)?,
+            reference_rejected: row.get(20)?,
+            note: row.get(17)?,
+            srt_text: row.get(18)?,
+            error: row.get(19)?,
         })
     }
 }

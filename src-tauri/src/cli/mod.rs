@@ -1,0 +1,684 @@
+mod args;
+use crate::{
+    bridge, edit, manifest, media,
+    models::{EpisodeInfo, ProjectStructure},
+    project::{self, act, check_revision, episode, find_asset, inside, revision},
+    worker::ProjectRuntime,
+};
+pub(crate) use args::Ui;
+use args::{
+    ActAction, AssetAction, AssetFolder, Bucket, CutAction, DescriptionAction, DocumentAction,
+    LibraryKind, SrtAction,
+};
+pub(crate) use args::{Action, Cli, MemoryAction};
+use clap::Parser;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub type Output = Result<Value, String>;
+
+pub fn run_cli() -> i32 {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) if e.use_stderr() && std::env::args_os().any(|s| s == "--json") => {
+            eprintln!(
+                "{}",
+                json!({"ok":false,"error":e.to_string(),"code":"usage"})
+            );
+            return 2;
+        }
+        Err(e) => {
+            let _ = e.print();
+            return e.exit_code();
+        }
+    };
+    match run(cli) {
+        Ok(data) => {
+            println!("{}", json!({"ok":true,"data":data}));
+            0
+        }
+        Err(error) => {
+            let conflict = error.starts_with("revision conflict") || error.starts_with("busy:");
+            eprintln!(
+                "{}",
+                json!({"ok":false,"code":if conflict {"conflict"}else{"command"},"error":error})
+            );
+            if conflict {
+                3
+            } else {
+                1
+            }
+        }
+    }
+}
+
+fn project_path(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let is_project = |p: &Path| {
+        [
+            ".mitty",
+            "episodes",
+            "acts",
+            "generations",
+            "assets/characters",
+            "assets/locations",
+            "assets/props",
+            "assets/environments",
+            "assets/scenes",
+        ]
+        .iter()
+        .any(|d| p.join(d).is_dir())
+    };
+    let path = match explicit {
+        Some(p) if p.is_dir() && is_project(p) => p,
+        Some(p) => {
+            return Err(format!(
+                "no Mitty project at {}. Use mitty init PATH first",
+                p.display()
+            ))
+        }
+        // Each act also has generations/ and each episode contains acts/.
+        // Favor a real project root before considering a legacy layout.
+        None => cwd
+            .ancestors()
+            .find(|p| p.join(".mitty").is_dir() || p.join("episodes").is_dir())
+            .or_else(|| {
+                cwd.ancestors().find(|p| {
+                    p.join("acts").is_dir()
+                        || p.join("assets/characters").is_dir()
+                        || p.join("assets/locations").is_dir()
+                        || p.join("assets/props").is_dir()
+                        || p.join("assets/environments").is_dir()
+                        || p.join("assets/scenes").is_dir()
+                })
+            })
+            .or_else(|| cwd.ancestors().find(|p| p.join("generations").is_dir()))
+            .ok_or("no enclosing Mitty project. Use --project PATH, --active or mitty init PATH")?,
+    };
+    canonical(path)
+}
+
+pub fn canonical(p: &Path) -> Result<PathBuf, String> {
+    dunce::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn absolute(p: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(p).map_err(|e| e.to_string())
+}
+
+fn run(mut cli: Cli) -> Output {
+    // Resolve stdin and host paths here, never relative to the editor's launch directory.
+    match &mut cli.action {
+        Action::Schema { commands } => return args::schema(commands),
+        Action::Init { path } => {
+            if cli.active || (cli.project.is_some() && path.is_some()) {
+                return Err("pass a single directory to init".into());
+            }
+            let root = absolute(
+                path.as_deref()
+                    .or(cli.project.as_deref())
+                    .unwrap_or(Path::new(".")),
+            )?;
+            project::init(&root)?;
+            let root = canonical(&root)?;
+            return Ok(
+                json!({"projectRoot":root,"structure":cli_structure(&manifest::discover_structure(&root,&[]))}),
+            );
+        }
+        Action::Import { files, .. } => {
+            for path in files {
+                *path = canonical(path)?;
+                if !path.is_file()
+                    || media::classify_media(path).is_none()
+                    || path
+                        .file_name()
+                        .is_none_or(|n| media::should_ignore_path(Path::new(n)))
+                {
+                    return Err(format!("not a supported media file: {}", path.display()));
+                }
+            }
+        }
+        Action::Memory(MemoryAction::Import { files, .. }) => {
+            for path in files {
+                *path = absolute(path)?;
+            }
+        }
+        Action::Memory(MemoryAction::Set { input, .. })
+        | Action::Bible(DocumentAction::Set(input))
+        | Action::Description(DescriptionAction::Document(DocumentAction::Set(input)))
+        | Action::Draft(DocumentAction::Set(input))
+        | Action::Srt(SrtAction::Set { input, .. }) => input.resolve()?,
+        Action::Cut {
+            command: CutAction::Export { output, .. },
+            ..
+        } => *output = absolute(output)?,
+        Action::Ui(Ui::Launch {
+            allow_terminal_input,
+        }) => {
+            let permission = *allow_terminal_input;
+            if cli.project.is_some() {
+                return Err("use ui launch, then ui open PATH".into());
+            }
+            return bridge::launch(&cli, permission);
+        }
+        Action::Ui(ui) => {
+            if let Ui::Open { path, .. } | Ui::Forget { path } = ui {
+                *path = absolute(path)?;
+            }
+            if let Some(p) = &cli.project {
+                cli.project = Some(canonical(p)?);
+            }
+            return bridge::call(&cli);
+        }
+        _ => {}
+    }
+    if cli.active {
+        return call_desktop(&cli);
+    }
+    let root = project_path(cli.project.as_deref())?;
+    cli.project = Some(root.clone());
+    let Some(lease) = ProjectRuntime::try_lease(&root)? else {
+        return call_desktop(&cli);
+    };
+    let rt = ProjectRuntime::open(root, None, lease)?;
+    tauri::async_runtime::block_on(execute(&rt, &cli, false))
+}
+
+fn call_desktop(cli: &Cli) -> Output {
+    let data = bridge::call(cli)?;
+    // Older desktop sessions silently ignore unknown flags on asset list.
+    // Never pass their unfiltered results on to a generator.
+    if matches!(
+        cli.action,
+        Action::Asset(AssetAction::List {
+            references: true,
+            ..
+        })
+    ) && !data.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .all(|a| a["referenceRejected"] == false && a["mediaKind"] == "image")
+    }) {
+        return Err("update and restart Mitty to filter reference images".into());
+    }
+    Ok(data)
+}
+
+impl Cli {
+    pub fn writes(&self) -> bool {
+        !matches!(
+            &self.action,
+            Action::Status
+                | Action::Memory(
+                    MemoryAction::List { .. }
+                        | MemoryAction::Get { .. }
+                        | MemoryAction::Reveal { .. }
+                )
+                | Action::Bible(DocumentAction::Get)
+                | Action::Description(
+                    DescriptionAction::List { .. }
+                        | DescriptionAction::Document(DocumentAction::Get)
+                )
+                | Action::Draft(DocumentAction::Get)
+                | Action::Srt(SrtAction::Get { .. })
+                | Action::Cut {
+                    command: CutAction::Show | CutAction::Export { .. },
+                    ..
+                }
+                | Action::Asset(AssetAction::List { .. } | AssetAction::Show { .. })
+                | Action::Character(Bucket::List)
+                | Action::Location(Bucket::List)
+                | Action::Prop(Bucket::List)
+                | Action::Library { .. }
+                | Action::Episode(Bucket::List)
+                | Action::Act(ActAction::Folder(Bucket::List))
+        )
+    }
+    pub fn rename_info(&self) -> Value {
+        if let Action::Memory(MemoryAction::Rename { old, new }) = &self.action {
+            return json!({"kind":"memory","old":old,"new":new});
+        }
+        let (kind, b) = match &self.action {
+            Action::Character(b) => ("character", b),
+            Action::Location(b) => ("location", b),
+            Action::Prop(b) => ("prop", b),
+            Action::Episode(b) => ("episode", b),
+            Action::Act(ActAction::Folder(b)) => ("act", b),
+            _ => return Value::Null,
+        };
+        if let Bucket::Rename { old, new } = b {
+            json!({"kind":kind,"old":old,"new":new,"episode":self.episode})
+        } else {
+            Value::Null
+        }
+    }
+}
+
+fn scope(cli: &Cli, s: &ProjectStructure) -> Result<(EpisodeInfo, String), String> {
+    let ep = episode(s, cli.episode.as_deref())?;
+    let act = act(&ep, cli.act.as_deref())?.to_owned();
+    Ok((ep, act))
+}
+
+// Keep the older JSON field available to agents while the UI uses one name.
+fn cli_structure(s: &ProjectStructure) -> Value {
+    let mut value = json!(s);
+    value["environments"] = json!(s.locations);
+    value
+}
+
+fn library(s: &ProjectStructure, query: &str, kind: Option<LibraryKind>) -> Value {
+    let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut groups = json!({});
+    for (category, key, names) in [
+        (LibraryKind::Character, "characters", &s.characters),
+        (LibraryKind::Location, "locations", &s.locations),
+        (LibraryKind::Prop, "props", &s.props),
+    ] {
+        let matches: Vec<_> = names
+            .iter()
+            .filter(|name| {
+                if kind.is_some_and(|k| k != category) {
+                    return false;
+                }
+                let lower = name.to_lowercase();
+                terms.iter().all(|term| lower.contains(term))
+            })
+            .collect();
+        groups[key] = json!(matches);
+    }
+    groups
+}
+
+fn bucket(
+    rt: &Arc<ProjectRuntime>,
+    cli: &Cli,
+    s: &ProjectStructure,
+    kind: &str,
+    b: &Bucket,
+) -> Output {
+    let ep = if kind == "act" {
+        Some(episode(s, cli.episode.as_deref())?)
+    } else {
+        None
+    };
+    let _guard = rt.edit_lock()?;
+    let result = match b {
+        Bucket::List => {
+            return Ok(match kind {
+                "episode" => json!(s.episodes),
+                "act" => json!(ep.unwrap().acts),
+                "character" => json!(s.characters),
+                "location" => json!(s.locations),
+                "prop" => json!(s.props),
+                _ => return Err(format!("unknown folder kind: {kind}")),
+            })
+        }
+        Bucket::Create { name } => {
+            project::check_name(name)?;
+            rt.create(kind, name, ep.as_ref())?
+        }
+        Bucket::Rename { old, new } => {
+            project::check_name(new)?;
+            rt.rename(kind, old, new, ep.as_ref())?;
+            rt.structure()?
+        }
+    };
+    Ok(cli_structure(&result))
+}
+
+fn import_dir(cli: &Cli, s: &ProjectStructure, folder: &AssetFolder) -> Result<String, String> {
+    if folder.specified() && (cli.act.is_some() || cli.episode.is_some()) {
+        return Err("choose a single destination: --act, --character, --location or --prop".into());
+    }
+    for (name, entries, dir, kind) in [
+        (&folder.character, &s.characters, "characters", "character"),
+        (&folder.location, &s.locations, "locations", "location"),
+        (&folder.prop, &s.props, "props", "prop"),
+    ] {
+        if let Some(name) = name {
+            if !entries.contains(name) {
+                return Err(format!("{kind} not found: {name}"));
+            }
+            return Ok(format!("assets/{dir}/{name}"));
+        }
+    }
+    if cli.act.is_some() || cli.episode.is_some() {
+        let (ep, a) = scope(cli, s)?;
+        return Ok(format!("{}/generations", project::act_dir(&ep, &a)));
+    }
+    Ok("generations".into())
+}
+
+fn list_scope(
+    cli: &Cli,
+    s: &ProjectStructure,
+    folder: &AssetFolder,
+    generations: bool,
+) -> Result<Vec<String>, String> {
+    if (folder.specified() || generations) && (cli.act.is_some() || cli.episode.is_some()) {
+        return Err("choose one asset scope".into());
+    }
+    if let Some(name) = &folder.character {
+        return Ok(vec![format!("assets/characters/{name}/")]);
+    }
+    if let Some(name) = &folder.location {
+        return Ok(project::LOCATION_ROOTS
+            .iter()
+            .map(|dir| format!("{dir}/{name}/"))
+            .collect());
+    }
+    if let Some(name) = &folder.prop {
+        return Ok(vec![format!("assets/props/{name}/")]);
+    }
+    if cli.act.is_some() {
+        let (ep, a) = scope(cli, s)?;
+        return Ok(vec![format!("{}/", project::act_dir(&ep, &a))]);
+    }
+    if let Some(id) = &cli.episode {
+        let ep = episode(s, Some(id))?;
+        return Ok(vec![if ep.implicit_root {
+            "acts/".into()
+        } else {
+            format!("episodes/{id}/")
+        }]);
+    }
+    Ok(vec![])
+}
+
+fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &AssetAction) -> Output {
+    let _guard = rt.edit_lock()?;
+    let items = rt.db.list_assets(None, false)?;
+    let key = match cmd {
+        AssetAction::List {
+            search,
+            kind,
+            picked,
+            references,
+            include_rejected,
+            folder,
+            generations,
+        } => {
+            if *references && (cli.act.is_some() || cli.episode.is_some()) {
+                return Err("use --character, --location or --prop to scope references".into());
+            }
+            let prefixes = list_scope(cli, s, folder, *generations)?;
+            let q = search.as_deref().unwrap_or("").trim().to_lowercase();
+            let result = items
+                .into_iter()
+                .filter(|a| {
+                    (!a.reference_rejected || (*include_rejected && !*references))
+                        && (!*references || project::is_library_image(&a.rel_path, a.media_kind))
+                        && (!*picked || a.picked)
+                        && kind.as_ref().is_none_or(|k| a.media_kind.as_str() == k)
+                        && (q.is_empty()
+                            || a.rel_path.to_lowercase().contains(&q)
+                            || a.note.to_lowercase().contains(&q))
+                        && (!*generations || project::is_unsorted(&a.rel_path))
+                        && (prefixes.is_empty()
+                            || prefixes.iter().any(|p| a.rel_path.starts_with(p)))
+                })
+                .map(|a| {
+                    json!({
+                        "id": a.id,
+                        "relPath": a.rel_path,
+                        "mediaKind": a.media_kind,
+                        "referenceRejected": a.reference_rejected,
+                        "picked": a.picked,
+                        "status": a.status,
+                        "durationMs": a.duration_ms,
+                        "note": a.note,
+                        "canvasX": a.canvas_x,
+                        "canvasY": a.canvas_y
+                    })
+                })
+                .collect();
+            return Ok(Value::Array(result));
+        }
+        AssetAction::Show { asset }
+        | AssetAction::Reject { asset }
+        | AssetAction::Restore { asset }
+        | AssetAction::Pick { asset }
+        | AssetAction::Unpick { asset }
+        | AssetAction::Move { asset, .. }
+        | AssetAction::Note { asset, .. }
+        | AssetAction::Archive { asset } => asset,
+    };
+    let a = find_asset(&items, key)?;
+    match cmd {
+        AssetAction::Show { .. } => Ok(json!(a)),
+        AssetAction::Reject { .. } | AssetAction::Restore { .. } => Ok(json!(
+            rt.set_reference_rejected(&a.id, matches!(cmd, AssetAction::Reject { .. }))?
+        )),
+        AssetAction::Pick { .. } | AssetAction::Unpick { .. } => Ok(json!(rt.update_editorial(
+            &a.id,
+            Some(matches!(cmd, AssetAction::Pick { .. })),
+            None
+        )?)),
+        AssetAction::Note { text, .. } => Ok(json!(rt.update_editorial(
+            &a.id,
+            None,
+            Some(text.clone())
+        )?)),
+        AssetAction::Move { x, y, .. } => {
+            if !x.is_finite() || !y.is_finite() {
+                return Err("coordinates must be finite".into());
+            }
+            rt.update_position(&a.id, x.round(), y.round())?;
+            Ok(json!(rt.db.get_by_rel_path(&a.rel_path)?))
+        }
+        AssetAction::Archive { .. } => {
+            let (ep, act) = scope(cli, s)?;
+            Ok(json!(rt.archive_to_act(
+                &a.id,
+                &ep.id,
+                ep.implicit_root,
+                &act
+            )?))
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn subtitles(rt: &ProjectRuntime, cmd: &SrtAction) -> Output {
+    let key = match cmd {
+        SrtAction::Get { asset }
+        | SrtAction::Set { asset, .. }
+        | SrtAction::Clear { asset, .. } => asset,
+    };
+    let items = rt.db.list_assets(None, false)?;
+    let asset = find_asset(&items, key)?;
+    let abs = inside(&rt.root, &asset.rel_path)?;
+    let path = manifest::sidecar_srt_path(&abs);
+    if path.is_symlink() {
+        return Err("symbolic link in subtitle path".into());
+    }
+    let duration =
+        if matches!(cmd, SrtAction::Set { auto: true, .. }) && asset.duration_ms.is_none() {
+            media::probe_media(&abs).await?.duration_ms
+        } else {
+            asset.duration_ms
+        };
+    let _guard = rt.edit_lock()?;
+    let old = manifest::read_text(&path)?;
+    let content = match cmd {
+        SrtAction::Get { .. } => old,
+        SrtAction::Set { input, auto, .. } => {
+            check_revision(&old, input.expect.as_deref())?;
+            let value = if *auto {
+                edit::auto_srt(input.value()?, duration)
+            } else {
+                input.value()?.trim().to_string()
+            };
+            rt.save_asset_srt(&asset.id, &value)?;
+            value
+        }
+        SrtAction::Clear { expect, .. } => {
+            check_revision(&old, expect.as_deref())?;
+            rt.save_asset_srt(&asset.id, "")?;
+            String::new()
+        }
+    };
+    Ok(json!({"assetId":asset.id,"content":content,"revision":revision(&content)}))
+}
+
+async fn cut(
+    rt: &ProjectRuntime,
+    ep: &EpisodeInfo,
+    cmd: &CutAction,
+    expect: Option<&str>,
+    scope: Option<crate::sequence::Scope>,
+    act: Option<&str>,
+) -> Output {
+    rt.check_episode(&ep.id, ep.implicit_root)?;
+    let target = crate::sequence::Target::new(ep, scope, act)?;
+    let cut = match cmd {
+        CutAction::Edit(edit) => {
+            let assets = rt.edit_assets(ep, &target, edit).await?;
+            rt.edit_cut(ep, &target, edit, &assets, expect)?.cut
+        }
+        CutAction::Show | CutAction::Export { .. } => {
+            let _guard = rt.edit_lock()?;
+            let value = target.read(&rt.root, ep)?;
+            check_revision(&value, expect)?;
+            value
+        }
+    };
+    let (scope_name, act_name) = match &target {
+        crate::sequence::Target::Act(name) => ("act", Some(name)),
+        crate::sequence::Target::Original => ("original", None),
+        crate::sequence::Target::Episode => ("episode", None),
+    };
+    if let CutAction::Export {
+        output,
+        force,
+        subtitles,
+    } = cmd
+    {
+        let path = media::export_master(&rt.root, &cut, output, *force, *subtitles).await?;
+        return Ok(
+            json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":revision(&cut)}),
+        );
+    }
+    let subtitles = crate::subtitles::effective(&rt.root, &cut);
+    let mut result = json!({"episode":ep.id,"scope":scope_name,"act":act_name,
+        "revision":revision(&cut),"cut":cut});
+    if cut.subtitles.is_some() || !subtitles.cues.is_empty() {
+        result["subtitles"] = json!(subtitles);
+    }
+    Ok(result)
+}
+
+/// Open and closed projects use the same dispatcher. A one-shot inspection does
+/// not run hundreds of transcodes. Explicit indexing waits for each job.
+pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output {
+    let needs_assets = matches!(
+        cli.action,
+        Action::Asset(_)
+            | Action::Srt(_)
+            | Action::Status
+            | Action::Index
+            | Action::Character(Bucket::Rename { .. })
+            | Action::Location(Bucket::Rename { .. })
+            | Action::Prop(Bucket::Rename { .. })
+            | Action::Act(ActAction::Folder(Bucket::Rename { .. }))
+            | Action::Episode(Bucket::Rename { .. } | Bucket::Create { .. })
+    ) || matches!(&cli.action, Action::Cut { command: CutAction::Edit(edit), .. } if edit.needs_assets());
+    let index = matches!(cli.action, Action::Index);
+    if index || (needs_assets && !live) {
+        let jobs = {
+            let _guard = rt.edit_lock()?;
+            rt.full_scan(index)?
+        };
+        for job in jobs {
+            job.await.map_err(|e| e.to_string())?;
+        }
+    }
+    let s = rt.structure()?;
+    match &cli.action {
+        Action::Status | Action::Index => {
+            let errors = rt
+                .db
+                .list_assets(None, false)?
+                .into_iter()
+                .filter(|a| a.error.is_some())
+                .map(|a| json!({"relPath":a.rel_path,"error":a.error}))
+                .collect::<Vec<_>>();
+            Ok(
+                json!({"projectRoot":rt.root,"structure":cli_structure(&s),"stats":rt.stats(),"errors":errors}),
+            )
+        }
+        Action::Character(b) => bucket(rt, cli, &s, "character", b),
+        Action::Location(b) => bucket(rt, cli, &s, "location", b),
+        Action::Prop(b) => bucket(rt, cli, &s, "prop", b),
+        Action::Library { query, kind } => Ok(library(&s, query, *kind)),
+        Action::Episode(b) => bucket(rt, cli, &s, "episode", b),
+        Action::Act(ActAction::Folder(b)) => bucket(rt, cli, &s, "act", b),
+        Action::Act(ActAction::Order { names }) => {
+            let ep = episode(&s, cli.episode.as_deref())?;
+            Ok(cli_structure(&rt.order_acts(&ep.id, names, None)?))
+        }
+        Action::Import { files, folder } => {
+            let _guard = rt.edit_lock()?;
+            let target = import_dir(cli, &s, folder)?;
+            let paths = project::import(&rt.root, &target, files)?;
+            rt.full_scan(live)?;
+            let result = paths
+                .iter()
+                .map(|rel| json!({"id":crate::models::asset_id_for_rel_path(rel),"relPath":rel}))
+                .collect::<Vec<_>>();
+            Ok(json!(result))
+        }
+        Action::Asset(cmd) => assets(rt, cli, &s, cmd),
+        Action::Memory(cmd) => rt.memory(cmd),
+        Action::Description(DescriptionAction::List { offset }) => {
+            if cli.act.is_some() {
+                return Err("use description get -a ACT for a single act".into());
+            }
+            let _guard = rt.edit_lock()?;
+            crate::descriptions::list(&rt.root, &s, cli.episode.as_deref(), *offset)
+        }
+        Action::Bible(cmd) | Action::Description(DescriptionAction::Document(cmd)) => {
+            let path = if matches!(cli.action, Action::Bible(_)) {
+                crate::notes::LEGACY.to_owned()
+            } else {
+                let ep = episode(&s, cli.episode.as_deref())?;
+                crate::descriptions::key(&ep, cli.act.as_deref())?
+            };
+            rt.memory(&match cmd {
+                DocumentAction::Get => MemoryAction::Get { path },
+                DocumentAction::Set(input) => MemoryAction::Set {
+                    path,
+                    input: input.clone(),
+                },
+            })
+        }
+        Action::Draft(cmd) => {
+            let (ep, act) = scope(cli, &s)?;
+            let (text, expect) = match cmd {
+                DocumentAction::Get => (None, None),
+                DocumentAction::Set(input) => (Some(input.value()?), input.expect.as_deref()),
+            };
+            let content = rt.draft(&ep, &act, text, expect)?;
+            Ok(json!({"episode":ep.id,"act":act,"content":content,"revision":revision(&content)}))
+        }
+        Action::Srt(cmd) => subtitles(rt, cmd).await,
+        Action::Cut {
+            command,
+            expect,
+            scope,
+        } => {
+            cut(
+                rt,
+                &episode(&s, cli.episode.as_deref())?,
+                command,
+                expect.as_deref(),
+                *scope,
+                cli.act.as_deref(),
+            )
+            .await
+        }
+        _ => Err("not a project operation".into()),
+    }
+}

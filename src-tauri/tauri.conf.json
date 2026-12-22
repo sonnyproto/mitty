@@ -30,8 +30,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": ["fonts/OFL.txt"],
     "icon": [
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.ico"
     ]
   }
 }

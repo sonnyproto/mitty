@@ -1,3 +1,4 @@
+use crate::cut_history::CutHistory;
 use crate::db::IndexDb;
 use crate::manifest;
 use crate::media;
@@ -11,7 +12,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, Semaphore};
 use walkdir::WalkDir;
@@ -22,64 +22,128 @@ const GRID_STEP_Y: f64 = 236.0;
 const GRID_ORIGIN_X: f64 = 56.0;
 const GRID_ORIGIN_Y: f64 = 48.0;
 
+type Jobs = std::collections::HashMap<(String, i64, u64), tokio::sync::watch::Receiver<()>>;
+
+// Keep valid thumbnails from older indexes. New video thumbnails also
+// distinguish replacements that preserve the modification time.
+fn thumbnail_name(
+    id: &str,
+    mtime_ms: i64,
+    size_bytes: u64,
+    kind: MediaKind,
+    indexed: Option<&str>,
+) -> String {
+    let legacy = format!("{id}_{mtime_ms}.jpg");
+    if kind == MediaKind::Video && indexed != Some(legacy.as_str()) {
+        format!("{id}_{mtime_ms}_{size_bytes}.jpg")
+    } else {
+        legacy
+    }
+}
+
 pub struct ProjectRuntime {
+    processing: Mutex<Jobs>,
     pub root: PathBuf,
     pub db: Arc<IndexDb>,
     pub manifest: Arc<Mutex<BoardManifest>>,
     last_manifest_hash: Arc<Mutex<Option<String>>>,
-    _watcher: ProjectWatcher,
+    _watcher: Mutex<Option<ProjectWatcher>>,
+    documents: Mutex<CutHistory>,
+    app: Option<AppHandle>,
+    lease: Mutex<Option<std::fs::File>>,
     cancelled: Arc<AtomicBool>,
-    thumb_sem: Arc<Semaphore>,
-    proxy_sem: Arc<Semaphore>,
+    media_sem: Semaphore,
 }
 
 impl ProjectRuntime {
-    pub fn start(root: PathBuf, app: AppHandle) -> Result<Arc<Self>, String> {
-        manifest::ensure_project_dirs(&root)?;
-        let db = Arc::new(IndexDb::open(&manifest::index_db_path(&root))?);
-        let board = manifest::load_manifest(&root);
-        let initial_hash = manifest::hash_manifest_file(&root);
+    /// Keep one editor per project. Other processes route commands to the owner.
+    pub fn try_lease(root: &Path) -> Result<Option<std::fs::File>, String> {
+        crate::project::check_private_dirs(root)?;
+        manifest::ensure_project_dirs(root)?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(manifest::mitty_dir(root).join("editor.lock"))
+            .map_err(|e| e.to_string())?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("project lock: {e}")),
+        }
+    }
 
+    pub fn start(root: PathBuf, app: AppHandle) -> Result<Arc<Self>, String> {
+        let lease = Self::try_lease(&root)?.ok_or("project is already open in another editor")?;
+        Self::open(root, Some(app), lease)
+    }
+
+    pub fn open(
+        root: PathBuf,
+        app: Option<AppHandle>,
+        lease: std::fs::File,
+    ) -> Result<Arc<Self>, String> {
+        let board = manifest::read_manifest(&root)?;
+        let db = Arc::new(IndexDb::open(&manifest::index_db_path(&root))?);
+        let initial_hash = manifest::hash_manifest_file(&root);
         let (watch_tx, mut watch_rx) = mpsc::unbounded_channel::<WatchSignal>();
-        let watcher = ProjectWatcher::start(root.clone(), watch_tx)?;
+        let watcher = if app.is_some() {
+            Some(ProjectWatcher::start(root.clone(), watch_tx)?)
+        } else {
+            None
+        };
 
         let runtime = Arc::new(Self {
-            root: root.clone(),
+            root,
             db,
+            app: app.clone(),
+            documents: Mutex::new(CutHistory::default()),
+            processing: Mutex::new(Jobs::new()),
+            lease: Mutex::new(Some(lease)),
             manifest: Arc::new(Mutex::new(board)),
             last_manifest_hash: Arc::new(Mutex::new(initial_hash)),
-            _watcher: watcher,
+            _watcher: Mutex::new(watcher),
             cancelled: Arc::new(AtomicBool::new(false)),
-            thumb_sem: Arc::new(Semaphore::new(4)),
-            proxy_sem: Arc::new(Semaphore::new(2)),
+            media_sem: Semaphore::new(4),
         });
 
-        runtime.full_scan(&app)?;
-
-        let rt_watch = runtime.clone();
-        let app_watch = app.clone();
+        let Some(app_watch) = app else {
+            return Ok(runtime);
+        };
+        runtime.full_scan(true)?;
+        let weak = Arc::downgrade(&runtime);
         tauri::async_runtime::spawn(async move {
             while let Some(signal) = watch_rx.recv().await {
+                let Some(rt_watch) = weak.upgrade() else {
+                    break;
+                };
                 if rt_watch.cancelled.load(Ordering::Relaxed) {
                     break;
                 }
+                let Ok(_guard) = rt_watch.documents.lock() else {
+                    break;
+                };
                 match signal {
-                    WatchSignal::MediaChanged(abs_path) => {
+                    WatchSignal::Media(abs_path) => {
                         rt_watch.handle_media_path(abs_path, &app_watch);
                     }
-                    WatchSignal::SrtChanged(srt_path) => {
+                    WatchSignal::Srt(srt_path) => {
                         rt_watch.handle_srt_path(srt_path, &app_watch);
                     }
-                    WatchSignal::BoardManifestChanged => {
-                        rt_watch.handle_external_manifest_change(&app_watch);
+                    WatchSignal::BoardManifest => {
+                        let _ = rt_watch.refresh_board();
                     }
-                    WatchSignal::CutManifestChanged => {
+                    WatchSignal::CutManifest => {
                         let _ = app_watch.emit("mitty:cut-changed", ());
                     }
-                    WatchSignal::DraftChanged => {
+                    WatchSignal::Memory => {
+                        let _ = app_watch.emit("mitty:memory-changed", &rt_watch.root);
+                    }
+                    WatchSignal::Draft => {
                         let _ = app_watch.emit("mitty:draft-changed", ());
                     }
-                    WatchSignal::StructureChanged => {
+                    WatchSignal::Structure => {
                         if let Ok(structure) = rt_watch.structure() {
                             let _ = app_watch.emit("mitty:structure-updated", structure);
                         }
@@ -87,19 +151,36 @@ impl ProjectRuntime {
                 }
             }
         });
-
         Ok(runtime)
+    }
+
+    pub fn emit<T: serde::Serialize + Clone>(&self, name: &str, payload: T) {
+        if let Some(app) = &self.app {
+            if !self.cancelled.load(Ordering::Relaxed) {
+                let _ = app.emit(name, payload);
+            }
+        }
     }
 
     pub fn shutdown(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        if let Some(app) = &self.app {
+            crate::bridge::unregister(app, &self.root);
+        }
+        if let Ok(mut g) = self._watcher.lock() {
+            g.take();
+        }
+        // A CLI write that passed the cancellation check must finish before
+        // another process can acquire the lease.
+        let _guard = self.documents.lock();
+        if let Ok(mut g) = self.lease.lock() {
+            g.take();
+        }
     }
 
     pub fn stats(&self) -> PipelineStats {
-        let (total, ready, thumb_ready, pending, errored) = self
-            .db
-            .counts()
-            .unwrap_or((0, 0, 0, 0, 0));
+        let (total, ready, thumb_ready, pending, errored) =
+            self.db.counts().unwrap_or((0, 0, 0, 0, 0));
         PipelineStats {
             total,
             ready,
@@ -108,14 +189,15 @@ impl ProjectRuntime {
             errored,
             rss_mb: current_process_rss_mb(),
             project_root: Some(self.root.to_string_lossy().to_string()),
-            watching: !self.cancelled.load(Ordering::Relaxed),
+            watching: self.app.is_some() && !self.cancelled.load(Ordering::Relaxed),
         }
     }
 
     pub fn structure(&self) -> Result<ProjectStructure, String> {
-        let assets = self.db.list_assets(None, false)?;
-        let rels: Vec<String> = assets.into_iter().map(|a| a.rel_path).collect();
-        Ok(manifest::discover_structure(&self.root, &rels))
+        Ok(manifest::discover_structure(
+            &self.root,
+            &self.db.asset_paths()?,
+        ))
     }
 
     pub fn snapshot(&self) -> Result<ProjectSnapshot, String> {
@@ -130,44 +212,48 @@ impl ProjectRuntime {
         })
     }
 
-    fn persist_manifest(&self) -> Result<(), String> {
-        let manifest_guard = self.manifest.lock().map_err(|e| e.to_string())?;
-        let hash = manifest::save_manifest(&self.root, &manifest_guard)?;
-        drop(manifest_guard);
-        if let Ok(mut h) = self.last_manifest_hash.lock() {
-            *h = Some(hash);
+    pub fn edit_lock(&self) -> Result<std::sync::MutexGuard<'_, CutHistory>, String> {
+        let guard = self.documents.lock().map_err(|e| e.to_string())?;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err("busy: project closed".into());
+        }
+        self.refresh_board()?;
+        Ok(guard)
+    }
+
+    fn refresh_board(&self) -> Result<(), String> {
+        let hash = manifest::hash_manifest_file(&self.root);
+        if *self.last_manifest_hash.lock().map_err(|e| e.to_string())? == hash {
+            return Ok(());
+        }
+        let board = manifest::read_manifest(&self.root)?;
+        self.db.sync_from_manifest(&board)?;
+        *self.manifest.lock().map_err(|e| e.to_string())? = board;
+        *self.last_manifest_hash.lock().map_err(|e| e.to_string())? = hash;
+        self.emit("mitty:board-reloaded", self.db.list_assets(None, false)?);
+        Ok(())
+    }
+
+    fn check_board_revision(&self) -> Result<(), String> {
+        if manifest::hash_manifest_file(&self.root)
+            != *self.last_manifest_hash.lock().map_err(|e| e.to_string())?
+        {
+            self.refresh_board()?;
+            return Err("revision conflict: board changed during the edit".into());
         }
         Ok(())
     }
 
-    fn handle_external_manifest_change(&self, app: &AppHandle) {
-        let current_hash = manifest::hash_manifest_file(&self.root);
-        let is_self_write = self
-            .last_manifest_hash
-            .lock()
-            .ok()
-            .map(|h| *h == current_hash)
-            .unwrap_or(false);
-        if is_self_write {
-            return;
-        }
-
-        let reloaded = manifest::load_manifest(&self.root);
-        if self.db.sync_from_manifest(&reloaded).is_ok() {
-            if let Ok(mut guard) = self.manifest.lock() {
-                *guard = reloaded;
-            }
-            if let Ok(mut h) = self.last_manifest_hash.lock() {
-                *h = current_hash;
-            }
-            if let Ok(assets) = self.db.list_assets(None, false) {
-                let _ = app.emit("mitty:board-reloaded", assets);
-            }
-        }
+    fn persist_manifest(&self) -> Result<(), String> {
+        self.check_board_revision()?;
+        let guard = self.manifest.lock().map_err(|e| e.to_string())?;
+        let hash = manifest::save_manifest(&self.root, &guard)?;
+        *self.last_manifest_hash.lock().map_err(|e| e.to_string())? = Some(hash);
+        Ok(())
     }
 
     /// Computes initial contact-sheet grid position scoped per folder bucket
-    /// so each Character / Environment / Act starts neatly at top-left!
+    /// so each character, location, prop or act starts neatly at top-left!
     fn next_grid_position(manifest: &BoardManifest, rel_path: &str) -> (f64, f64) {
         let bucket = rel_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
         let idx = manifest
@@ -192,7 +278,11 @@ impl ProjectRuntime {
         Some(parts.join("/"))
     }
 
-    pub fn full_scan(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+    pub fn full_scan(
+        self: &Arc<Self>,
+        process: bool,
+    ) -> Result<Vec<tauri::async_runtime::JoinHandle<()>>, String> {
+        let mut jobs = vec![];
         let mut discovered_rel_paths = HashSet::new();
         let mut to_process: Vec<(Asset, PathBuf)> = Vec::new();
         let mut manifest_dirty = false;
@@ -223,7 +313,7 @@ impl ProjectRuntime {
             };
             discovered_rel_paths.insert(rel_path.clone());
             if let Some((asset, needs_work, added_editorial)) =
-                self.register_file(&abs_path, &rel_path)?
+                self.register_file(&abs_path, &rel_path, process)?
             {
                 if added_editorial {
                     manifest_dirty = true;
@@ -236,26 +326,30 @@ impl ProjectRuntime {
 
         let removed = self.db.prune_missing(&discovered_rel_paths)?;
         for id in removed {
-            let _ = app.emit("mitty:asset-removed", id);
+            self.emit("mitty:asset-removed", id);
         }
 
         if manifest_dirty {
-            let _ = self.persist_manifest();
+            self.persist_manifest()?;
         }
-
-        for (asset, abs_path) in to_process {
-            self.enqueue_processing(asset, abs_path, app.clone());
+        if process {
+            for (asset, abs_path) in to_process {
+                jobs.push(self.enqueue_processing(asset, abs_path));
+            }
         }
-
-        let _ = app.emit("mitty:stats", self.stats());
-        Ok(())
+        self.emit("mitty:stats", self.stats());
+        Ok(jobs)
     }
 
     fn register_file(
         &self,
         abs_path: &Path,
         rel_path: &str,
+        retry_errors: bool,
     ) -> Result<Option<(Asset, bool, bool)>, String> {
+        if abs_path.is_symlink() {
+            return Ok(None);
+        }
         let Some(kind) = media::classify_media(abs_path) else {
             return Ok(None);
         };
@@ -267,12 +361,7 @@ impl ProjectRuntime {
         }
 
         let size_bytes = meta.len();
-        let mtime_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let mtime_ms = media::mtime_ms(&meta);
 
         let id = asset_id_for_rel_path(rel_path);
         let name = abs_path
@@ -291,25 +380,29 @@ impl ProjectRuntime {
                     y,
                     picked: false,
                     note: String::new(),
+                    ..AssetEditorial::default()
                 };
                 guard.assets.insert(rel_path.to_string(), ed.clone());
                 (ed, true)
             }
         };
 
-        let expected_thumb = format!("{id}_{mtime_ms}.jpg");
-        let expected_proxy = format!("{id}_{mtime_ms}.mp4");
+        let existing = self
+            .db
+            .get_by_rel_path(rel_path)?
+            .filter(|a| a.mtime_ms == mtime_ms && a.size_bytes == size_bytes);
+        let expected_thumb = thumbnail_name(
+            &id,
+            mtime_ms,
+            size_bytes,
+            kind,
+            existing.as_ref().and_then(|a| a.thumb_file.as_deref()),
+        );
         let expected_audio = format!("{id}_{mtime_ms}.m4a");
 
         let thumb_exists = kind != MediaKind::Audio
             && manifest::thumbs_dir(&self.root)
                 .join(&expected_thumb)
-                .metadata()
-                .map(|m| m.len() > 0)
-                .unwrap_or(false);
-        let proxy_exists = kind == MediaKind::Video
-            && manifest::proxies_dir(&self.root)
-                .join(&expected_proxy)
                 .metadata()
                 .map(|m| m.len() > 0)
                 .unwrap_or(false);
@@ -322,25 +415,43 @@ impl ProjectRuntime {
 
         let srt_text = manifest::load_sidecar_srt(abs_path);
 
-        if let Some(existing) = self.db.get_by_rel_path(rel_path)? {
+        if let Some(mut existing) = existing {
+            if self
+                .processing
+                .lock()
+                .map_err(|e| e.to_string())?
+                .contains_key(&(id.clone(), mtime_ms, size_bytes))
+            {
+                return Ok(Some((existing, true, added_editorial)));
+            }
             let cache_ok = match kind {
-                MediaKind::Image => thumb_exists,
-                MediaKind::Video => thumb_exists && proxy_exists,
+                MediaKind::Image | MediaKind::Video => thumb_exists,
                 MediaKind::Audio => audio_exists && existing.waveform.is_some(),
             };
-            if existing.mtime_ms == mtime_ms
-                && existing.size_bytes == size_bytes
-                && existing.status == AssetStatus::Ready
-                && existing.srt_text == srt_text
-                && cache_ok
+            if (existing.status == AssetStatus::Ready && cache_ok)
+                || (!retry_errors && existing.status == AssetStatus::Error)
             {
+                if existing.picked != editorial.picked
+                    || existing.reference_rejected != editorial.reference_rejected
+                    || existing.note != editorial.note
+                    || existing.canvas_x != editorial.x
+                    || existing.canvas_y != editorial.y
+                    || existing.srt_text != srt_text
+                {
+                    existing.picked = editorial.picked;
+                    existing.reference_rejected = editorial.reference_rejected;
+                    existing.note = editorial.note;
+                    existing.canvas_x = editorial.x;
+                    existing.canvas_y = editorial.y;
+                    existing.srt_text = srt_text;
+                    self.db.upsert_discovered(&existing)?;
+                }
                 return Ok(Some((existing, false, added_editorial)));
             }
         }
 
         let initial_status = match kind {
-            MediaKind::Image if thumb_exists => AssetStatus::ThumbReady,
-            MediaKind::Video if thumb_exists => AssetStatus::ThumbReady,
+            MediaKind::Image | MediaKind::Video if thumb_exists => AssetStatus::ThumbReady,
             MediaKind::Audio if audio_exists => AssetStatus::ThumbReady,
             _ => AssetStatus::Pending,
         };
@@ -362,11 +473,6 @@ impl ProjectRuntime {
             } else {
                 None
             },
-            proxy_file: if proxy_exists {
-                Some(expected_proxy)
-            } else {
-                None
-            },
             audio_file: if audio_exists {
                 Some(expected_audio)
             } else {
@@ -376,6 +482,7 @@ impl ProjectRuntime {
             canvas_x: editorial.x,
             canvas_y: editorial.y,
             picked: editorial.picked,
+            reference_rejected: editorial.reference_rejected,
             note: editorial.note,
             srt_text,
             error: None,
@@ -386,9 +493,15 @@ impl ProjectRuntime {
     }
 
     fn handle_srt_path(&self, srt_path: PathBuf, app: &AppHandle) {
-        let Some(parent) = srt_path.parent() else { return };
-        let Some(stem) = srt_path.file_stem() else { return };
-        let Ok(assets) = self.db.list_assets(None, false) else { return };
+        let Some(parent) = srt_path.parent() else {
+            return;
+        };
+        let Some(stem) = srt_path.file_stem() else {
+            return;
+        };
+        let Ok(assets) = self.db.list_assets(None, false) else {
+            return;
+        };
         let srt_text = if srt_path.exists() {
             manifest::load_sidecar_srt(&srt_path)
         } else {
@@ -409,7 +522,10 @@ impl ProjectRuntime {
         let Some(asset) = assets.into_iter().find(|a| a.id == id) else {
             return Err("asset not found".to_string());
         };
-        let abs = self.root.join(&asset.rel_path);
+        let abs = crate::project::inside(&self.root, &asset.rel_path)?;
+        if manifest::sidecar_srt_path(&abs).is_symlink() {
+            return Err("symbolic link in subtitle path".into());
+        }
         let saved = manifest::save_sidecar_srt(&abs, srt_content)?;
         self.db
             .update_srt(id, saved.as_deref())?
@@ -433,7 +549,7 @@ impl ProjectRuntime {
         }
 
         if let Ok(Some((asset, needs_work, added_editorial))) =
-            self.register_file(&abs_path, &rel_path)
+            self.register_file(&abs_path, &rel_path, true)
         {
             if added_editorial {
                 let _ = self.persist_manifest();
@@ -444,123 +560,99 @@ impl ProjectRuntime {
                 let _ = app.emit("mitty:structure-updated", structure);
             }
             if needs_work {
-                self.enqueue_processing(asset, abs_path, app.clone());
+                drop(self.enqueue_processing(asset, abs_path));
             }
         }
     }
 
-    fn enqueue_processing(self: &Arc<Self>, asset: Asset, abs_path: PathBuf, app: AppHandle) {
+    fn enqueue_processing(
+        self: &Arc<Self>,
+        asset: Asset,
+        abs_path: PathBuf,
+    ) -> tauri::async_runtime::JoinHandle<()> {
+        // Imports, rescans and watcher events may all observe the same take.
+        // Share its job so concurrent scans never race to write a thumbnail.
+        let key = (asset.id.clone(), asset.mtime_ms, asset.size_bytes);
+        let (done, progress) = tokio::sync::watch::channel(());
+        {
+            let mut active = self.processing.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut existing) = active.get(&key).cloned() {
+                return tauri::async_runtime::spawn(async move {
+                    let _ = existing.changed().await;
+                });
+            }
+            active.insert(key.clone(), progress);
+        }
         let rt = self.clone();
         tauri::async_runtime::spawn(async move {
-            if rt.cancelled.load(Ordering::Relaxed) {
-                return;
+            rt.process_asset(&asset, &abs_path).await;
+            rt.processing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            drop(done);
+        })
+    }
+
+    async fn process_asset(&self, asset: &Asset, abs_path: &Path) {
+        let Ok(_permit) = self.media_sem.acquire().await else {
+            return;
+        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let probe = media::probe_media(abs_path).await.unwrap_or_default();
+        let (thumb_file, audio_file, result) = match asset.media_kind {
+            MediaKind::Audio => {
+                let name = format!("{}_{}.m4a", asset.id, asset.mtime_ms);
+                let dst = manifest::audio_cache_dir(&self.root).join(&name);
+                let result = media::generate_audio_proxy(abs_path, &dst).await;
+                (None, Some(name), result)
             }
-
-            // Stage 1: Probe + Fast Preview (Thumb for image/video, M4A+Waveform for audio)
-            let stage1 = {
-                let Ok(_permit) = rt.thumb_sem.acquire().await else {
-                    return;
-                };
-                if rt.cancelled.load(Ordering::Relaxed) {
-                    return;
-                }
-                let probe = media::probe_media(&abs_path).await.unwrap_or_default();
-
-                match asset.media_kind {
-                    MediaKind::Audio => {
-                        let audio_filename = format!("{}_{}.m4a", asset.id, asset.mtime_ms);
-                        let audio_dst = manifest::audio_cache_dir(&rt.root).join(&audio_filename);
-                        let res = media::generate_audio_proxy(&abs_path, &audio_dst).await;
-                        let wf = media::extract_waveform(&abs_path, 48).await;
-                        (probe, None, Some(audio_filename), wf, res)
-                    }
-                    MediaKind::Image | MediaKind::Video => {
-                        let thumb_filename = format!("{}_{}.jpg", asset.id, asset.mtime_ms);
-                        let thumb_dst = manifest::thumbs_dir(&rt.root).join(&thumb_filename);
-                        let res = media::generate_thumbnail(
-                            &abs_path,
-                            &thumb_dst,
-                            asset.media_kind,
-                            probe.duration_ms,
-                        )
+            MediaKind::Image | MediaKind::Video => {
+                let name = thumbnail_name(
+                    &asset.id,
+                    asset.mtime_ms,
+                    asset.size_bytes,
+                    asset.media_kind,
+                    asset.thumb_file.as_deref(),
+                );
+                let dst = manifest::thumbs_dir(&self.root).join(&name);
+                let result =
+                    media::generate_thumbnail(abs_path, &dst, asset.media_kind, probe.duration_ms)
                         .await;
-                        (probe, Some(thumb_filename), None, None, res)
-                    }
-                }
-            };
-
-            let (probe, thumb_file, audio_file, waveform, stage1_res) = stage1;
-            match stage1_res {
-                Ok(()) => {
-                    let next_status = match asset.media_kind {
-                        MediaKind::Image | MediaKind::Audio => AssetStatus::Ready,
-                        MediaKind::Video => AssetStatus::ThumbReady,
-                    };
-                    if let Ok(Some(updated)) = rt.db.update_stage_one(
-                        &asset.id,
-                        probe.width,
-                        probe.height,
-                        probe.duration_ms,
-                        probe.fps,
-                        thumb_file.as_deref(),
-                        audio_file.as_deref(),
-                        waveform.as_deref(),
-                        next_status,
-                    ) {
-                        let _ = app.emit("mitty:asset-updated", &updated);
-                        let _ = app.emit("mitty:stats", rt.stats());
-                    }
-                }
-                Err(err) => {
-                    if let Ok(Some(updated)) = rt.db.update_error(&asset.id, &err) {
-                        let _ = app.emit("mitty:asset-updated", &updated);
-                        let _ = app.emit("mitty:stats", rt.stats());
-                    }
-                    return;
-                }
+                (Some(name), None, result)
             }
+        };
 
-            // Stage 2: Video 540p fast-seek proxy + optional audio waveform
-            if asset.media_kind == MediaKind::Video && !rt.cancelled.load(Ordering::Relaxed) {
-                let proxy_filename = format!("{}_{}.mp4", asset.id, asset.mtime_ms);
-                let proxy_dst = manifest::proxies_dir(&rt.root).join(&proxy_filename);
-
-                let (proxy_res, video_wf) = {
-                    let Ok(_permit) = rt.proxy_sem.acquire().await else {
-                        return;
-                    };
-                    if rt.cancelled.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let res = media::generate_proxy(&abs_path, &proxy_dst).await;
-                    let wf = if probe.has_audio {
-                        media::extract_waveform(&proxy_dst, 48).await
-                    } else {
-                        None
-                    };
-                    (res, wf)
-                };
-
-                match proxy_res {
-                    Ok(()) => {
-                        if let Ok(Some(updated)) = rt.db.update_proxy_ready(
-                            &asset.id,
-                            &proxy_filename,
-                            video_wf.as_deref(),
-                        ) {
-                            let _ = app.emit("mitty:asset-updated", &updated);
-                            let _ = app.emit("mitty:stats", rt.stats());
-                        }
-                    }
-                    Err(err) => {
-                        if let Ok(Some(updated)) = rt.db.update_error(&asset.id, &err) {
-                            let _ = app.emit("mitty:asset-updated", &updated);
-                            let _ = app.emit("mitty:stats", rt.stats());
-                        }
-                    }
-                }
-            }
-        });
+        // A video is playable directly from discovery. Only analyze its source
+        // audio when present. Neither waveform nor thumbnail is a playback source.
+        let waveform = if result.is_ok()
+            && (asset.media_kind == MediaKind::Audio
+                || (asset.media_kind == MediaKind::Video && probe.has_audio))
+        {
+            media::extract_waveform(abs_path, 48).await
+        } else {
+            None
+        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        let update = match result {
+            Ok(()) => self.db.update_ready(
+                asset,
+                &probe,
+                thumb_file.as_deref(),
+                audio_file.as_deref(),
+                waveform.as_deref(),
+            ),
+            Err(err) => self.db.update_error(asset, &err),
+        };
+        if let Ok(Some(updated)) = update {
+            self.emit("mitty:asset-updated", &updated);
+            self.emit("mitty:stats", self.stats());
+        }
     }
 
     pub fn update_position(&self, id: &str, x: f64, y: f64) -> Result<(), String> {
@@ -596,22 +688,146 @@ impl ProjectRuntime {
         Ok(asset)
     }
 
+    /// Call with the project edit lock held. Commit the board first, so a
+    /// failed restore can never expose a rejected image to a generation job.
+    pub fn set_reference_rejected(&self, id: &str, rejected: bool) -> Result<Asset, String> {
+        let asset = self.db.get_asset(id)?.ok_or("asset not found")?;
+        if !crate::project::is_library_image(&asset.rel_path, asset.media_kind) {
+            return Err("choose an image in Characters, Locations or Props".into());
+        }
+        if asset.reference_rejected == rejected {
+            return Ok(asset);
+        }
+        self.check_board_revision()?;
+        let mut board = self.manifest.lock().map_err(|e| e.to_string())?;
+        let entry = board
+            .assets
+            .entry(asset.rel_path.clone())
+            .or_insert_with(|| AssetEditorial {
+                x: asset.canvas_x,
+                y: asset.canvas_y,
+                picked: asset.picked,
+                note: asset.note.clone(),
+                ..Default::default()
+            });
+        entry.reference_rejected = rejected;
+        let hash = match manifest::save_manifest(&self.root, &board) {
+            Ok(hash) => hash,
+            Err(e) => {
+                board
+                    .assets
+                    .get_mut(&asset.rel_path)
+                    .unwrap()
+                    .reference_rejected = asset.reference_rejected;
+                return Err(e);
+            }
+        };
+        // Leave the old hash on cache failure so the next edit reloads the board.
+        let updated = self.db.set_reference_rejected(id, rejected)?;
+        *self.last_manifest_hash.lock().map_err(|e| e.to_string())? = Some(hash);
+        drop(board);
+        self.emit("mitty:asset-updated", &updated);
+        Ok(updated)
+    }
+
+    /// The cache is disposable. Keep using a valid old cache on a sharing
+    /// violation (e.g. a Windows player currently has the audio file open).
+    fn relocate_cache(&self, asset: &mut Asset, new_id: &str) {
+        let relocate = |dir: PathBuf, old: Option<String>, candidate: String| -> Option<String> {
+            let old = old?;
+            crate::project::check_name(&old).ok()?;
+            let from = dir.join(&old);
+            if !from.is_file() || from.is_symlink() {
+                return None;
+            }
+            let to = dir.join(&candidate);
+            if !to.is_symlink() && std::fs::rename(from, to).is_ok() {
+                Some(candidate)
+            } else {
+                Some(old)
+            }
+        };
+        asset.thumb_file = relocate(
+            manifest::thumbs_dir(&self.root),
+            asset.thumb_file.take(),
+            thumbnail_name(
+                new_id,
+                asset.mtime_ms,
+                asset.size_bytes,
+                asset.media_kind,
+                None,
+            ),
+        );
+        asset.audio_file = relocate(
+            manifest::audio_cache_dir(&self.root),
+            asset.audio_file.take(),
+            format!("{new_id}_{}.m4a", asset.mtime_ms),
+        );
+    }
+
+    /// Repoint every episode that uses a relocated media asset, including
+    /// cross-episode references and archived generations already in the cut.
+    fn rewrite_cuts(&self, old: &str, new: &str, folder: bool) -> Result<(), String> {
+        for ep in self.structure()?.episodes {
+            for target in crate::sequence::Target::editable(&ep) {
+                let mut cut = target.read(&self.root, &ep)?;
+                let mut changed = false;
+                for c in &mut cut.clips {
+                    let mut repoint = |id: &mut String, path: &mut String| {
+                        if (folder && path.starts_with(old)) || path == old {
+                            *path = format!("{new}{}", &path[old.len()..]);
+                            *id = asset_id_for_rel_path(path);
+                            changed = true;
+                        }
+                    };
+                    repoint(&mut c.asset_id, &mut c.asset_rel_path);
+                    for layer in &mut c.composition.layers {
+                        repoint(&mut layer.asset_id, &mut layer.asset_rel_path);
+                    }
+                }
+                if changed {
+                    target.save(&self.root, &ep, &cut)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn verify_documents(&self) -> Result<(), String> {
+        for ep in self.structure()?.episodes {
+            self.check_episode(&ep.id, ep.implicit_root)?;
+            for target in crate::sequence::Target::editable(&ep) {
+                target.read(&self.root, &ep)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves a generation file into `<episode>/acts/<act>/generations/<filename>`
-    /// and migrates its cached thumb/proxy/audio filenames so zero ffmpeg re-encoding happens.
+    /// and migrates its cached thumbnail or audio file without re-encoding.
     pub fn archive_to_act(
         self: &Arc<Self>,
         id: &str,
         episode_id: &str,
         implicit_root: bool,
         act: &str,
-        app: &AppHandle,
-    ) -> Result<ProjectSnapshot, String> {
+    ) -> Result<Asset, String> {
+        self.verify_documents()?;
+        let ep = crate::project::episode(&self.structure()?, Some(episode_id))?;
+        crate::project::act(&ep, Some(act))?;
+        if ep.implicit_root != implicit_root {
+            return Err("episode layout changed".into());
+        }
+        crate::project::inside(
+            &self.root,
+            &format!("{}/generations", crate::project::act_dir(&ep, act)),
+        )?;
         let assets = self.db.list_assets(None, false)?;
-        let Some(asset) = assets.into_iter().find(|a| a.id == id) else {
+        let Some(mut asset) = assets.into_iter().find(|a| a.id == id) else {
             return Err("asset not found".to_string());
         };
 
-        let src_abs = self.root.join(&asset.rel_path);
+        let src_abs = crate::project::inside(&self.root, &asset.rel_path)?;
         if !src_abs.is_file() {
             return Err("source file missing on disk".to_string());
         }
@@ -636,10 +852,14 @@ impl ProjectRuntime {
             .to_string();
         let mut dst_abs = target_dir.join(&file_name);
         if dst_abs == src_abs {
-            return self.snapshot();
+            return Ok(asset);
         }
         // Avoid overwriting an existing file with the same name
-        if dst_abs.exists() {
+        if dst_abs.try_exists().map_err(|e| e.to_string())?
+            || dst_abs.is_symlink()
+            || manifest::sidecar_srt_path(&dst_abs).exists()
+            || manifest::sidecar_srt_path(&dst_abs).is_symlink()
+        {
             let stem = src_abs
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
@@ -649,7 +869,11 @@ impl ProjectRuntime {
                 .map(|e| format!(".{}", e.to_string_lossy()))
                 .unwrap_or_default();
             let mut n = 2usize;
-            while dst_abs.exists() {
+            while dst_abs.exists()
+                || dst_abs.is_symlink()
+                || manifest::sidecar_srt_path(&dst_abs).exists()
+                || manifest::sidecar_srt_path(&dst_abs).is_symlink()
+            {
                 dst_abs = target_dir.join(format!("{stem}_{n}{ext}"));
                 n += 1;
             }
@@ -660,46 +884,21 @@ impl ProjectRuntime {
 
         // Also move sidecar .srt if one already exists
         let old_srt = manifest::sidecar_srt_path(&src_abs);
-        if old_srt.is_file() {
-            let _ = std::fs::rename(&old_srt, manifest::sidecar_srt_path(&dst_abs));
+        if old_srt.is_file() && !old_srt.is_symlink() {
+            if let Err(e) = std::fs::rename(&old_srt, manifest::sidecar_srt_path(&dst_abs)) {
+                let _ = std::fs::rename(&dst_abs, &src_abs);
+                return Err(format!("cannot move subtitle: {e}"));
+            }
         }
 
         let new_rel = self
             .normalize_rel_path(&dst_abs)
             .ok_or_else(|| "failed to compute archived rel path".to_string())?;
         let new_id = asset_id_for_rel_path(&new_rel);
+        self.rewrite_cuts(&asset.rel_path, &new_rel, false)?;
 
-        // Migrate cached thumb / proxy / audio to new deterministic ID (instant, zero re-encode)
-        let new_thumb = asset.thumb_file.as_ref().and_then(|old_name| {
-            let candidate = format!("{new_id}_{}.jpg", asset.mtime_ms);
-            let old_p = manifest::thumbs_dir(&self.root).join(old_name);
-            let new_p = manifest::thumbs_dir(&self.root).join(&candidate);
-            if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                Some(candidate)
-            } else {
-                None
-            }
-        });
-        let new_proxy = asset.proxy_file.as_ref().and_then(|old_name| {
-            let candidate = format!("{new_id}_{}.mp4", asset.mtime_ms);
-            let old_p = manifest::proxies_dir(&self.root).join(old_name);
-            let new_p = manifest::proxies_dir(&self.root).join(&candidate);
-            if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                Some(candidate)
-            } else {
-                None
-            }
-        });
-        let new_audio = asset.audio_file.as_ref().and_then(|old_name| {
-            let candidate = format!("{new_id}_{}.m4a", asset.mtime_ms);
-            let old_p = manifest::audio_cache_dir(&self.root).join(old_name);
-            let new_p = manifest::audio_cache_dir(&self.root).join(&candidate);
-            if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                Some(candidate)
-            } else {
-                None
-            }
-        });
+        // Repoint the thumbnail or audio cache to the new ID.
+        self.relocate_cache(&mut asset, &new_id);
 
         // Update board.yaml editorial entry
         let (x, y) = {
@@ -711,8 +910,7 @@ impl ProjectRuntime {
                 AssetEditorial {
                     x: nx,
                     y: ny,
-                    picked: old_ed.as_ref().map(|e| e.picked).unwrap_or(false),
-                    note: old_ed.map(|e| e.note).unwrap_or_default(),
+                    ..old_ed.unwrap_or_default()
                 },
             );
             (nx, ny)
@@ -720,7 +918,7 @@ impl ProjectRuntime {
         self.persist_manifest()?;
 
         // Update SQLite index immediately
-        let _ = self.db.remove_by_rel_path(&asset.rel_path);
+        self.db.remove_by_rel_path(&asset.rel_path)?;
         let moved_asset = Asset {
             id: new_id,
             rel_path: new_rel,
@@ -728,37 +926,37 @@ impl ProjectRuntime {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or(asset.name),
-            thumb_file: new_thumb,
-            proxy_file: new_proxy,
-            audio_file: new_audio,
             canvas_x: x,
             canvas_y: y,
             ..asset
         };
         self.db.upsert_discovered(&moved_asset)?;
-        let _ = app.emit("mitty:asset-removed", id);
-        let _ = app.emit("mitty:asset-updated", &moved_asset);
-        if let Ok(s) = self.structure() {
-            let _ = app.emit("mitty:structure-updated", s);
+        if self.app.is_some() && moved_asset.status != AssetStatus::Ready {
+            drop(self.enqueue_processing(moved_asset.clone(), dst_abs));
         }
-        self.snapshot()
+        self.emit("mitty:asset-removed", id);
+        self.emit("mitty:asset-updated", &moved_asset);
+        if let Ok(s) = self.structure() {
+            self.emit("mitty:structure-updated", s);
+        }
+        Ok(moved_asset)
     }
 
-    /// Renames a Character, Environment, Act, or Episode directory cleanly on disk,
+    /// Renames a library, act or episode folder on disk,
     /// migrating cache files (zero re-encode), board.yaml keys, SQLite rows, and cut.yaml paths.
     pub fn rename_folder_prefix(
         self: &Arc<Self>,
         old_rel_dir: &str,
         new_rel_dir: &str,
-        app: &AppHandle,
-    ) -> Result<ProjectSnapshot, String> {
+    ) -> Result<(), String> {
         let old_clean = old_rel_dir.trim_matches('/');
         let new_clean = new_rel_dir.trim_matches('/');
         if old_clean == new_clean {
-            return self.snapshot();
+            return Ok(());
         }
-        let old_abs = self.root.join(old_clean);
-        let new_abs = self.root.join(new_clean);
+        self.verify_documents()?;
+        let old_abs = crate::project::inside(&self.root, old_clean)?;
+        let new_abs = crate::project::inside(&self.root, new_clean)?;
         if !old_abs.is_dir() {
             return Err(format!("folder not found: {old_clean}"));
         }
@@ -766,8 +964,7 @@ impl ProjectRuntime {
             return Err(format!("target already exists: {new_clean}"));
         }
 
-        std::fs::rename(&old_abs, &new_abs)
-            .map_err(|e| format!("failed to rename folder: {e}"))?;
+        std::fs::rename(&old_abs, &new_abs).map_err(|e| format!("failed to rename folder: {e}"))?;
 
         let old_prefix = format!("{old_clean}/");
         let new_prefix = format!("{new_clean}/");
@@ -788,85 +985,37 @@ impl ProjectRuntime {
                 }
             }
         }
-        let _ = self.persist_manifest();
+        self.persist_manifest()?;
 
         // 2. Migrate cached media filenames & SQLite records (zero ffmpeg re-encode)
         let all_assets = self.db.list_assets(None, false)?;
-        for asset in all_assets {
+        for mut asset in all_assets {
             if !asset.rel_path.starts_with(&old_prefix) {
                 continue;
             }
             let new_rel = format!("{new_prefix}{}", &asset.rel_path[old_prefix.len()..]);
             let new_id = asset_id_for_rel_path(&new_rel);
 
-            let new_thumb = asset.thumb_file.as_ref().and_then(|old_name| {
-                let candidate = format!("{new_id}_{}.jpg", asset.mtime_ms);
-                let old_p = manifest::thumbs_dir(&self.root).join(old_name);
-                let new_p = manifest::thumbs_dir(&self.root).join(&candidate);
-                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                    Some(candidate)
-                } else {
-                    Some(old_name.clone())
-                }
-            });
-            let new_proxy = asset.proxy_file.as_ref().and_then(|old_name| {
-                let candidate = format!("{new_id}_{}.mp4", asset.mtime_ms);
-                let old_p = manifest::proxies_dir(&self.root).join(old_name);
-                let new_p = manifest::proxies_dir(&self.root).join(&candidate);
-                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                    Some(candidate)
-                } else {
-                    Some(old_name.clone())
-                }
-            });
-            let new_audio = asset.audio_file.as_ref().and_then(|old_name| {
-                let candidate = format!("{new_id}_{}.m4a", asset.mtime_ms);
-                let old_p = manifest::audio_cache_dir(&self.root).join(old_name);
-                let new_p = manifest::audio_cache_dir(&self.root).join(&candidate);
-                if old_p.exists() && std::fs::rename(&old_p, &new_p).is_ok() {
-                    Some(candidate)
-                } else {
-                    Some(old_name.clone())
-                }
-            });
+            self.relocate_cache(&mut asset, &new_id);
 
             let old_id = asset.id.clone();
-            let _ = self.db.remove_by_rel_path(&asset.rel_path);
+            self.db.remove_by_rel_path(&asset.rel_path)?;
             let moved = Asset {
                 id: new_id,
                 rel_path: new_rel,
-                thumb_file: new_thumb,
-                proxy_file: new_proxy,
-                audio_file: new_audio,
                 ..asset
             };
-            let _ = self.db.upsert_discovered(&moved);
-            let _ = app.emit("mitty:asset-removed", old_id);
-            let _ = app.emit("mitty:asset-updated", &moved);
+            self.db.upsert_discovered(&moved)?;
+            if self.app.is_some() && moved.status != AssetStatus::Ready {
+                drop(self.enqueue_processing(moved.clone(), self.root.join(&moved.rel_path)));
+            }
+            self.emit("mitty:asset-removed", old_id);
+            self.emit("mitty:asset-updated", &moved);
         }
 
-        // 3. Rewrite matching assetRelPath & assetId inside any cut.yaml
+        self.rewrite_cuts(&old_prefix, &new_prefix, true)?;
         let structure = self.structure()?;
-        for ep in &structure.episodes {
-            let mut cut = manifest::load_cut(&self.root, &ep.id, ep.implicit_root);
-            let mut changed = false;
-            for clip in &mut cut.clips {
-                if clip.asset_rel_path.starts_with(&old_prefix) {
-                    let new_rel = format!(
-                        "{new_prefix}{}",
-                        &clip.asset_rel_path[old_prefix.len()..]
-                    );
-                    clip.asset_id = asset_id_for_rel_path(&new_rel);
-                    clip.asset_rel_path = new_rel;
-                    changed = true;
-                }
-            }
-            if changed {
-                let _ = manifest::save_cut(&self.root, &ep.id, ep.implicit_root, &cut);
-            }
-        }
-
-        let _ = app.emit("mitty:structure-updated", &structure);
-        self.snapshot()
+        self.emit("mitty:structure-updated", &structure);
+        Ok(())
     }
 }

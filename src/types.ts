@@ -15,15 +15,37 @@ export interface Asset {
   sizeBytes: number;
   mtimeMs: number;
   thumbFile: string | null;
-  proxyFile: string | null;
   audioFile: string | null;
   waveform: number[] | null;
   canvasX: number;
   canvasY: number;
   picked: boolean;
+  referenceRejected: boolean;
   note: string;
   srtText: string | null;
   error: string | null;
+}
+
+export interface MemoryEntry {
+  kind: "folder" | "note" | "file";
+  path: string;
+  legacy?: boolean;
+}
+
+export interface MemoryIndex {
+  root: "memory";
+  entries: MemoryEntry[];
+  unlinked: string[];
+}
+
+export interface MemoryNote {
+  legacy: boolean;
+  path: string;
+  source?: string;
+  content: string;
+  exists: boolean;
+  revision: string;
+  unlinked: string[];
 }
 
 export interface EpisodeInfo {
@@ -35,9 +57,37 @@ export interface EpisodeInfo {
 
 export interface ProjectStructure {
   characters: string[];
-  environments: string[];
+  locations: string[];
+  props: string[];
   episodes: EpisodeInfo[];
   hasUnsorted: boolean;
+}
+
+export interface LocationTags {
+  assignments: Record<string, string[]>;
+  errors: Record<string, string>;
+}
+
+/** Frame-relative center and uniform fit, in percent. Larger z is in front. */
+export interface Placement {
+  x?: number;
+  y?: number;
+  scale?: number;
+  z?: number;
+}
+
+export interface ShotLayer {
+  id: string;
+  assetId: string;
+  assetRelPath: string;
+  anchorSec: number;
+  layout: Placement;
+}
+
+export interface Composition {
+  base?: Placement;
+  layers?: ShotLayer[];
+  overrides?: Record<string, Placement>;
 }
 
 export interface TimelineClip {
@@ -49,11 +99,69 @@ export interface TimelineClip {
   startSec: number;
   inSec: number;
   durationSec: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  composition?: Composition;
 }
 
+export interface ActSection {
+  act: string;
+  startSec: number;
+  durationSec: number;
+}
+
+export type ReorderActs = (ep: EpisodeInfo, from: number, to: number) => void;
+export type CutTarget = { scope: "episode" | "original"; act?: undefined } | { scope: "act"; act: string };
+export type CutNav = { kind: "cut"; episodeId: string } & CutTarget;
+export type DescriptionNav = { kind: "description"; episodeId: string; act?: string };
+
+export interface SubtitleStyle {
+  preset: "cinematic" | "retro" | "anime" | "tiktok";
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  letterSpacing: number;
+  color: string;
+  strokeColor: string;
+  strokeWidth: number;
+  shadowOpacity: number;
+  opacity: number;
+  backgroundOpacity: number;
+  bottomPercent: number;
+  animation: "none" | "fade" | "highlight";
+  highlightColor: string;
+}
+
+export interface SubtitleCue {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+  style?: SubtitleStyle;
+}
+
+export interface SubtitleTrack {
+  style: SubtitleStyle;
+  cues: SubtitleCue[];
+}
+
+export type SubtitleExport = "none" | "burn" | "srt";
+
 export interface CutTimeline {
+  sections?: ActSection[];
+  subtitles?: SubtitleTrack;
   version: number;
   clips: TimelineClip[];
+}
+
+export type CutHistoryDirection = "undo" | "redo";
+
+export interface CutState {
+  cut: CutTimeline;
+  // Includes sidecar timings mapped to V1 until the first S1 edit.
+  subtitles: SubtitleTrack;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 export interface PipelineStats {
@@ -82,11 +190,26 @@ export interface Camera {
 
 export type ActTab = "draft" | "selects" | "generations";
 
-export type CharacterTab = "all" | "visuals" | "voices";
+export type LibraryTab = "all" | "visuals" | "voices" | "profile";
+
+export type LibraryKind = "character" | "location" | "prop";
+export type ProjectSection = "character" | "location" | "episode";
+export type BucketKind = LibraryKind | "act" | "episode";
+
+export type TrashItem =
+  | { kind: "memory"; path: string; folder: boolean; legacy: boolean }
+  | { kind: LibraryKind; name: string }
+  | { kind: "episode"; episode: string }
+  | { kind: "act"; episode: string; act: string; implicit: boolean }
+  | { kind: "asset"; id: string };
+
+export type TrashHandler = (item: TrashItem) => void;
 
 export type NavSection =
-  | { kind: "character"; name: string }
-  | { kind: "environment"; name: string }
+  | { kind: "collection"; collection: "character" | "location"; filtered?: boolean }
+  | { kind: "memory"; path: string }
+  | { kind: LibraryKind; name: string }
   | { kind: "generations" }
   | { kind: "act"; episodeId: string; act: string }
-  | { kind: "cut"; episodeId: string };
+  | DescriptionNav
+  | CutNav;

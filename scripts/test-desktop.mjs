@@ -1,0 +1,705 @@
+// Exercise the real Tauri editor on a throwaway project, through its public CLI.
+// An isolated webview and pipe registry keep the developer's project untouched.
+import { spawn, spawnSync } from "node:child_process";
+import { strict as assert } from "node:assert";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, rmdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+const env = {
+  ...process.env,
+  MITTY_CLI_ALLOW_PTY: "0",
+  MITTY_CLI_PROFILE: randomBytes(5).toString("hex"),
+  TAURI_CONFIG: JSON.stringify({"identifier":"com.sonnyproto.mitty.tests","app":{"windows":[{"label":"main","title":"Mitty CLI checks","width":1200,"height":850,"visible":false,"focus":false,"incognito":true,"backgroundThrottling":"disabled"}]}}),
+};
+const bin = name => resolve(process.env.CARGO_TARGET_DIR || "src-tauri/target", "debug", name + (process.platform === "win32" ? ".exe" : ""));
+const buildArgs = ["build", "--locked", "--offline", "--manifest-path", "src-tauri/Cargo.toml", "--features", "tauri/custom-protocol", "--bins"];
+const build = spawnSync("cargo", buildArgs, { env, stdio: "inherit" });
+assert.equal(build.status, 0, "test build failed");
+const tmp = realpathSync(mkdtempSync(join(tmpdir(), "mitty-bridge-")));
+const project = join(tmp, "片场 Test");
+const original = join(tmp, "take.mp4");
+const audio = join(tmp, "voice.wav");
+// Exercise the environment of a Finder-launched app when Homebrew is available.
+const hasHomebrewMedia = process.platform === "darwin" && ["/opt/homebrew/bin", "/usr/local/bin"]
+  .some(dir => ["ffmpeg", "ffprobe"].every(tool => existsSync(join(dir, tool))));
+const desktopEnv = hasHomebrewMedia ? { ...env, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } : env;
+const app = spawn(bin("mitty"), [], { env: desktopEnv, stdio: "inherit" });
+
+function cli(...args) {
+  const res = spawnSync(bin("mitty-cli"), ["--json", ...args], {
+    env, encoding: "utf8", timeout: 25000,
+  });
+  if (res.status !== 0) throw new Error(JSON.stringify(args) + " " + (res.error || res.stderr));
+  const result = JSON.parse(res.stdout);
+  assert.equal(result.ok, true);
+  return result.data;
+}
+const windowAction = (...args) => cli("ui", ...args);
+const edit = (...args) => cli("-p", project, ...args);
+const state = () => windowAction("state");
+async function ready() {
+  for (let i = 0; i < 80; i++) {
+    assert.equal(app.exitCode, null, "desktop process exited");
+    try { return state(); } catch (error) {
+      if (!error.message.includes("no compatible running") && !error.message.includes("timed out")) throw error;
+      if (i === 79 || error.message.includes("timed out")) throw error;
+    }
+    await delay(100);
+  }
+}
+let failed = false;
+try {
+  assert.equal((await ready()).projectRoot, null);
+  assert.equal(windowAction("launch").projectRoot, null);
+  assert.equal(state().terminalInput, false);
+  assert.throws(() => windowAction("terminal", "--input", "sample"), /terminal input is off/);
+  console.log("Window acknowledged CLI. Testing media workflow.");
+  windowAction("open", project, "--create");
+  assert.equal(state().projectRoot, project);
+  const defaultTree = [{ id: "ep-01", expanded: true, acts: [{ name: "act-01", expanded: true }] }];
+  assert.deepEqual(state().tree, defaultTree);
+  assert.equal(state().actTab, "draft");
+  const initialPage = state().nav;
+  windowAction("collapse", "-e", "ep-01", "-a", "act-01");
+  assert.equal(state().tree[0].acts[0].expanded, false);
+  windowAction("collapse", "-e", "ep-01");
+  assert.equal(state().tree[0].expanded, false);
+  assert.deepEqual(state().nav, initialPage);
+  windowAction("expand", "-e", "ep-01", "-a", "act-01");
+  assert.deepEqual(state().tree, defaultTree);
+  assert.throws(() => windowAction("expand", "-e", "missing"), /unknown episode/);
+  assert.throws(() => windowAction("collapse", "-a", "unknown"), /unknown act/);
+  assert.throws(() => windowAction("quit"), /close the project/);
+  assert.equal(state().desktopPid, app.pid);
+  assert.equal(cli("--active","status").stats.watching, true);
+  assert.equal(windowAction("recent")[0].path, project);
+  assert.equal(existsSync(join(project, "project.md")), false);
+  assert.deepEqual(edit("memory", "list").entries, []);
+  const awaitDescription = async (doc, episodeId = "ep-01", act) => {
+    for (let i = 0; i < 55 && state().memory?.document?.revision !== doc.revision; i++) await delay(80);
+    const current = state();
+    assert.deepEqual(current.nav, { kind: "description", episodeId, ...(act ? { act } : {}) });
+    assert.equal(current.memory.document.source, doc.source);
+    assert.equal(current.memory.document.revision, doc.revision);
+    assert.equal(current.memory.document.dirty, false);
+    assert.equal(current.memory.document.conflict, false);
+  };
+  windowAction("go", "description", "-e", "ep-01");
+  const emptyEpisode = edit("description", "get");
+  await awaitDescription(emptyEpisode);
+  assert.equal(existsSync(join(project, emptyEpisode.source)), false);
+  await awaitDescription(edit("description", "set", "--text", "Episode overview", "--expect", emptyEpisode.revision));
+  windowAction("go", "description", "-a", "act-01");
+  const emptyAct = edit("description", "get", "-a", "act-01");
+  await awaitDescription(emptyAct, "ep-01", "act-01");
+  writeFileSync(join(project, emptyAct.source), "External act description");
+  const changedAct = edit("description", "get", "-a", "act-01");
+  await awaitDescription(changedAct, "ep-01", "act-01");
+  assert.throws(() => edit("description", "set", "-a", "act-01", "--text", "Stale",
+    "--expect", emptyAct.revision), /revision conflict/);
+  assert.equal(edit("description", "list").items[0].summary, "Episode overview");
+  assert.equal(edit("description", "list", "-e", "ep-01").items[0].summary, changedAct.content);
+  assert.deepEqual(edit("memory", "list").entries, []);
+  assert.throws(() => windowAction("go", "description", "-a", "missing"), /unknown act/);
+  edit("memory", "mkdir", "记录/世界观");
+  const docName = "记录/世界观/城市.md";
+  const blank = edit("memory", "create", docName);
+  assert.deepEqual(blank.unlinked, []);
+  const awaitNote = async doc => {
+    for (let i = 0; i < 55 && state().memory?.document?.revision !== doc.revision; i++) await delay(80);
+    const current = state();
+    assert.deepEqual(current.nav, { kind: "memory", path: doc.path });
+    assert.equal(current.memory.document.revision, doc.revision);
+    assert.equal(current.memory.document.conflict, false);
+    assert.equal(current.memory.document.dirty, false);
+  };
+  windowAction("go", "memory", docName);
+  await awaitNote(blank);
+  assert.deepEqual(state().memory.expanded.sort(), [".","记录","记录/世界观"]);
+  windowAction("collapse", "--memory", "记录");
+  assert.equal(state().memory.expanded.includes("记录"), false);
+  windowAction("expand", "--memory", "记录");
+  assert.equal(state().nav.path, docName);
+  const first = edit("memory", "set", docName, "--text", "# Shared\n\n多集通用", "--expect", blank.revision);
+  await awaitNote(first);
+  edit("memory","rename","记录","资料");
+  const note = "资料/世界观/城市.md";
+  const file = join(project, "memory", note);
+  await awaitNote(edit("memory","get",note));
+  assert.equal(readFileSync(file, "utf8"), first.content);
+  writeFileSync(file, "# Shared\n\nExternal edit");
+  const external = edit("memory", "get", note);
+  await awaitNote(external);
+  assert.throws(() => edit("memory", "set", note, "--text", "stale", "--expect", first.revision), /revision conflict/);
+  assert.throws(() => windowAction("go", "memory", "../secret.md"), /unknown memory note/);
+  windowAction("go", "draft");
+  assert.equal(edit("draft", "get").content, "");
+  edit("draft", "set", "--text", "车站 / Test");
+  assert.equal(edit("draft", "get").content, "车站 / Test");
+  edit("character", "create", "甲");
+  const generalNotes = edit("memory", "list").entries;
+  assert.ok(generalNotes.every(entry => !entry.path.startsWith("profile:")));
+  const expandedNotes = state().memory.expanded;
+  const awaitProfile = async (kind, name) => {
+    const path = `profile:${kind}s/${name}.md`;
+    const note = edit("memory", "get", path);
+    for (let i = 0; i < 55 && state().memory?.document?.revision !== note.revision; i++) await delay(80);
+    const current = state();
+    assert.deepEqual(current.nav, {kind, name});
+    assert.equal(current[kind + "Tab"], "profile");
+    assert.equal(current.memory.document.source, note.source);
+    assert.equal(current.memory.document.revision, note.revision);
+    assert.equal(current.memory.document.dirty, false);
+    assert.deepEqual(current.assets, []);
+    return note;
+  };
+  windowAction("go", "character", "甲", "--tab", "profile");
+  const profile = await awaitProfile("character", "甲");
+  assert.match(profile.content, /## Appearance\n\n## Personality/);
+  writeFileSync(join(project, profile.source), "## 身份\n\nNew role");
+  await awaitProfile("character", "甲");
+  windowAction("go", "memory", profile.path);
+  await awaitProfile("character", "甲");
+  edit("environment", "create", "月台");
+  windowAction("go", "environment", "月台", "--tab", "profile");
+  await awaitProfile("location", "月台");
+  assert.equal(state().nav.name,"月台");
+  edit("environment", "rename", "月台", "站台");
+  await awaitProfile("location", "站台");
+  assert.equal(state().nav.name,"站台");
+  assert.equal(state().nav.kind,"location");
+  edit("prop","create","站台");
+  windowAction("go", "memory", "profile:props/站台.md");
+  await awaitProfile("prop", "站台");
+  for (const [kind, name] of [["character", "甲"], ["location", "站台"], ["prop", "站台"]]) {
+    windowAction("go", kind, name, "--tab", "profile");
+    await awaitProfile(kind, name);
+    windowAction("go", kind, name);
+    const page = state();
+    assert.equal(page[kind + "Tab"], "all");
+    assert.equal(page.memory.document.path, `profile:${kind}s/${name}.md`);
+    windowAction("go", kind, name, "--tab", "visuals");
+    assert.equal(state()[kind + "Tab"], "visuals");
+    assert.equal(state().memory.document, null);
+  }
+  windowAction("go", "memory", "profile:props/站台.md");
+  await awaitProfile("prop", "站台");
+  assert.deepEqual(state().memory.expanded, expandedNotes);
+  assert.deepEqual(edit("memory", "list").entries, generalNotes);
+  assert.throws(() => windowAction("expand", "--memory", "profile:characters"), /unknown memory folder/);
+  assert.throws(() => windowAction("go", "memory", "profile:props/missing.md"), /unknown library profile/);
+  assert.deepEqual(windowAction("search","站台","--library"),{characters:[],locations:["站台"],props:["站台"]});
+  assert.equal(state().library.count,2);
+  windowAction("collapse","--library","location");
+  assert.deepEqual(state().library.collapsed,["location"]);
+  windowAction("expand","--library","location");
+  assert.deepEqual(state().library.collapsed,[]);
+  const onlyProps=windowAction("search","站","--library","--kind","prop");
+  assert.deepEqual(onlyProps,edit("library","站","--kind","prop"));
+  assert.deepEqual(state().library,{query:"站",kind:"prop",collapsed:[],count:1});
+  windowAction("go","prop","站台");
+  assert.equal(state().nav.kind,"prop");
+  edit("prop","rename","站台","车票");
+  assert.deepEqual(state().nav,{kind:"prop",name:"车票"});
+  assert.equal(state().library.query,"");
+  assert.equal(state().library.kind,null);
+  windowAction("go","location","站台");
+  assert.equal(state().nav.name,"站台");
+  windowAction("search","甲","--library");
+  assert.equal(state().library.count,1);
+  windowAction("search","","--library");
+  edit("act", "create", "final");
+  windowAction("go","generations");
+  windowAction("target", "final");
+  assert.equal(state().target, "final");
+  // Hidden webviews can still play through the system speakers. Keep real
+  // AAC and WAV tracks for clock tests, but generate only silent samples.
+  const silence = "anullsrc=r=48000:cl=mono:d=";
+  assert.equal(spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=3",
+    "-f", "lavfi", "-i", silence + "3", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", original], {stdio:"inherit"}).status, 0);
+  assert.equal(spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", silence + "2", audio], {stdio:"inherit"}).status, 0);
+  const shot=edit("import", original)[0];
+  const voice=edit("import", "--character","甲",audio)[0];
+  assert.deepEqual(edit("index").errors,[]);
+  for(let i=0;i<100 && edit("status").stats.ready!==2;i++) await delay(100);
+  assert.equal(edit("status").stats.ready,2);
+  const legacyDir = join(project, ".mitty/cache/proxies");
+  assert.deepEqual(existsSync(legacyDir) ? readdirSync(legacyDir) : [], [], "index created a video proxy");
+  // Simulate a project with a playable preview left over from an older build.
+  // A broken file would let a proxy-first player fall back and pass the test.
+  const indexed = edit("asset", "show", shot.id);
+  const legacyName = `${shot.id}_${indexed.mtimeMs}.mp4`;
+  mkdirSync(legacyDir, { recursive: true });
+  assert.equal(spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
+    "color=c=black:s=960x540:r=24:d=3", "-c:v", "libx264", join(legacyDir, legacyName)], {stdio:"inherit"}).status, 0);
+  assert.deepEqual(edit("index").errors, []);
+  assert.equal(edit("asset", "show", shot.id).proxyFile, undefined);
+  const locationClip=edit("import","--location","站台",original)[0];
+  const propClip=edit("import","--prop","车票",original)[0];
+  windowAction("go","location","站台");
+  assert.deepEqual(state().assets,[locationClip.id]);
+  windowAction("go","prop","车票");
+  assert.deepEqual(state().assets,[propClip.id]);
+  windowAction("go","generations");
+  assert.deepEqual(state().assets,[shot.id]);
+  edit("asset","note", shot.id, "车站镜头");
+  windowAction("search", "车站镜头");
+  assert.deepEqual(state().assets,[shot.id]);
+  windowAction("search","票","--library");
+  assert.equal(state().search,"车站镜头");
+  assert.equal(state().library.count,1);
+  windowAction("search","","--library");
+  windowAction("search", "take");
+  assert.deepEqual(state().assets,[shot.id]);
+  windowAction("select",shot.id);
+  assert.equal(state().selectedId,shot.id);
+  windowAction("camera","--x","15","--y","25","--zoom","1.4");
+  assert.equal(state().camera.zoom,1.4);
+  windowAction("camera");
+  assert.equal(state().camera.zoom,1);
+  windowAction("preview",shot.id);
+  assert.equal(state().preview,shot.id);
+  const checkVideo = async id => {
+    for (let i=0;i<40 && !(state().video?.time > 0.25);i++) await delay(80);
+    const video = state().video;
+    assert.equal(video?.asset, id);
+    assert.equal(video.error, null);
+    assert.equal(video.muted, false);
+    assert.deepEqual([video.videoWidth, video.videoHeight], [1280, 720], "player must decode the original");
+    assert.ok(video.time > 0.25 && !video.paused, JSON.stringify(video));
+  };
+  await checkVideo(shot.id);
+  windowAction("stop");
+  assert.equal(state().video, null);
+  windowAction("go","character","甲","--tab","voices");
+  assert.deepEqual(state().assets,[voice.id]);
+  windowAction("preview",voice.id);
+  assert.equal(state().preview,voice.id);
+  // A successful play() alone doesn't verify the media clock runs. Allow the
+  // two-second voice to finish and reset the card through the real ended event.
+  await delay(350);
+  assert.equal(state().preview, voice.id);
+  for (let i = 0; i < 60 && state().preview === voice.id; i++) await delay(100);
+  assert.equal(state().preview, null, "voice did not finish playing");
+  windowAction("preview", voice.id);
+  windowAction("stop");
+  assert.equal(state().preview, null);
+  windowAction("go","character","甲");
+  assert.deepEqual(state().assets,[voice.id]);
+  assert.deepEqual(state().voices,[voice.id]);
+  assert.equal(state().memory.document.path, profile.path);
+  windowAction("preview",voice.id);
+  assert.equal(state().preview,voice.id);
+  windowAction("search", "hide all media");
+  assert.equal(state().preview, null, "filtering out the voice should stop the preview");
+  windowAction("search", "");
+  edit("asset","pick",voice.id);
+  const moved=edit("asset","archive",shot.id,"-a","final");
+  edit("asset","pick",moved.id);
+  edit("srt","set",moved.id,"--auto","--text","第一句\n第二句");
+  windowAction("go","selects","--act","final");
+  assert.deepEqual(state().assets,[moved.id]);
+  windowAction("preview", moved.id);
+  await checkVideo(moved.id);
+  windowAction("search", "no matching video");
+  assert.equal(state().video, null, "filter should release the video");
+  windowAction("search", "");
+  edit("cut","append",moved.id);
+  edit("cut","append",voice.id);
+  const cut=edit("cut","show").cut;
+  assert.equal(cut.clips.length,3);
+  const awaitTransport = async condition => {
+    for (let i = 0; i < 80; i++) {
+      const transport = state().transport;
+      if (condition(transport)) return transport;
+      await delay(60);
+    }
+    assert.fail("Transport did not reach " + condition + " · " + JSON.stringify(state().transport));
+  };
+  windowAction("go","cut");
+  assert.throws(() => windowAction("select","unknown"), /unknown clip id/);
+  windowAction("select",cut.clips[0].id);
+  windowAction("seek","0.5");
+  assert.equal(state().transport.subtitle,"第一句");
+  assert.deepEqual(state().transport.clips,cut.clips.map(c => c.id));
+  assert.deepEqual(state().transport.active, { v1:cut.clips[0].id, a1:cut.clips[1].id, a2:cut.clips[2].id });
+  assert.equal(state().transport.selectedClipId,cut.clips[0].id);
+  const baseId = cut.clips[0].id;
+  const layerPng = join(tmp, "badge.png");
+  assert.equal(spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i",
+    "color=c=orange@0.5:s=128x96:r=25:d=0.04,format=rgba", layerPng], {stdio:"inherit"}).status, 0);
+  const badge = edit("import", layerPng)[0];
+  edit("cut", "layer", "add", baseId, badge.id, "--id", "badge", "--x", "70");
+  windowAction("layers", "badge");
+  assert.equal(state().transport.selectedLayerId, "badge");
+  assert.throws(() => windowAction("layers", "gone"), /unknown layer id/);
+  const thumbs = join(project, ".mitty/cache/thumbs");
+  const cacheReady = () => readdirSync(thumbs).some(name => name.endsWith("_layer.png"));
+  for (let i = 0; !cacheReady() && i < 60; i++) await delay(100);
+  assert.ok(cacheReady(), "image overlay preview was not generated");
+  const cachePng = join(thumbs, readdirSync(thumbs).find(name => name.endsWith("_layer.png")));
+  const alpha = spawnSync("ffmpeg", ["-loglevel", "error", "-i", cachePng, "-vf", "alphaextract,scale=1:1",
+    "-frames:v", "1", "-f", "rawvideo", "pipe:1"]);
+  assert.equal(alpha.status, 0);
+  assert.ok(Math.abs(alpha.stdout[0] - 127) <= 1, "overlay lost its transparency in the monitor");
+  edit("cut", "layer", "set", baseId, "badge", "--manual", "--x", "25");
+  edit("cut", "layer", "set", baseId, "badge", "--x", "40", "--scale", "55");
+  const badgeState = () => state().transport.layers.find(l => l.id === "badge");
+  assert.equal(badgeState().x, 25);
+  assert.equal(badgeState().scale, 55);
+  assert.deepEqual(badgeState().manual, { x: 25 });
+  edit("cut", "layer", "replace", baseId, "badge", moved.id);
+  assert.equal(badgeState().assetId, moved.id);
+  assert.equal(badgeState().x, 25);
+  edit("cut", "layer", "reset", baseId, "badge");
+  assert.equal(badgeState().x, 40);
+  windowAction("layers", "--close");
+  assert.equal(state().transport.selectedLayerId, null);
+  windowAction("layers");
+  assert.equal(state().transport.selectedLayerId, "badge");
+  windowAction("play");
+  assert.equal(state().transport.playing,true);
+  assert.equal(state().transport.selectedLayerId, null);
+  windowAction("pause");
+  assert.equal(state().transport.playing,false);
+  windowAction("stop");
+  assert.equal(state().transport.playhead,0);
+  const currentRevision = edit("cut", "show").revision;
+  edit("cut","split",cut.clips[0].id,"--at","1.5","--expect",currentRevision);
+  assert.throws(() => edit("cut", "delete", cut.clips[0].id, "--expect", currentRevision), /revision conflict/);
+  assert.equal(edit("cut","show").cut.clips.length,5);
+  assert.equal(state().transport.clips.length,5);
+  // A continuous split at 1.5s must not reposition a running decoder.
+  windowAction("play");
+  const mixed = await awaitTransport(t => t.playhead > 0.5 && t.audio.a2?.time > 0.3);
+  for (const track of [mixed.audio.a1, mixed.audio.a2]) {
+    assert.equal(track.error, null);
+    assert.equal(track.paused, false);
+  }
+  assert.ok(Math.abs(mixed.audio.a1.time - mixed.audio.a2.time) < 0.3, JSON.stringify(mixed.audio));
+  const crossed = await awaitTransport(t => t.playhead > 1.5);
+  assert.notEqual(crossed.active.a1, mixed.active.a1);
+  assert.equal(crossed.audio.a1.seeks, mixed.audio.a1.seeks);
+  windowAction("stop");
+  edit("cut","export",join(tmp,"out.mp4"));
+  assert.ok(existsSync(join(tmp,"out.mp4")));
+  const terminal = (...args) => windowAction("terminal", ...args);
+  const modes = cli("schema", "ui", "terminal").cli.arguments;
+  assert.deepEqual(modes.find(a => a.name === "mode").values, ["show", "hide", "list", "new", "select", "rename", "close"]);
+  assert.ok(!modes.some(a => a.name === "theme"));
+  terminal("hide", "--width", "360");
+  assert.deepEqual(terminal("list"), {
+    visible: false, width: 360, activeTab: 1, tabs: [{ id: 1, name: "Terminal 1", status: "running" }],
+  });
+  const second = terminal("new", "--name", "Claude Code");
+  assert.equal(second.visible, true);
+  assert.equal(second.activeTab, 2);
+  assert.deepEqual(second.tabs.map(t => t.name), ["Terminal 1", "Claude Code"]);
+  assert.equal(terminal("rename", "--tab", "1", "--name", "  分镜  ").activeTab, 2);
+  assert.equal(terminal("list").tabs[0].name, "分镜");
+  assert.throws(() => terminal("--input", "disabled", "--tab", "2"), /terminal input is off/);
+  assert.throws(() => terminal("close"), /specify --tab/);
+  assert.throws(() => terminal("new", "--tab", "1"), /--tab requires/);
+  assert.throws(() => terminal("select", "--tab", "80"), /unknown terminal tab/);
+  assert.throws(() => terminal("rename", "--name", "  "), /terminal name/);
+  assert.throws(() => terminal("rename", "--tab", "2"), /terminal name/);
+  assert.throws(() => terminal("list", "--width", "450"), /list cannot/);
+  assert.equal(terminal("new").activeTab, 3);
+  assert.equal(terminal("select", "--tab", "2").activeTab, 2);
+  assert.equal(terminal("close", "--tab", "2").activeTab, 3);
+  assert.throws(() => terminal("select", "--tab", "2"), /unknown terminal tab/);
+  assert.deepEqual(terminal("list").tabs.map(t => t.id), [1, 3]);
+  assert.equal(terminal("close", "--tab", "1").activeTab, 3);
+  assert.equal(terminal("close", "--tab", "3").activeTab, null);
+  assert.equal(state().terminalReady, false);
+  assert.deepEqual(terminal("show").tabs, []);
+  assert.equal(terminal("new").activeTab, 4);
+  assert.equal(terminal("rename", "--name", "Codex").tabs[0].name, "Codex");
+  terminal("hide");
+  assert.equal(terminal("show").activeTab, 4);
+  assert.equal(terminal("new").activeTab, 5);
+  console.log("PASS: tab creation, stable IDs, rename, visibility, close, invalid requests, input disabled");
+  // The editable per-act cuts and the old episode cut are separate files.
+  const originalVersion = edit("cut","show").revision;
+  const verifyScope = async (scope, length) => {
+    for (let i = 0; i < 50; i++) {
+      const transport = state().transport;
+      if (transport?.scope === scope && transport.clips.length === length) return transport;
+      await delay(50);
+    }
+    assert.fail(JSON.stringify(state()));
+  };
+  edit("cut","append",moved.id,"-a","final");
+  edit("cut","append",voice.id,"-a","act-01");
+  windowAction("go","cut","-a","final");
+  assert.equal((await verifyScope("act",2)).act,"final");
+  windowAction("play");
+  const running = await awaitTransport(t => t.playhead > 0.35);
+  const later = await awaitTransport(t => t.playhead > 1.2);
+  assert.equal(later.audio.a1.error, null);
+  assert.ok(later.audio.a1.time > running.audio.a1.time);
+  assert.ok(Math.abs(later.audio.a1.time - later.playhead) < 0.3);
+  assert.equal(later.audio.a1.seeks, running.audio.a1.seeks);
+  windowAction("pause");
+  const paused = state().transport;
+  assert.equal(paused.audio.a1.paused, true);
+  await delay(220);
+  assert.equal(state().transport.playhead, paused.playhead);
+  windowAction("play");
+  await awaitTransport(t => t.playhead > paused.playhead + 0.15);
+  windowAction("seek", "0.25");
+  const resumed = await awaitTransport(t => t.playhead > 0.4 && t.playhead < 1.2);
+  assert.equal(resumed.audio.a1.paused, false);
+  assert.ok(resumed.audio.a1.time < 1.5);
+  assert.ok(resumed.audio.a1.seeks > later.audio.a1.seeks);
+  windowAction("stop");
+  windowAction("go","cut","--scope","episode");
+  let assembly = await verifyScope("episode",3);
+  assert.deepEqual(assembly.sections.map(s => s.act),["act-01","final"]);
+  assert.equal(assembly.act, "act-01");
+  windowAction("seek", String(assembly.sections[1].startSec - 0.4));
+  windowAction("play");
+  await awaitTransport(t => t.act === "final" && t.audio.a1?.time > 0.2);
+  windowAction("preview", moved.id);
+  await checkVideo(moved.id);
+  const beforeClose = state().transport;
+  assert.equal(beforeClose.playing, false);
+  assert.equal(beforeClose.audio.a1.paused, true);
+  windowAction("stop");
+  assert.equal(state().video, null);
+  assert.equal(state().transport.playhead, beforeClose.playhead);
+  windowAction("stop");
+  assert.deepEqual(readdirSync(legacyDir), [legacyName], "imports and playback must leave the old video cache alone");
+  console.log("PASS: original 1280×720 playback despite a legacy 540p preview, dual audio clocks, split and act boundaries, pause, resume and seek");
+  assert.throws(() => windowAction("layers"), /open an act/);
+  edit("act","order","final","act-01");
+  for (let i=0; i<50 && state().transport?.sections[0]?.act !== "final"; i++) await delay(50);
+  assembly = await verifyScope("episode",3);
+  assert.equal(assembly.act, "final");
+  assert.deepEqual(state().tree[0].acts.map(a => a.name),["final","act-01"]);
+  windowAction("seek",String(assembly.sections[1].startSec + 0.04));
+  assert.equal(state().transport.act,"act-01");
+  // No explicit act means follow the episode playhead, even if the most
+  // recently edited act was a different one.
+  windowAction("go","cut","--scope","act");
+  assert.equal((await verifyScope("act",1)).act,"act-01");
+  assert.equal(edit("cut","show","--scope","original").revision,originalVersion);
+  windowAction("go","cut","--scope","original");
+  assert.equal((await verifyScope("original",5)).clips.length,5);
+  windowAction("go","cut","--scope","act","-a","final");
+  await verifyScope("act",2);
+  edit("act","rename","final","结尾");
+  assert.equal((await verifyScope("act",2)).act,"结尾");
+  assert.deepEqual(edit("act","list"),["结尾","act-01"]);
+  windowAction("go","draft","--act","结尾");
+  assert.equal(state().nav.act, "结尾");
+  edit("episode","create","ep-02");
+  const branch = id => state().tree.find(e => e.id === id);
+  const actOpen = (ep, name) => branch(ep).acts.find(a => a.name === name).expanded;
+  assert.equal(branch("ep-02").expanded, false);
+  windowAction("go", "draft", "-e", "ep-01", "-a", "act-01");
+  windowAction("expand", "-e", "ep-02", "-a", "act-01");
+  assert.equal(branch("ep-01").expanded, true);
+  assert.equal(branch("ep-02").expanded, true);
+  assert.equal(state().nav.episodeId, "ep-01");
+  edit("act", "rename", "act-01", "开场", "-e", "ep-02");
+  assert.equal(actOpen("ep-02", "开场"), true);
+  assert.equal(state().nav.act, "act-01");
+  assert.equal(state().target, "act-01");
+  windowAction("collapse", "-e", "ep-02");
+  assert.equal(actOpen("ep-02", "开场"), true);
+  windowAction("go", "selects", "-e", "ep-02", "-a", "开场");
+  assert.equal(state().episode, "ep-02");
+  assert.equal(branch("ep-02").expanded, true);
+  assert.equal(state().actTab, "selects");
+  assert.deepEqual(state().assets, []);
+  windowAction("go", "cut", "-e", "ep-02");
+  assert.deepEqual(state().transport.clips, []);
+  windowAction("go", "generations");
+  windowAction("target", "结尾", "-e", "ep-01");
+  assert.equal(state().episode, "ep-01");
+  assert.equal(state().target, "结尾");
+  windowAction("go", "draft", "-e", "ep-01", "-a", "结尾");
+  edit("episode","rename","ep-01","序");
+  assert.equal(actOpen("序", "结尾"), true);
+  assert.equal(branch("ep-01"), undefined);
+  assert.equal(state().nav.episodeId,"序");
+  windowAction("go","cut","-e","序");
+  assert.equal(state().episode,"序");
+  windowAction("go","memory",note);
+  await awaitNote(external);
+  assert.equal(edit("memory","get",note,"-e","ep-02").content,external.content);
+  const refs = edit("import", "--character", "甲", layerPng, layerPng);
+  const core = () => edit("asset", "list", "--references", "--character", "甲").map(a => a.id);
+  const allIds = refs.map(a => a.id).sort();
+  windowAction("go", "character", "甲", "--tab", "all");
+  const allMedia = [...allIds, voice.id].sort();
+  assert.deepEqual(state().assets.sort(), allMedia, "All places each voice and image on the same canvas");
+  const onCanvas = await awaitCanvasProfile();
+  async function awaitCanvasProfile() {
+    for (let i = 0; i < 55 && !state().memory?.document?.revision; i++) await delay(80);
+    return state().memory.document;
+  }
+  assert.equal(onCanvas.source, profile.source);
+  const updatedProfile = edit("memory", "set", profile.path, "--text", "## Identity\n\nUpdated from CLI", "--expect", onCanvas.revision);
+  for (let i = 0; i < 55 && state().memory?.document?.revision !== updatedProfile.revision; i++) await delay(80);
+  assert.equal(state().memory.document.revision, updatedProfile.revision);
+  windowAction("select", voice.id);
+  assert.equal(state().selectedId, voice.id);
+  windowAction("search", "voice.wav");
+  assert.deepEqual(state().assets, [voice.id]);
+  windowAction("search", "badge.png");
+  assert.deepEqual(state().voices, []);
+  assert.throws(() => windowAction("preview", voice.id), /outside this view/);
+  windowAction("search", "");
+  assert.deepEqual(state().assets.sort(), allMedia);
+  windowAction("preview", voice.id);
+  assert.equal(state().preview, voice.id);
+  windowAction("stop");
+  assert.equal(state().preview, null);
+  console.log("PASS: one All canvas, shared profile revision, media filtering and voice playback");
+  windowAction("go", "character", "甲", "--tab", "visuals");
+  assert.deepEqual(core().sort(), allIds);
+  edit("asset", "reject", refs[0].id);
+  assert.deepEqual(core(), [refs[1].id]);
+  assert.deepEqual(state().assets.sort(), allIds, "rejected cards must remain on the canvas");
+  edit("asset", "reject", refs[1].id);
+  assert.deepEqual(core(), []);
+  const review = edit("asset", "list", "--character", "甲", "--include-rejected", "--kind", "image");
+  assert.equal(review.length, 2);
+  assert.ok(review.every(a => a.referenceRejected));
+  assert.deepEqual(edit("asset", "list", "--character", "甲").map(a => a.id), [voice.id]);
+  windowAction("close");
+  assert.equal(state().projectRoot,null);
+  assert.equal(edit("status").stats.watching,false);
+  assert.deepEqual(core(), []);
+  const otherProject = join(tmp, "A different film");
+  windowAction("open", otherProject, "--create");
+  assert.deepEqual(terminal("list").tabs.map(t => [t.id, t.name]), [[1, "Terminal 1"]]);
+  assert.deepEqual(state().tree, defaultTree);
+  assert.deepEqual(state().library,{query:"",kind:null,collapsed:[],count:0});
+  windowAction("go","memory");
+  assert.deepEqual(state().memory.expanded, ["."]);
+  assert.deepEqual(cli("--active", "memory", "list").entries, []);
+  windowAction("close");
+  windowAction("forget",otherProject);
+  windowAction("open",project);
+  assert.deepEqual(core(), []);
+  edit("asset", "restore", refs[1].id);
+  assert.deepEqual(core(), [refs[1].id]);
+  console.log("PASS: reference filtering, canvas visibility, empty selections, persistence and restoration");
+  windowAction("go","memory",note);
+  await awaitNote(external);
+  windowAction("go", "description", "-e", "序");
+  await awaitDescription(edit("description", "get", "-e", "序"), "序");
+  windowAction("go", "description", "-e", "序", "-a", "act-01");
+  await awaitDescription(edit("description", "get", "-e", "序", "-a", "act-01"), "序", "act-01");
+  assert.equal(edit("description", "get", "-e", "序", "-a", "act-01").content, changedAct.content);
+  console.log("PASS: episode and act descriptions, file watching, revisions, rename and reopen");
+  assert.deepEqual(edit("act","list","-e","序"),["结尾","act-01"]);
+  windowAction("go","cut","-e","序","--scope","episode");
+  assert.equal((await verifyScope("episode",3)).act,"结尾");
+  const reopened = edit("cut","show","-e","序").cut.clips;
+  assert.equal(reopened.length, 5);
+  assert.equal(reopened[0].composition.layers[0].id, "badge");
+  assert.equal(reopened[0].composition.layers[0].layout.x, 40);
+  assert.equal(reopened[0].composition.layers[0].assetRelPath, reopened[0].assetRelPath);
+  windowAction("close");
+  windowAction("forget",project);
+  assert.equal(windowAction("recent").length,0);
+  windowAction("quit");
+  for (let i = 0; app.exitCode === null && i < 50; i++) await delay(100);
+  assert.equal(app.exitCode, 0, "desktop did not exit cleanly");
+  console.log("PASS: open, nested episodes and acts, live sync, project memory, library filters, locations, props, views, original video playback, picks, act order, scoped timelines, layers, transport, export, close, reopen, quit");
+
+  // Test the self-contained CLI's cold-start path in the same private profile.
+  // Only address this test's fresh project and opt-in shell.
+  const cold = windowAction("launch", "--allow-terminal-input");
+  try {
+    assert.equal(cold.terminalInput, true);
+    assert.notEqual(cold.desktopPid, app.pid);
+    assert.equal(cold.projectRoot, null);
+    windowAction("open", project);
+    assert.equal(cli("--active", "status").stats.watching, true);
+    const waitStatus = async (id, status) => {
+      for (let i = 0; i < 80; i++) {
+        if (terminal("list").tabs.find(tab => tab.id === id)?.status === status) return;
+        await delay(100);
+      }
+      assert.fail("terminal " + id + " did not reach " + status + ": " + JSON.stringify(terminal("list")));
+    };
+    const checkFile = async (file, value) => {
+      const path = join(project, file);
+      for (let i = 0; i < 80; i++) {
+        if (existsSync(path) && readFileSync(path, "utf8").trim() === value) return;
+        await delay(100);
+      }
+      assert.fail(file + " did not contain " + value);
+    };
+    const windows = process.platform === "win32";
+    const print = file => windows
+      ? "Set-Content -Encoding ascii -Path " + file + " -Value $mittyTab"
+      : "printf '%s' \"$mittyTab\" > " + file;
+    await waitStatus(1, "running");
+    terminal("--input", windows ? "$mittyTab='first'" : "mittyTab='first'", "--enter");
+    terminal("new", "--name", "Second");
+    await waitStatus(2, "running");
+    terminal("--input", windows ? "$mittyTab='second'" : "mittyTab='second'", "--enter");
+    terminal("rename", "--tab", "1", "--name", "First");
+    terminal("hide");
+    terminal("--tab", "1", "--input", print("first.txt"), "--enter");
+    terminal("--input", print("second.txt"), "--enter");
+    await checkFile("first.txt", "first");
+    await checkFile("second.txt", "second");
+    assert.equal(terminal("list").visible, false);
+    assert.equal(terminal("list").activeTab, 2);
+    terminal("select", "--tab", "1");
+    // Start a job, switch away and close the other tab while the first is busy.
+    terminal("--input", (windows ? "Start-Sleep -Seconds 1; " : "sleep 1; ") + print("delayed.txt"), "--enter");
+    terminal("select", "--tab", "2");
+    terminal("close", "--tab", "2");
+    await checkFile("delayed.txt", "first");
+    assert.throws(() => terminal("--tab", "2", "--input", "ignored"), /unknown terminal tab/);
+    terminal("--input", print("survivor.txt"), "--enter");
+    await checkFile("survivor.txt", "first");
+    terminal("new");
+    await waitStatus(3, "running");
+    terminal("--input", "exit", "--enter");
+    await waitStatus(3, "exited");
+    assert.equal(state().terminalReady, false);
+    assert.throws(() => terminal("--input", "ignored"), /terminal is not running/);
+    assert.equal(terminal("select", "--tab", "1").activeTab, 1);
+    assert.equal(state().terminalReady, true);
+    assert.deepEqual(state().terminal, terminal("list"));
+    console.log("PASS: independent live PTYs, targeted background input, preserved state, exit and readiness");
+  } finally {
+    if (state().projectRoot) windowAction("close");
+    windowAction("quit");
+    await delay(300);
+  }
+} catch (error) {
+  failed = true;
+  throw error;
+} finally {
+  if (app.exitCode === null) {
+    const ended = new Promise(resolve => app.once("exit", resolve));
+    app.kill();
+    await ended;
+  }
+  rmSync(tmp, {recursive:true,force:true});
+  const cache = process.platform === "darwin" ? join(homedir(), "Library/Caches")
+    : process.platform === "win32" ? process.env.LOCALAPPDATA : process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  if (cache) {
+    const registry = join(cache, "mitty-cli-v1-" + env.MITTY_CLI_PROFILE);
+    // A failed assertion forces termination before the test window unregisters.
+    // Clean up its private registry without hiding the original assertion.
+    if (failed) rmSync(registry, {recursive:true,force:true});
+    else if (existsSync(registry)) rmdirSync(registry); // A normal exit must leave it empty.
+  }
+  // Never leave cargo's normal desktop binary configured as an invisible window.
+  const restore = spawnSync("cargo", buildArgs, { stdio: "inherit" });
+  assert.equal(restore.status, 0, "failed to restore regular desktop build");
+}

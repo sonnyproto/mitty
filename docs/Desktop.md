@@ -1,22 +1,27 @@
 # Mitty desktop guide
 
-> **Development preview.** This guide covers the upcoming editor. For the current desktop build, see the [quick start](../README.md#quick-start).
-
 [Mitty overview and setup](../README.md) · [CLI guide](CLI.md) · [Keyboard shortcuts](#keyboard-shortcuts) · [Project folder layout](#project-folder-layout)
 
 To make a first cut, open an act, import a take into **Generations**, click **Select**, then open **Selects** and click **+** on the take. Open **Act cut** to play the edit or **Episode cut** to watch the acts in sequence.
 
 ## Start a project and plan the story
 
-On the **Projects** screen, choose **New Project**, enter a name and location, then click **Create**. To return to an existing film, choose **Open Folder** or select a recent project.
+On the **Projects** screen, choose **New Project**, enter a name and location, then click **Create**. To return to an existing film, choose **Open Folder** or select a recent project. To change projects later, click **All projects** above the project name. This closes the current project and returns to the picker.
 
 A new project opens at **Episode 01 → Act 01 → Draft**. Use the **Episodes**, **Characters** and **Locations** tabs to switch sections. Mitty remembers your last selection in each section until you close the project.
 
-In **Episodes**, expand as many folders as you need without leaving the current page. **New episode** creates an episode with its own Act 01. **New act** adds an act to the episode where you clicked it. To rename a folder, click the pencil, double-click the name or press F2.
+### Switch or create an episode
+
+From any tab, click the **project name** at the top of the sidebar to open **Switch episode**. Each row shows the episode name and act count. A checkmark marks the active episode.
+
+- **Switch episodes.** Click a row. Mitty returns to the last page you visited in that episode while this project has been open. On the first visit, it opens the first act’s **Selects** if there are picks, **Generations** if there are other takes, or **Draft** if the act is empty.
+- **Create an episode.** In the same dialog, choose **New episode**, enter a name and click **Create episode**. The new episode opens on **Act 01 → Draft**.
+
+In **Episodes**, the sidebar shows just the current episode and its acts. Expand a folder to open its description or pages. **New act** adds an act to this episode. To rename a folder, click the pencil, double-click the name or press F2. Characters, locations and Memory remain shared across episodes.
 
 | Where to write | What belongs there |
 | --- | --- |
-| **Memory** below the episode list | Worldbuilding, visual style and story arcs shared across the film |
+| **Memory** below the current episode | Worldbuilding, visual style and story arcs shared across the film |
 | **Episode Description** inside an episode | A short outline of the episode |
 | **Act Description** inside an act | What happens, who is involved and why it matters |
 | **Draft** inside an act | The full script for that act |
@@ -44,6 +49,14 @@ Profiles save automatically to `profile.md` beside the media. Moving the folder 
 
 Older folders under `assets/environments/` and `assets/scenes/` appear in **Locations** and keep their original paths. To open an existing entry under `assets/props/`, search for its name with **All types** selected. See the [library commands](CLI.md#find-characters-locations-and-props) for equivalent searches from the terminal.
 
+### Find locations by episode
+
+Select a location and click **Episode tags** below the sidebar search field. Check every episode that uses the location and click **Save**. **Clear all** followed by **Save** removes the assignments. The location keeps one shared profile and media folder. Opening the dialog, filtering and cancelling leave files untouched.
+
+Choose an episode under **All episodes** or choose **Untagged**. Type in **Search library** to narrow the list further. If the current location drops out of the results, Mitty opens the first match. Choose **Show all locations** when there are no matches. Returning to **All episodes** removes the episode filter. Filtering locations leaves the active episode unchanged.
+
+Mitty saves assignments in the location’s `mitty-episodes.json` and creates `acts/mitty-episode-id` for each tagged episode. These files keep the links intact when you rename either folder. Include them in project backups.
+
 ### Review images and voices
 
 Click a library image to open the preview drawer. Use the previous and next buttons to compare images in canvas order. The drawer follows the current filter and skips videos and audio.
@@ -65,19 +78,64 @@ In **All** or **Voices**, click a voice card, waveform or **Play** button to lis
 
 Click a video card or its **Play** button to watch with sound in **Unsorted**, **Generations**, **Selects** or the library. Hover for a silent preview. Drag to move the card.
 
-Use the player controls to pause, seek, adjust volume or enter fullscreen. Sidecar subtitles appear when available. Mitty normally plays a cached preview. If it is unavailable, Mitty tries the original file when the system player supports its format. Press Esc or click **Close video preview** to return.
+Use the player controls to pause, seek or adjust volume. Sidecar subtitles use the Cinematic style. Toggle **Subtitles** in the header to hide or show them. **Fullscreen** expands the video and subtitles together, filling the app window on systems without fullscreen support. Press Esc to exit fullscreen and again to close the preview.
+
+Hover previews, the player and timeline layers all read the original video. The picture scales to fit the view. Mitty skips any compressed video previews left by older versions. If a video fails to play, check that the original file is available and your system supports its format and codec.
 
 ## Edit an act
 
-Open **Act cut**. In **Picks & Voices**, click a source name or its **+** to append it. A video creates linked picture and sound clips on **V1** and **A1**. Standalone audio goes to **A2**, where it can overlap the original sound.
+Open **Act cut**. In **Picks & Voices**, the **Picked** filter shows only voices you’ve starred. Choose **All** to see every available voice, including when you haven’t starred any. The filter leaves the video list and the timeline unchanged.
 
-Use **Play** below the monitor to review the edited picture and both audio tracks. To check a full source, click the small **Play** button on a V1 clip, in **Picks & Voices**, in **Shot Layers** or in the layer picker. The cut pauses and keeps your place.
+Click a source name to preview a video or listen to a voice. Click the same voice again to stop. Previewing pauses the cut and keeps your place.
 
-Drag the ruler to position the playhead. Drag a clip to move it or drag an edge to trim it. Linked clips move and trim together. Hold Alt while dragging an edge to let sound start before the picture or continue after it. Choose **Unlink** to edit the pair independently. Removing a linked clip removes its partner from the timeline and leaves both source files on disk.
+Click **+** beside a source to append it. A video creates linked picture and sound clips on **V1** and **A1**. Standalone audio goes to **A2**, where it can overlap the original sound.
+
+Use **Play** below the monitor to review the edited picture and both audio tracks. You can also preview a full video with the **Play** button on a V1 clip, in **Shot Layers** or in the layer picker.
+
+Click or drag the ruler to pause and seek. You can also click anywhere on **S1**, **V1**, **A1** or **A2**. In **Episode cut**, choose **Show tracks** to see these lanes. Clicking a clip selects it. In **Act**, **Original** and **Episode** cuts, you can also click gaps and empty track space beyond the last clip. This leaves the export duration unchanged. Pressing **Play** past the end restarts the cut from the beginning.
+
+Drag a clip to move it or drag an edge to trim it. Linked clips move and trim together. Hold Alt while dragging an edge to let sound start before the picture or continue after it. Choose **Unlink** to edit the pair independently. Removing a linked clip removes its partner from the timeline and leaves both source files on disk.
+
+### Edit and style subtitles
+
+**S1** starts with the subtitles from the visible parts of your video takes. The first subtitle edit saves an independent track for this **Act** or **Original** cut. Subsequent picture trims and source SRT edits leave its timing intact. Editing S1 leaves the source files alone. Undoing that first edit restores the connection to the sources.
+
+1. Click an S1 caption or choose **Subtitles** above the ruler. Use the arrows in the panel to step between captions. Click **+** beside **S1** to add one at the playhead.
+2. Edit the text and use Enter for a line break. Click away or press ⌘Enter or Ctrl+Enter to save. Drag the caption to move it, drag an edge to trim it or enter **Start** and **End** in seconds. Click the trash button to remove a caption.
+3. Choose **Cinematic**, **Retro Yellow**, **Anime** or **TikTok**. The monitor previews the font, size, weight, spacing, position, colors, outline, shadow and opacity. Use **Backdrop** for a translucent black box behind the text. **Fade** softens each end. **Word highlight** divides the available time evenly across words or characters in an unspaced CJK phrase.
+4. Choose **Apply to all** to copy the selected style across this cut and use it for new captions. Otherwise changes affect only the selected caption.
+
+In **Episode cut**, choose **Show tracks** to review the assembled S1 track. Select a caption and choose **Edit in act** to make changes. Subtitles never extend the running time.
+
+### Fade a clip in or out
+
+In an **Act** or **Original** cut, click the clip and choose **Fades** beside the undo arrows. Check the track shown on the button. **V1** fades the whole picture, including shot layers, to or from black. **A1** and **A2** fade the selected sound to or from silence. You can fade one track without unlinking picture and sound.
+
+Drag the **Fade in** and **Fade out** sliders or enter seconds. Use zero for a hard edge. The two durations together must fit within the clip. **Apply** saves both as one undo step. To clear both fades, choose **Reset** followed by **Apply**. **Cancel** or Escape discards the changes.
+
+Small ramps along the bottom of each clip mark its fades. Trimming shortens a fade if it no longer fits, starting with the edge you trim. Splitting keeps the fades on the original outer edges and limits each one to the length of its piece.
+
+In **Episode cut**, choose **Show tracks**, select a clip and open **Fades** to see the saved durations. Choose **Edit Act** in the panel to open the clip’s act, then select the clip there to change its fades.
+
+### Zoom the timeline
+
+**Act**, **Original** and **Episode** cuts open with the entire cut in view and space at the end. Use the magnifying glasses or drag the slider above the ruler. The minimum scale is 1.6 pixels per second for short cuts and one fifth of the **Fit** scale for long cuts. Zoom centers on the playhead when visible, or the middle of the view otherwise.
+
+Press **+** or **=** to zoom in, **−** to zoom out and **0** to fit the whole cut. These shortcuts work without focusing the slider. You can also use the numeric keypad or hold Ctrl or ⌘ with any of these keys. Text fields, dialogs and the terminal keep their own shortcuts.
+
+Hold Ctrl or ⌘ and scroll over a track or the ruler to zoom around the pointer. Click **Fit** to show the whole cut again, including audio that continues past the last image. The fitted view adjusts when you resize the window or toggle the terminal. Zooming leaves the cut and its undo history unchanged.
+
+If a V1 clip is too narrow for its **Play** button, double-click the clip to preview the source. Zoom in to reveal the trim handles on very short clips.
+
+### Undo and redo
+
+Use the two arrows above the left end of the ruler to **Undo** or **Redo** an edit. Both actions pause playback. A linked picture and sound edit counts as one step. Clip additions, splits, trims, moves, unlinks, fades, removals and shot layer changes all use the same history.
+
+Each **Act** and **Original** cut keeps up to 100 edits while the project is open, including edits made through the connected CLI. Switching cuts keeps their histories separate. A new edit clears redo for that cut. Changing its `cut.yaml` outside Mitty resets that cut’s history. Closing the project clears all histories and keeps the saved cuts.
 
 ### Add shot layers
 
-Move the playhead to a V1 shot and click the stacked squares beside the playback controls. Choose **Add layer** to overlay an image or muted video. An overlay video holds its last frame if it ends before the shot. The timeline keeps its three tracks.
+Move the playhead to a V1 shot and click the stacked squares beside the playback controls. Choose **Add layer** to overlay an image or muted video. An overlay video holds its last frame if it ends before the shot. Layers stay inside the V1 clip.
 
 Drag a layer to move it or drag a corner to resize it. Select a covered layer in the list. **Front** and **Back** change the stacking order. **Swap** replaces the picture while keeping the shot’s audio. Click **Done** to return to the source list.
 
@@ -89,13 +147,32 @@ Open **Episode cut** or **Act cut** in the sidebar. Check the scope at the top b
 
 | Scope | What plays and exports | How to make changes |
 | --- | --- | --- |
-| **Episode** | All nonempty acts in playback order, including audio that continues past the last image | Drag the handles in the sidebar or **Act Order**, or use the arrow buttons. Click an act name to jump to it and the scissors to edit it. |
+| **Episode** | All nonempty acts in playback order, including audio that continues past the last image | Drag an act block to change playback order. Double-click it to edit that act. |
 | **Act** | One act’s timeline | Switch from **Episode** to edit the act at the playhead, or choose another act from the menu. |
 | **Original** | The episode’s independent timeline | Edit it directly. Reordering acts leaves this cut intact. |
 
-Mitty assembles the episode on demand and saves act order separately from folder names. From the terminal, `mitty cut show` defaults to **Original**. Add `-a ACT` for one act or `--scope episode` for the assembly.
+### Arrange acts on the episode timeline
 
-Click **Export** and choose an output path. Mitty renders a 1080p MP4 at 24 fps from the original files. Sidecar subtitles appear in previews and remain separate from the exported picture. See [episode export commands](CLI.md#edit-acts-and-render-an-episode) for the same workflow from the terminal.
+**Episode cut** opens with one block per nonempty **Act cut** on the **ACTS** lane. Each block spans the full act, including gaps and trailing audio. Hover over a block for its duration and clip and subtitle counts.
+
+- **Click** inside a block to pause and seek to that point in the episode.
+- **Drag** a block left or right and release at the insertion line to move the whole act. The picture, sound and subtitles move together. Folder names and the contents of each act stay unchanged.
+- **Double-click** a block to open its editable **Act cut**.
+- Choose **Show tracks** to inspect S1, V1, A1 and A2 across act boundaries. Choose **Show acts** to return to the blocks. Both views play and export the same episode.
+
+Empty acts appear in **Act Order** and the sidebar. In **Act Order**, click a name to jump to the start of a populated act or open an empty one for editing. The scissors open any act for editing. To move an act, use the arrow buttons or drag its handle in either list.
+
+### Export the selected cut
+
+Click **Export**, choose a format and select an output path. Both video options render a 1080p MP4 at 24 fps from the original files. The two subtitle options become available when there are captions within the cut.
+
+| Format | Output |
+| --- | --- |
+| **Clean MP4** | Picture and sound without subtitles |
+| **MP4 with subtitles** | Picture with the styled subtitles permanently visible at their cue times, plus sound |
+| **Subtitles (.srt)** | A separate text file with caption timing and line breaks, without styling or animation |
+
+Save the SRT under a different name from any source take’s sidecar. For the [same workflow from the terminal](CLI.md#edit-acts-and-render-an-episode), use `--scope episode` for the assembly or `-a ACT` for one act. The default CLI scope is **Original**.
 
 ## Work with the terminal
 
@@ -118,18 +195,30 @@ To recover an item, move it back to its original path and refresh the project. O
 | Where | Keys | Action |
 | --- | --- | --- |
 | Top tabs | ← / →, Home, End | Switch sections, jump to Episodes or jump to Locations |
+| Switch episode | ↑ / ↓, Home, End | Move between episodes or jump to the first or last one |
+| Switch episode | Enter, Esc | Open the focused episode or close the dialog |
 | Sidebar | F2, Enter, Esc | Rename a focused folder, save the name or cancel |
 | Library search | ⌘K on macOS or Ctrl+K on Windows | Focus **Search library** |
 | Search results | ↑ / ↓, Enter, Esc | Choose a result, open it or clear the filter |
 | Image preview | ← / → | Show the previous or next image |
 | Image or video preview | Esc | Close the preview |
-| Subtitle editor | ⌘Enter or Ctrl+Enter | Apply automatic SRT timing |
+| Source subtitle editor | ⌘Enter or Ctrl+Enter | Apply automatic SRT timing |
+| S1 text editor | ⌘Enter or Ctrl+Enter | Save the caption |
+| S1 text editor | Esc | Discard the current text change |
 | Focused act handle | ↑ / ↓ | Reorder the act |
+| Focused episode block | Enter | Seek to the start of the act |
 | Cut timeline | Space | Play or pause picture and audio |
+| Cut timeline | + or = | Zoom in |
+| Cut timeline | − | Zoom out |
+| Cut timeline | 0 | Fit the entire cut |
+| Cut timeline | Ctrl or ⌘ + scroll | Zoom around the pointer |
+| Focused timeline zoom slider | ← / → | Zoom out or in |
+| Editable timeline | Ctrl+Z or ⌘Z | Undo the last edit in this cut |
+| Editable timeline | Ctrl+Shift+Z, ⌘⇧Z or Ctrl+Y | Redo the last undone edit in this cut |
 | Editable timeline | S | Split at the playhead |
 | Editable timeline | U | Unlink the selected video and audio pair |
 | Editable timeline | Alt + drag an edge | Trim one side of a linked pair for a J-cut or L-cut |
-| Editable timeline | Delete or Backspace | Remove the selected clip and any linked partner |
+| Editable timeline | Delete or Backspace | Remove the selected subtitle or the selected clip and any linked partner |
 | Shot layers | Esc | Close the layer controls |
 
 ## Project folder layout
@@ -141,7 +230,7 @@ my-film/
 ├── CLAUDE.md                     # Claude Code reading instructions
 ├── assets/
 │   ├── characters/<name>/        # profile.md, visuals/ and voices/
-│   ├── locations/<name>/         # profile.md and location references
+│   ├── locations/<name>/         # profile.md, references and optional mitty-episodes.json
 │   └── props/<name>/             # Legacy entries available by search and CLI
 ├── generations/                  # Project-wide imports in Unsorted
 ├── episodes/
@@ -149,16 +238,17 @@ my-film/
 │       ├── description.md        # Episode summary, created on first edit
 │       ├── acts/
 │       │   ├── order.json        # Playback order when saved
+│       │   ├── mitty-episode-id  # Created when a location tags this episode
 │       │   └── act-01/           # Act 01 within this episode
 │       │       ├── description.md # Act summary, created on first edit
 │       │       ├── draft.md      # Plain-text script draft
-│       │       ├── cut.yaml      # Editable act cut, created on first edit
+│       │       ├── cut.yaml      # Act clips and any edited S1 track
 │       │       └── generations/  # Takes and sidecar .srt files
 │       └── cut.yaml              # Original episode cut
 └── .mitty/
     ├── board.yaml                # Card positions, picks and rejected images
     ├── index.db                  # Rebuildable SQLite index
-    └── cache/                    # 480 px thumbnails, 540p previews and 96 kbps M4A audio
+    └── cache/                    # Thumbnails, image layers and standalone audio previews
 ```
 
 Older single-episode projects may keep `acts/` at the project root. Their episode description lives in `episode-description.md` until the episode moves into `episodes/`.
