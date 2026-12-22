@@ -298,12 +298,8 @@ fn bucket(
     kind: &str,
     b: &Bucket,
 ) -> Output {
-    let ep = if kind == "act" {
-        Some(episode(s, cli.episode.as_deref())?)
-    } else {
-        None
-    };
     let _guard = rt.edit_lock()?;
+    let ep = rt.bucket_episode(kind, cli.episode.as_deref(), None)?;
     let result = match b {
         Bucket::List => {
             return Ok(match kind {
@@ -660,7 +656,7 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Output 
                 DocumentAction::Get => (None, None),
                 DocumentAction::Set(input) => (Some(input.value()?), input.expect.as_deref()),
             };
-            let content = rt.draft(&ep, &act, text, expect)?;
+            let content = rt.draft(&ep.id, ep.implicit_root, &act, text, expect)?;
             Ok(json!({"episode":ep.id,"act":act,"content":content,"revision":revision(&content)}))
         }
         Action::Srt(cmd) => subtitles(rt, cmd).await,

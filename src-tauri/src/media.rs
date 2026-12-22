@@ -537,7 +537,8 @@ impl PlaybackSpan<'_> {
 
     fn fade_filters(&self) -> String {
         let c = self.clip;
-        if c.fade_in_sec == 0. && c.fade_out_sec == 0. {
+        let envelope = c.timing().gain_envelope();
+        if envelope.is_empty() {
             return String::new();
         }
         let prefix = if c.track == "v1" { "" } else { "a" };
@@ -546,11 +547,14 @@ impl PlaybackSpan<'_> {
         if offset > 0. {
             filters.push(format!("{prefix}setpts=PTS+round({offset:.6}/TB)"));
         }
-        for (kind, start, duration) in [
-            ("in", 0., c.fade_in_sec),
-            ("out", c.duration_sec - c.fade_out_sec, c.fade_out_sec),
-        ] {
-            if duration > 0. {
+        // FFmpeg's fade filter needs the full ramp. The timestamp offset
+        // above resumes it at the span's position on the source clip.
+        for pair in envelope.windows(2) {
+            let (start, from) = pair[0];
+            let (stop, to) = pair[1];
+            if from != to {
+                let kind = if from < to { "in" } else { "out" };
+                let duration = stop - start;
                 // FFmpeg reads microseconds. A rounded d=0 would select its
                 // default frame/sample count instead of a very short fade.
                 filters.push(format!(

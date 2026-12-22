@@ -1,3 +1,4 @@
+import { InlineNameField } from "./InlineNameField";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRight, File, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, Import, Pencil, FolderSearch } from "lucide-react";
 import { useEditing, saving } from "../control";
@@ -30,57 +31,20 @@ function NameInput({ edit, siblings, onSubmit, onCancel }: {
   const { oldPath, parent, kind } = edit;
   const folder = kind === "folder";
   const initial = oldPath ? (kind === "note" ? noteTitle(oldPath) : filename(oldPath)) : "";
-  const [name, setName] = useState(initial);
-  const [failure, setFailure] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  const saving = useRef(false);
-  const label = (oldPath ? "Rename " : "New ") + kind;
-  const trimmed = name.trim();
   const ext = oldPath ? oldPath.slice(oldPath.lastIndexOf(".")) : ".md";
-  const file = kind !== "note" || /\.(md|markdown|txt)$/i.test(trimmed) ? trimmed : trimmed + ext;
-  const path = (parent ? parent + "/" : "") + file;
-  const duplicate = siblings.some(item => item.path !== oldPath && item.path.toLowerCase() === path.toLowerCase());
-  const error = !trimmed ? "" : /^[.]|[\\/:*?"<>|]|[.]$/.test(trimmed) ? "Choose a valid name."
-    : duplicate ? "That name is in use." : failure;
-  const cancel = () => {
-    if (saving.current) return;
-    saving.current = true;
-    onCancel();
-  };
-  const save = async () => {
-    if (saving.current || error) return;
-    if (!trimmed || path === oldPath) return cancel();
-    saving.current = true;
-    try {
-      await onSubmit(path);
-    } catch (err) {
-      saving.current = false;
-      setFailure(String(err));
-      input.current?.focus();
-    }
-  };
-
-  useEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-    input.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-
   return (
-    <form className="tree-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <input
-        ref={input}
-        className="sb-create-input"
-        aria-label={label}
-        aria-invalid={!!error}
-        placeholder={folder ? "Folder name" : "Note title"}
-        value={name}
-        onChange={e => { setName(e.target.value); setFailure(""); }}
-        onBlur={() => { if (error || !trimmed) cancel(); else void save(); }}
-        onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) cancel(); }}
-      />
-      {error && <div role="alert" className="tree-error">{error}</div>}
-    </form>
+    <InlineNameField className="tree-form" initial={initial}
+      label={(oldPath ? "Rename " : "New ") + kind}
+      placeholder={folder ? "Folder name" : "Note title"}
+      resolve={value => {
+        const file = kind !== "note" || /\.(md|markdown|txt)$/i.test(value) ? value : value + ext;
+        const path = (parent ? parent + "/" : "") + file;
+        const duplicate = siblings.some(item => item.path !== oldPath && item.path.toLowerCase() === path.toLowerCase());
+        const error = /^[.]|[\\/:*?"<>|]|[.]$/.test(value) ? "Choose a valid name."
+          : duplicate ? "That name is in use." : "";
+        return { name: path === oldPath ? "" : path, error };
+      }}
+      onSave={onSubmit} onCancel={onCancel} />
   );
 }
 

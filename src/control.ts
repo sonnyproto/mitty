@@ -109,6 +109,11 @@ export interface TransportControl {
     selectedLayerId: string | null;
     layers: ResolvedLayer[];
     clips: string[];
+    timeline?: {
+      mountedClips: number; mountedCues: number; mountedActs: number;
+      totalClips: number; totalCues: number; totalActs: number;
+      startSec: number; endSec: number; pixelsPerSecond: number;
+    };
     active: Record<"v1" | "a1" | "a2", string | null>;
   };
 }

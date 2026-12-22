@@ -103,17 +103,29 @@ test("visible blank space after a short cut stays seekable at low zoom", () => {
   }
 });
 
-test("clip fades use local time, including paused seeks and shared fade boundaries", () => {
-  for (const t of [0, 0.25, 1, 2, 3]) assert.equal(fadeGain(t, 3), 1);
-  assert.equal(fadeGain(0, 3, 1, 2), 0);
-  assert.equal(fadeGain(0.25, 3, 1, 2), 0.25);
-  assert.equal(fadeGain(1, 3, 1, 2), 1);
-  assert.equal(fadeGain(2, 3, 1, 2), 0.5);
-  assert.equal(fadeGain(3, 3, 1, 2), 0);
-  assert.equal(fadeGain(0.5, 3, 0, 1), 1);
-  assert.equal(fadeGain(2.5, 3, 1, 0), 1);
-  assert.equal(fadeGain(-0.01, 3, 1, 0), 0);
-  assert.equal(fadeGain(3.01, 3, 0, 1), 0);
+test("sample Rust gain points in clip time across covered spans and paused seeks", () => {
+  const picture = { id: "v", startSec: 7 };
+  const voice = { id: "a", startSec: 7 };
+  const saved = { v: [[0, 0], [1, 1], [3, 0]], a: [[0, 1], [2, 1], [3, 0]] };
+  for (const [at, value] of [[6.99, 0], [7, 0], [7.25, 0.25], [8, 1], [9, 0.5], [10, 0], [10.01, 0]]) {
+    assert.equal(fadeGain(picture, at, saved), value);
+  }
+  assert.equal(fadeGain(voice, 9, saved), 1);
+  assert.equal(fadeGain(voice, 9.5, saved), 0.5);
+  assert.equal(fadeGain(voice, 9.5), 1);
+  assert.equal(fadeGain(null, 8, saved), 1);
+  assert.equal(fadeGain({ id: "constructor", startSec: 0 }, 0, saved), 1);
+});
+
+test("trim previews can replace or clear one envelope without affecting other clips", () => {
+  const saved = { v: [[0, 0], [3, 1]], a: [[0, 1], [2, 0]] };
+  const picture = { id: "v", startSec: 1 };
+  const voice = { id: "a", startSec: 1 };
+  const changed = { v: [[0, 0], [2, 1]] };
+  assert.equal(fadeGain(picture, 2, saved, changed), 0.5);
+  assert.equal(fadeGain(voice, 2, saved, changed), 0.5);
+  assert.equal(fadeGain(picture, 2, saved, { v: [] }), 1);
+  assert.equal(fadeGain(picture, 2, saved), 1 / 3);
 });
 
 test("ruler labels stay separated from subsecond editing through long assemblies", () => {

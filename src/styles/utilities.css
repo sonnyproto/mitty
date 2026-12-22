@@ -1,0 +1,17 @@
+.text-muted {
+  color: var(--on-surface-muted);
+}
+
+.text-err {
+  color: var(--warm-accent);
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

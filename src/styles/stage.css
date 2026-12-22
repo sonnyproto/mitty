@@ -1,0 +1,18 @@
+/* ── Floating White Sheets Row ── */
+.content-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+
+.stage-wrap {
+  position: relative;
+  container: stage / inline-size;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface-lowest);
+  border-radius: var(--radius-sheet);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}

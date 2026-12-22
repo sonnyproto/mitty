@@ -35,10 +35,11 @@ function gesture(t) {
   };
   const requests = [];
   const rendered = [];
+  const curves = [];
   const drag = clipDragPreview(cut, edit => new Promise(resolve => {
     requests.push({ edit, resolve });
-  }), value => rendered.push(value));
-  return { drag, nextFrame, frames, requests, rendered };
+  }), (value, envelopes) => { rendered.push(value); curves.push(envelopes); });
+  return { drag, nextFrame, frames, requests, rendered, curves };
 }
 
 test("a slow reply paints during a continuous drag, then only the latest position is sent", async t => {
@@ -49,12 +50,12 @@ test("a slow reply paints during a continuous drag, then only the latest positio
   assert.deepEqual(requests.map(r => r.edit), [move(2)]);
   for (let n = 3; n < 100; n++) drag.update(move(n));
   assert.equal(frames.size, 0);
-  requests[0].resolve([{ ...video, startSec: 2 }]);
+  requests[0].resolve({ clips: [{ ...video, startSec: 2 }], envelopes: {} });
   await first;
   assert.equal(rendered[0].clips[0].startSec, 2);
   const last = nextFrame();
   assert.deepEqual(requests.map(r => r.edit), [move(2), move(99)]);
-  requests[1].resolve([{ ...video, startSec: 99 }]);
+  requests[1].resolve({ clips: [{ ...video, startSec: 99 }], envelopes: {} });
   await last;
   assert.equal(rendered.at(-1).clips[0].startSec, 99);
   assert.equal(video.startSec, 0);
@@ -62,12 +63,15 @@ test("a slow reply paints during a continuous drag, then only the latest positio
 });
 
 test("zero fades omitted by Rust clear the old fade without losing layers or other clips", async t => {
-  const { drag, nextFrame, requests, rendered } = gesture(t);
+  const { drag, nextFrame, requests, rendered, curves } = gesture(t);
   drag.update({ op: "trim", edge: "right", clip: "v", solo: true, delta: -2 });
   const frame = nextFrame();
-  requests[0].resolve([{ id: "v", startSec: 0, inSec: 0, durationSec: 1, fadeInSec: 1 }]);
+  const envelopes = { v: [[0, 0], [1, 1]] };
+  requests[0].resolve({ clips: [{ id: "v", startSec: 0, inSec: 0, durationSec: 1, fadeInSec: 1 }], envelopes });
   await frame;
   const [preview] = rendered;
+  assert.equal(curves[0], envelopes);
+  assert.ok(!("envelopes" in preview));
   assert.equal(preview.clips[0].fadeOutSec, undefined);
   assert.equal(video.fadeOutSec, 0.5);
   assert.equal(preview.clips[0].composition, video.composition);
@@ -82,7 +86,7 @@ test("closing a gesture cancels scheduled work and invalidates late replies", as
   const first = nextFrame();
   drag.update(move(2));
   drag.close();
-  requests[0].resolve([{ ...video, startSec: 1 }]);
+  requests[0].resolve({ clips: [{ ...video, startSec: 1 }], envelopes: {} });
   await first;
   assert.equal(frames.size, 0);
   assert.deepEqual(rendered, []);

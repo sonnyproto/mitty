@@ -1,5 +1,5 @@
 import type { Edit } from "./control";
-import { prepareTrim, type DragEdit, type DragSnapshot } from "./clipDrag";
+import { prepareTrim, type DragEdit, type DragPreview, type DragSnapshot } from "./clipDrag";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
@@ -10,7 +10,6 @@ import type {
   CutState,
   CutTarget,
   CutTimeline,
-  TimelineClip,
   PipelineStats,
   ProjectSnapshot,
   MemoryIndex,
@@ -88,7 +87,7 @@ export const api = {
   getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget): Promise<CutState> {
     return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null });
   },
-  async previewClipDrag(snapshot: DragSnapshot, edit: DragEdit, target: CutNav): Promise<TimelineClip[]> {
+  async previewClipDrag(snapshot: DragSnapshot, edit: DragEdit, target: CutNav): Promise<DragPreview> {
     const ready = prepareTrim(snapshot, edit, () => invoke("resolve_trim_durations", {
       episodeId: target.episodeId, scope: target.scope, act: target.act ?? null, edit,
     }));

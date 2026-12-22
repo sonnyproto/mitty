@@ -15,6 +15,18 @@
 
 Keep an object's data and the operations that protect it together. In Rust, use values, methods and focused modules. Extract a crate when it provides a useful dependency boundary or can be tested on its own. Keep file access, Tauri handles and window state outside pure timing code.
 
+## Project sessions and UI state
+
+The [desktop entry point](../src-tauri/src/lib.rs) registers commands and connects the application lifecycle. The [desktop session](../src-tauri/src/desktop/mod.rs) serializes project transitions. Opening a project and rebuilding its index share the same startup path. Acquire the project's editor lease before discarding an index. A normal refresh keeps the runtime and its undo history alive.
+
+Keep command adapters grouped by responsibility in [desktop](../src-tauri/src/desktop/). Both the desktop and the CLI resolve the current episode through the [project runtime](../src-tauri/src/project.rs). For a write, validate the current folder layout while holding the document lock. After asynchronous work, check the identity of the session that requested it. Closing and reopening the same path creates a different session.
+
+[ProjectRuntime](../src-tauri/src/worker.rs) owns the editor lease and the lifetime of its workers. The [board](../src-tauri/src/worker/board.rs) keeps its revision and data under one lock. [Scanning](../src-tauri/src/worker/scan.rs) discovers assets, [media jobs](../src-tauri/src/worker/processing.rs) manage processing and duration probes, and [file events](../src-tauri/src/worker/watch.rs) keep the index current. Route moves and renames through the [relocation code](../src-tauri/src/worker/relocate.rs) so paths and metadata change together.
+
+The [React workspace](../src/workspace/) owns the current snapshot and project subscriptions. Navigation within the project should keep those subscriptions alive. An incoming watcher event can introduce a new asset. A delayed response to a local edit can only patch fields on an existing asset in the same session. Keep these two operations distinct.
+
+Shared sidebar editing behavior lives in [InlineNameField](../src/components/InlineNameField.tsx). Each owner still decides how a displayed name maps to a stored folder or file. Keep the shared CSS entry point in [styles.css](../src/styles.css) and component rules in [styles](../src/styles/). Preserve import order when moving a rule that overrides an earlier declaration.
+
 ## Follow a trim from pointer to disk
 
 Suppose a 12-second clip has a four-second fade in and a five-second fade out. Drag its right edge back to six seconds. The left fade stays at four seconds, leaving two seconds for the right fade. A linked audio clip has its own fade values and source limits.
@@ -28,6 +40,14 @@ The [CLI](CLI.md) sends the same editing operations through the running project 
 
 Right-edge previews use indexed source durations. When a known audio or video asset is still waiting for duration metadata, the first drag resolves its limit and any linked limits through Rust. Preview and commit share an in-memory probe keyed to the original revision, even when the pointer is released early. A failed probe can be retried. Offline clips absent from the index retain the legacy fallback. Keep tests for both indexed and pending sources.
 
+### Long timelines
+
+The [lane index](../src/timelineWindow.ts) belongs to a saved cut. It answers visibility queries in timeline seconds, including clips that start before the viewport and overlap it. During a drag, overlay the changed items on the saved results. Rebuild the index when the saved items change. Keep the scale and scroll width tied to the entire timeline.
+
+Render a margin around the viewport so a small scroll can reuse the mounted items. When several entries collapse onto one pixel, the overview can use a representative item. Keep the selected, focused and moving items available. Only the full cut and Rust playback intervals determine what plays, which object a command edits and what gets exported.
+
+When profiling, compare release builds using the same viewport, zoom, playback backend and disposable project. Include a dense Fit view and a zoomed view of a long cut. Measure mounted items separately from total items. A CLI seek measures command delivery and state updates. Measure first-frame latency separately if the question concerns the decoder.
+
 ## Save decisions and derive views
 
 An act owns its clips, links, layer placements and authored captions. An episode owns act order. Reordering acts must leave each act file intact. Compute offsets, visible caption intervals and block summaries together when reading the assembly. Include leading gaps and audio tails. Empty acts remain available for ordering.
@@ -40,6 +60,10 @@ Rust computes [visible intervals per track](../src-tauri/crates/mitty-timeline/s
 
 The desktop receives ordered intervals for V1, A1 and A2. Each entry contains the start, end and clip index in the same cut snapshot. Search those intervals locally during playback. Discard the plan when the cut changes. A temporary drag can change which clip is visible, so its preview must use the tentative positions.
 
+The same Rust module converts V1 opacity and A1/A2 gain into linear envelopes. Each point pairs a time in seconds with a value from zero to one. An empty envelope means full intensity. Omit unchanged, full-intensity clips from the saved playback plan. A drag preview explicitly supplies an empty curve when trimming removes the last fade.
+
+The WebView interpolates the points in clip time. Rust clips the curve to each audible interval for AVFoundation and supplies absolute times to the mixer. FFmpeg applies the original ramps with a timestamp offset for an interrupted clip. Test the middle of a fade after another clip stops covering it. The intensity should be exactly what it would have been without the interruption.
+
 The desktop loads the Rust subtitle catalog at startup. Rust converts highlight boundaries to UTF-16 offsets for the browser and uses UTF-8 offsets for export. Test both with unspaced CJK, combining marks and emoji. Sample the current highlight and opacity locally using the playback clock.
 
 ### Native timeline playback
@@ -50,9 +74,15 @@ The [macOS player](../src-tauri/native/MittyPlayer.m) adapts the plan to Apple's
 
 Scope transport messages to a session and sequence number. Ignore obsolete deliveries after seeks, cut replacement and project close. Sample the shared clock at a bounded rate. Keep UI animation local and never drive the decoder from a render loop. Stop and release the old player before enabling a replacement.
 
+After a paused seek settles for 100 ms, a ready, stationary player can [prepare playback](https://developer.apple.com/documentation/avfoundation/avplayer/preroll%28atrate%3Acompletionhandler%3A%29). Cancel pending preparation on the next transport action or session close. Playback never waits for a warmup callback.
+
 ### Compatibility and export
 
 For cuts with image layers, overlays or custom placement, keep the interactive WebView compositor. When audio is available, pass only the A1 and A2 intervals to the native player. The muted visual layers follow the native clock. This mode needs no native video surface or transparent opening in the editor.
+
+The [layer scene](../src/layerScene.ts) describes the fitted rectangles for the picture and its handles. The [WebGL2 compositor](../src/layerGpu.ts) draws the layers in Rust's back-to-front order. A texture holds the last decoded frame for one active source. Refresh video textures on [decoded frame callbacks](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) and release textures when their sources leave the scene. A placement change can redraw the cached texture. Apply picture opacity to the finished stack, including transparent overlays.
+
+The [picture component](../src/components/LayerPicture.tsx) can prepare one extra muted, paused original for the next visible interval. The decoder key includes source revision and the mapping from timeline time to source time. Reuse the existing decoder across continuous splits. A different in-point can require a separate decoder even for the same file. Keep the ordinary layer elements available if GPU initialization, upload or context recovery fails.
 
 Use the [WebView transport](../src/cutPlayback.ts) on other platforms, for unsupported cuts or when native playback fails. Preserve the playhead and prevent simultaneous audio output. Keep source previews independent of the cut. Rust continues to coordinate FFmpeg exports for every playback mode.
 

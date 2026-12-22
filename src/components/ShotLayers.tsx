@@ -1,88 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import { BringToFront, Check, Image, Move, Plus, RefreshCw, RotateCcw, SendToBack, Trash2 } from "lucide-react";
 import { SourceRow } from "./VideoPreview";
-import { api, thumbUrl, videoSourceUrl } from "../api";
+import { LayerPicture, type LayerDiagnostics } from "./LayerPicture";
+import { layerBox, layerPlane, planeStyle, standbyPlane, type NextShot } from "../layerScene";
+export type { LayerDiagnostics } from "./LayerPicture";
 import { useEditing, type LayerEdit } from "../control";
 import type { Asset, Placement, ResolvedLayer, TimelineClip } from "../types";
-
-// Only muted layers follow the transport. Hold the nearest frame outside
-// the source range. A slow video decoder must never interrupt the audio.
-function Video({ asset, time, playing, monitorRef }: {
-  asset: Asset; time: number; playing: boolean; monitorRef?: RefObject<HTMLVideoElement>;
-}) {
-  const ownRef = useRef<HTMLVideoElement>(null);
-  const ref = monitorRef ?? ownRef;
-  const started = useRef(false);
-  const correction = useRef(0);
-  const [failed, setFailed] = useState(false);
-  const url = videoSourceUrl(asset);
-  useEffect(() => {
-    const media = ref.current!;
-    setFailed(false);
-    started.current = false;
-    correction.current = 0;
-    media.src = url;
-    return () => {
-      media.pause();
-      media.removeAttribute("src");
-      media.load();
-    };
-  }, [url, ref]);
-  useEffect(() => {
-    const media = ref.current;
-    if (!media || failed) return;
-    const sync = () => {
-      const end = Number.isFinite(media.duration) ? media.duration : Infinity;
-      const running = playing && time >= 0 && time < end;
-      const target = Math.max(0, Math.min(time, end - 0.001));
-      const drift = Math.abs(media.currentTime - target);
-      const now = performance.now();
-      if (!running || !started.current) {
-        if (drift > 0.002) media.currentTime = target;
-        correction.current = now;
-      } else if (!media.seeking && drift > 0.2 && now - correction.current >= 750) {
-        media.currentTime = target;
-        correction.current = now;
-      }
-      if (running && !started.current) void media.play().catch(error => {
-        if (error.name !== "AbortError" && media.getAttribute("src") === url) setFailed(true);
-      });
-      if (!running && !media.paused) media.pause();
-      started.current = running;
-    };
-    if (media.readyState >= 1) sync();
-    else media.addEventListener("loadedmetadata", sync, { once: true });
-    return () => media.removeEventListener("loadedmetadata", sync);
-  }, [url, time, playing, failed, ref]);
-  return <>
-    <video className="cut-monitor-video" ref={ref} muted playsInline preload="auto" onError={() => setFailed(true)} />
-    {failed && <span className="layer-warning" role="alert">Cannot play original video · {asset.name}</span>}
-  </>;
-}
-
-function Still({ asset }: { asset: Asset }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    void api.layerImage(asset.relPath).then(file => {
-      if (mounted) setSrc(thumbUrl(file));
-    }).catch(() => { if (mounted) setFailed(true); });
-    return () => { mounted = false; };
-  }, [asset.relPath, asset.mtimeMs]);
-  if (failed) return <span className="layer-warning">Preview unavailable · {asset.name}</span>;
-  return src ? <img className="cut-monitor-video" src={src} draggable={false} alt="" onError={() => setFailed(true)} /> : null;
-}
-
-function rect(layer: ResolvedLayer, asset?: Asset) {
-  const aspect = asset?.width && asset.height ? asset.width / asset.height : 16 / 9;
-  const ratio = aspect / (16 / 9);
-  return {
-    left: layer.x + "%", top: layer.y + "%",
-    width: layer.scale * Math.min(ratio, 1) + "%",
-    height: layer.scale * Math.min(1 / ratio, 1) + "%",
-  };
-}
 
 type LayerProps = {
   shot: TimelineClip;
@@ -102,7 +25,9 @@ type Gesture = {
   delta: (e: React.PointerEvent) => Placement;
 };
 
-export function LayerStack({ shot, layers, assets, selected, select, edit, playhead, playing, opacity, monitorRef }: LayerProps & {
+export function LayerStack({ shot, layers, assets, selected, select, edit, playhead, playing, opacity, monitorRef,
+  next, diagnostics }: Omit<LayerProps, "shot"> & {
+  shot: TimelineClip | null; next: NextShot | null; diagnostics: Ref<LayerDiagnostics>;
   playhead: number; playing: boolean; opacity: number; monitorRef: RefObject<HTMLVideoElement>;
 }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -114,7 +39,7 @@ export function LayerStack({ shot, layers, assets, selected, select, edit, playh
     drag.current = null;
     setDraft(null);
   }
-  useEffect(() => { cancel(); }, [shot.id, !!selected]);
+  useEffect(() => { cancel(); }, [shot?.id, !!selected]);
 
   function begin(e: React.PointerEvent, layer: ResolvedLayer, resize = false) {
     if (!selected || !frame.current || drag.current || e.button !== 0) return;
@@ -155,34 +80,26 @@ export function LayerStack({ shot, layers, assets, selected, select, edit, playh
     if (!gesture || e.pointerId !== gesture.pointer) return;
     const delta = gesture.delta(e);
     cancel();
-    if (selected && Object.keys(delta).length) {
+    if (selected && shot && Object.keys(delta).length) {
       edit({ action: "set", clip: shot.id, id: gesture.start.id, manual: true, ...delta });
     }
   }
 
-  const current = (layer: ResolvedLayer) => drag.current?.start.id === layer.id ? { ...layer, ...draft } : layer;
+  const planes = useMemo(() => shot ? layers.map(layer => layerPlane(shot,
+    drag.current?.start.id === layer.id ? { ...layer, ...draft } : layer, assets.get(layer.assetId))) : [],
+    [shot, layers, draft, assets]);
+  const standby = useMemo(() => standbyPlane(next, planes, assets), [next, planes, assets]);
+  const outline = selected && (planes.find(plane => plane.layer.id === selected.id)?.box ??
+    layerBox(selected, assets.get(selected.assetId)));
   return (
     <div ref={frame} className={selected ? "layer-stack is-editing" : "layer-stack"}
       onPointerMove={e => { if (drag.current?.pointer === e.pointerId) setDraft(drag.current.delta(e)); }}
       onPointerUp={finish} onLostPointerCapture={cancel} onPointerCancel={cancel}>
       {/* Fade the composite over the monitor's black background. Keep edit handles visible. */}
-      <div className="layer-composite" style={{ position: "absolute", inset: 0, opacity }}>
-        {layers.map(layer => {
-          const asset = assets.get(layer.assetId);
-          return (
-            <div key={layer.id} className="layer-plane" style={rect(current(layer), asset)}
-              onPointerDown={e => begin(e, layer)}>
-              {!asset ? <span className="layer-warning">Missing media</span> :
-                asset.mediaKind === "image" ?
-                  <Still key={asset.id + asset.mtimeMs} asset={asset} /> :
-                  <Video asset={asset} time={shot.inSec + playhead - shot.startSec - layer.anchorSec}
-                    playing={playing} monitorRef={layer.id === "base" ? monitorRef : undefined} />}
-            </div>
-          );
-        })}
-      </div>
-      {selected && (
-        <div className="layer-outline" style={rect(current(selected), assets.get(selected.assetId))}>
+      <LayerPicture planes={planes} standby={standby} standbyAt={next?.at ?? 0} playhead={playhead}
+        playing={playing} opacity={opacity} monitorRef={monitorRef} diagnostics={diagnostics} onPointerDown={begin} />
+      {selected && outline && (
+        <div className="layer-outline" style={planeStyle(outline)}>
           <span className="layer-center" title="Move selected layer" onPointerDown={e => begin(e, selected)}>
             <Move size={14} />
           </span>

@@ -1,0 +1,109 @@
+/* Render scope, act sequencing and the read-only assembly. */
+.cut-switcher { display: flex; align-items: center; min-width: 0; gap: 9px; }
+.cut-switcher .seg-tabs { margin: 0; }
+.cut-switcher .seg-tab { height: 28px; font-family: inherit; }
+.cut-switcher .archive-target-select { min-width: 72px; max-width: min(17vw, 180px); }
+.cut-switcher select:focus-visible { outline: 2px solid var(--primary); }
+.act-grip, .act-order-row button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #596b82;
+  padding: 0;
+  width: 23px;
+  height: 27px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.act-order-row button:disabled { cursor: default; opacity: 0.3; }
+.act-order-row button:enabled:hover, .act-grip:hover {
+  color: var(--primary);
+  background: rgba(11,87,208,.08);
+}
+button.act-grip {
+  touch-action: none;
+  cursor: grab;
+  color: #76859a;
+  width: 19px;
+}
+button.act-grip.is-dragging { cursor: grabbing; color: var(--primary); }
+.tree-act .sb-item-row .act-grip { position: absolute; right: 27px; z-index: 1; }
+.tree-act .act-grip + .tree-toggle { padding-right: 48px; }
+.tree-act .sb-item-row:has(.trash-button) .act-grip { right: 51px; }
+.tree-act .sb-item-row:has(.trash-button) .tree-toggle { padding-right: 72px; }
+[data-act-row] { position: relative; }
+[data-act-row][data-drop]::after {
+  content: "";
+  z-index: 2;
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+  pointer-events: none;
+}
+[data-drop="before"]::after { top: -1px; }
+[data-drop="after"]::after { bottom: -1px; }
+.act-order-list { min-height: 0; overflow-y: auto; padding: 3px 7px 9px; }
+.act-order-row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 48px;
+  border-radius: 10px;
+  padding: 2px;
+}
+.act-order-row:hover { background: var(--surface-container); }
+.act-order-row.is-current { background: var(--primary-container); }
+.act-order-row .act-position {
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 1px;
+  height: 42px;
+  padding-left: 4px;
+  color: var(--on-surface);
+  font-size: 12px;
+  font-weight: 570;
+}
+.act-position span { max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.act-position small { color: #536074; font-size: 11px; font-weight: 400; }
+.edit-current-act { min-width: 30px; max-width: 132px; }
+.edit-current-act span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-assembled .tl-clip { cursor: pointer; }
+.is-assembled .tl-handle { display: none; }
+.is-assembled .tl-canvas, .is-assembled .tl-labels { padding-top: 20px; }
+.tl-act-boundary {
+  position: absolute;
+  top: 0;
+  bottom: 2px;
+  overflow: hidden;
+  border-left: 1px solid #6593ce;
+  z-index: 2;
+  pointer-events: none;
+}
+.tl-act-boundary span {
+  display: block;
+  background: #e1ebfb;
+  line-height: 20px;
+  font-size: 11px;
+  font-weight: 580;
+  color: var(--primary-hover);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 0 5px;
+  overflow: hidden;
+}
+.cut-monitor-blank { padding: 10px; text-align: center; color: #b2bdce; letter-spacing: 0; font-size: 13px; }
+@container cut (max-width: 440px) {
+  .is-assembled .tl-row-v { height: 38px; }
+  .is-assembled .tl-row-a { height: 31px; }
+  .act-order-row { min-height: 41px; }
+  .act-order-row .act-position { height: 37px; }
+}

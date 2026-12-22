@@ -1,3 +1,4 @@
+import { InlineNameField, folderNameError } from "./InlineNameField";
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Box, ChevronRight, ListFilter, MapPin, Pencil, Plus, Search, User, X } from "lucide-react";
@@ -78,34 +79,15 @@ function LibraryRows({ names, selected, pointed, editing, children }: {
 }
 
 function NameField({ edit, names, done }: { edit: Edit; names: string[]; done: (name?: string) => void }) {
-  const [value, setValue] = useState(edit.oldName ?? "");
-  const input = useRef<HTMLInputElement>(null);
-  const finished = useRef(false);
-  const name = value.trim();
-  const duplicate = names.some(n => n !== edit.oldName && n.toLowerCase() === name.toLowerCase());
-  const error = duplicate ? "That name is already in use."
-    : /^[.]|[\\/:*?"<>|]/.test(name) ? "Use a valid folder name." : "";
-  const finish = (cancel = false) => {
-    if (finished.current) return;
-    finished.current = true;
-    done(cancel || !name || error || name === edit.oldName ? undefined : name);
-  };
-  useLayoutEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-    input.current?.scrollIntoView({ block: "nearest" });
-  }, []);
   return (
-    <form className="sb-create-form" onSubmit={e => { e.preventDefault(); if (!error) finish(); }}>
-      <input ref={input} className="sb-create-input" value={value}
-        aria-label={(edit.oldName ? "Rename " : "New ") + edit.kind}
-        placeholder={edit.kind[0].toUpperCase() + edit.kind.slice(1) + " name"}
-        aria-invalid={!!error} onChange={e => setValue(e.target.value)}
-        onBlur={() => finish()} onKeyDown={e => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) finish(true);
-        }} />
-      {error && <div role="alert" className="tree-error">{error}</div>}
-    </form>
+    <InlineNameField className="sb-create-form" initial={edit.oldName}
+      label={(edit.oldName ? "Rename " : "New ") + edit.kind}
+      placeholder={edit.kind[0].toUpperCase() + edit.kind.slice(1) + " name"}
+      resolve={name => ({
+        name: name === edit.oldName ? "" : name,
+        error: folderNameError(name, names, edit.oldName),
+      })}
+      onSave={done} onCancel={() => done()} />
   );
 }
 

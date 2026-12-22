@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useMemo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Scissors } from "lucide-react";
 import { useEditing } from "../control";
 import { folderLabel } from "../storyTree";
@@ -42,12 +42,12 @@ export function CutSwitcher({ episode, nav, currentAct, onChange }: ScopeProps) 
   );
 }
 
-interface GripProps { episode: EpisodeInfo; name: string; reorder: ReorderActs }
+interface GripProps { episode: EpisodeInfo; name: string; reorder: ReorderActs; index?: number }
 
 // Pointer capture works in the desktop WebView even with native file drops enabled.
 // Resolve the nearest row in this episode only, including expanded folders of varying heights.
-export function ActGrip({ episode, name, reorder }: GripProps) {
-  const from = episode.acts.indexOf(name);
+export function ActGrip({ episode, name, reorder, index }: GripProps) {
+  const from = index ?? episode.acts.indexOf(name);
   const drag = useRef<{ pointer: number; rows: HTMLElement[]; to: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   useEditing(dragging);
@@ -117,25 +117,26 @@ export function ActGrip({ episode, name, reorder }: GripProps) {
 interface OrderProps {
   episode: EpisodeInfo;
   sections: ActSection[];
-  time: number;
+  current?: string;
   reorder: ReorderActs;
   seek: (time: number) => void;
   edit: (name: string) => void;
 }
 
-export function ActOrder({ episode, sections, time, reorder, seek, edit }: OrderProps) {
+export const ActOrder = memo(function ActOrder({ episode, sections, current, reorder, seek, edit }: OrderProps) {
+  const lookup = useMemo(() => new Map(sections.map(s => [s.act, s])), [sections]);
   return (
     <div className="cut-bin act-order" data-act-list>
       <div className="cut-bin-head"><span>ACT ORDER</span><span>{episode.acts.length}</span></div>
       <div className="act-order-list">
         {episode.acts.map((name, index) => {
-          const section = sections.find(s => s.act === name);
+          const section = lookup.get(name);
           const label = folderLabel("act", name);
           const duration = section?.durationSec ?? 0;
-          const active = section && time >= section.startSec && time < section.startSec + duration;
+          const active = name === current;
           return (
             <div data-act-row key={name} className={`act-order-row${active ? " is-current" : ""}`}>
-              <ActGrip episode={episode} name={name} reorder={reorder} />
+              <ActGrip episode={episode} name={name} reorder={reorder} index={index} />
               <button type="button" className="act-position"
                 title={duration ? "Jump to " + label : "Edit " + label}
                 onClick={() => section && duration ? seek(section.startSec) : edit(name)}>
@@ -154,4 +155,4 @@ export function ActOrder({ episode, sections, time, reorder, seek, edit }: Order
       </div>
     </div>
   );
-}
+});

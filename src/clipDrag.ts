@@ -1,7 +1,12 @@
 import type { Edit } from "./control";
-import type { Asset, CutTimeline, TimelineClip } from "./types";
+import type { Asset, CutTimeline, GainEnvelopes, TimelineClip } from "./types";
 
 export type DragEdit = Extract<Edit, { op: "move" | "trim" }>;
+export interface DragPreview {
+  clips: TimelineClip[];
+  envelopes: GainEnvelopes;
+}
+
 export interface DragSnapshot {
   clips: TimelineClip[];
   durationsMs: Record<string, number>;
@@ -64,8 +69,8 @@ function withTimings(cut: CutTimeline, updates: TimelineClip[]): CutTimeline {
 // commits independently, without waiting for or trusting a preview response.
 export function clipDragPreview(
   cut: CutTimeline,
-  request: (edit: DragEdit) => Promise<TimelineClip[]>,
-  render: (cut: CutTimeline) => void,
+  request: (edit: DragEdit) => Promise<DragPreview>,
+  render: (cut: CutTimeline, envelopes?: GainEnvelopes) => void,
 ) {
   let pending: DragEdit | null = null;
   let frame: number | null = null;
@@ -86,7 +91,7 @@ export function clipDragPreview(
       const updates = await request(edit);
       // Only one reply can arrive at a time. Draw it even if the pointer has
       // moved again so a slow IPC round trip cannot starve a continuous drag.
-      if (!closed) render(withTimings(cut, updates));
+      if (!closed) render(withTimings(cut, updates.clips), updates.envelopes);
     } catch (error) {
       if (!closed && !pending) {
         console.warn("Clip preview failed", error);

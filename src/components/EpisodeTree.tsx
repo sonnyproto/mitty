@@ -1,3 +1,4 @@
+import { InlineNameField, folderNameError } from "./InlineNameField";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlignLeft, ChevronRight, FileText, Folder, FolderOpen, Images, Pencil, Plus, Scissors, Star,
@@ -45,56 +46,16 @@ export function StoryNameField({ edit, siblings, onSave, onCancel, modal = false
   const kind = parent ? "act" : "episode";
   const [suggestion] = useState(() => oldName ?? nextFolder(kind, siblings));
   const initial = folderLabel(kind, suggestion);
-  const [name, setName] = useState(initial);
-  const input = useRef<HTMLInputElement>(null);
-  const done = useRef(false);
-  const value = name.trim();
-  const displayName = folderLabel(kind, value).toLowerCase();
-  const duplicate = siblings.some(id =>
-    id !== oldName && folderLabel(kind, id).toLowerCase() === displayName
-  );
-  const error = duplicate ? "That name is already in use."
-    : /^[.]|[\\/:*?"<>|]/.test(value) ? "Use a valid folder name." : "";
-  const finish = (cancel = false) => {
-    if (done.current) return;
-    done.current = true;
-    if (cancel || !value || error || (oldName && value === initial)) onCancel();
-    else onSave(value === initial ? suggestion : value);
-  };
-
-  useLayoutEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-    input.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-
   return (
-    <form className="sb-create-form tree-form" onSubmit={event => {
-      event.preventDefault();
-      if (!error && (value || !modal)) finish();
-    }}>
-      <input
-        ref={input}
-        className="sb-create-input"
-        aria-label={`${oldName ? "Rename" : "New"} ${kind}`}
-        aria-invalid={!!error}
-        title="Enter to save, Escape to cancel"
-        value={name}
-        onChange={event => setName(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            finish(true);
-          }
-        }}
-        onBlur={modal ? undefined : () => finish(!oldName && value === initial)}
-      />
-      {error && <div className="tree-error" role="alert">{error}</div>}
-      {modal && <footer>
-        <button type="button" className="tb-btn" onClick={() => finish(true)}>Cancel</button>
-        <button type="submit" className="tb-btn tb-btn-ink" disabled={!value || !!error}>Create episode</button>
-      </footer>}
-    </form>
+    <InlineNameField className="sb-create-form tree-form" initial={initial}
+      label={(oldName ? "Rename " : "New ") + kind}
+      submitLabel={modal ? "Create episode" : undefined}
+      cancelInitialOnBlur={!oldName}
+      resolve={value => ({
+        name: value === initial ? oldName ? "" : suggestion : value,
+        error: folderNameError(value, siblings, oldName, id => folderLabel(kind, id)),
+      })}
+      onCancel={onCancel} onSave={onSave} />
   );
 }
 

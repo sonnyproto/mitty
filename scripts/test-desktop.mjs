@@ -324,11 +324,26 @@ try {
     }
     assert.fail("Transport did not reach " + condition + " · " + JSON.stringify(state().transport));
   };
+  // These short cuts fit in one window on every supported viewport. Check
+  // actual DOM mounts against CLI data without assuming a platform's scale.
+  function checkTimeline(transport, grouped = false) {
+    const { timeline, sections, clips } = transport;
+    const acts = sections.filter(s => s.durationSec > 0).length;
+    assert.equal(timeline.totalClips, clips.length);
+    assert.equal(timeline.totalActs, acts);
+    assert.ok(timeline.totalCues > 0);
+    assert.equal(timeline.mountedClips, grouped ? 0 : clips.length);
+    assert.equal(timeline.mountedCues, grouped ? 0 : timeline.totalCues);
+    assert.equal(timeline.mountedActs, acts);
+    assert.ok(timeline.pixelsPerSecond > 0);
+    assert.ok(timeline.startSec <= transport.playhead && transport.playhead <= timeline.endSec);
+  }
   windowAction("go","cut");
   assert.throws(() => windowAction("select","unknown"), /unknown clip id/);
   windowAction("select",cut.clips[0].id);
   windowAction("seek","0.5");
   assert.equal(state().transport.subtitle,"第一句");
+  checkTimeline(state().transport);
   assert.deepEqual(state().transport.clips,cut.clips.map(c => c.id));
   assert.deepEqual(state().transport.active, { v1:cut.clips[0].id, a1:cut.clips[1].id, a2:cut.clips[2].id });
   assert.equal(state().transport.selectedClipId,cut.clips[0].id);
@@ -440,7 +455,9 @@ try {
   edit("cut","append",moved.id,"-a","final");
   edit("cut","append",voice.id,"-a","act-01");
   windowAction("go","cut","-a","final");
-  assert.equal((await verifyScope("act",2)).act,"final");
+  const editableAct = await verifyScope("act",2);
+  assert.equal(editableAct.act,"final");
+  checkTimeline(editableAct);
   windowAction("play");
   const running = await awaitTransport(t => t.playhead > 0.35);
   assert.equal(running.backend, "webview");
@@ -466,6 +483,7 @@ try {
   let assembly = await verifyScope("episode",3);
   assert.deepEqual(assembly.sections.map(s => s.act),["act-01","final"]);
   assert.equal(assembly.act, "act-01");
+  checkTimeline(assembly, true);
   windowAction("seek", String(assembly.sections[1].startSec - 0.4));
   windowAction("play");
   await awaitTransport(t => t.act === "final" && t.audio.a1?.time > 0.2);
@@ -488,6 +506,11 @@ try {
   assert.deepEqual(state().tree[0].acts.map(a => a.name),["final","act-01"]);
   windowAction("seek",String(assembly.sections[1].startSec + 0.04));
   assert.equal(state().transport.act,"act-01");
+  // Selecting through the CLI expands all four lanes without seeking.
+  windowAction("select", assembly.clips[0]);
+  const expanded = await awaitTransport(t => t.selectedClipId === assembly.clips[0]);
+  checkTimeline(expanded);
+  assert.equal(expanded.act, "act-01");
   // No explicit act means follow the episode playhead, even if the most
   // recently edited act was a different one.
   windowAction("go","cut","--scope","act");
@@ -747,6 +770,13 @@ try {
       assert.equal(composite.monitor.muted, true);
       assert.equal(composite.monitor.error, null);
       assert.ok(Math.abs(composite.monitor.time - composite.native.time) < 0.3);
+      const renderer = composite.compositor;
+      assert.ok(["webgl2", "dom"].includes(renderer.mode));
+      if (renderer.mode === "webgl2") {
+        assert.equal(renderer.textures, composite.layers.length);
+        assert.ok(renderer.frames > 0 && renderer.uploads >= renderer.textures);
+      }
+      assert.equal(renderer.predecode.asset, null, "continuous split opened a redundant decoder");
       windowAction("stop");
 
       // A layered cut with neither audio track has no work for AVFoundation.
@@ -759,6 +789,20 @@ try {
       assert.equal(visual.backend, "webview");
       assert.equal(visual.native, null);
       assert.equal(visual.monitor.muted, true);
+
+      // Invisible WebKit windows can defer decoding, but the same muted
+      // standby element should survive the gap and become the next monitor.
+      edit("cut", "append", locationClip.id, "--at", "3.5", ...originalScope);
+      await verifyScope("original", 4);
+      windowAction("seek", "3.25");
+      const idle = await awaitTransport(t => !t.active.v1 && t.compositor?.predecode.asset === locationClip.id);
+      const standby = idle.compositor.predecode;
+      assert.ok(standby.muted && standby.paused);
+      windowAction("seek", "3.5");
+      const promoted = await awaitTransport(t => t.active.v1 && t.monitor?.readyState >= 2);
+      assert.ok(promoted.compositor.predecode.reuses > standby.reuses);
+      assert.equal(promoted.compositor.predecode.asset, null);
+      console.log("PASS: layered monitor", renderer, "promoted decoder", promoted.compositor.predecode);
       console.log("PASS: native macOS timeline, split, silent mix, gap, replay, native audio under edited layers and video-only fallback");
     }
   } finally {

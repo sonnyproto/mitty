@@ -1,0 +1,108 @@
+/* Under-Card SRT Subtitle Strip */
+.srt-strip {
+  margin-top: 6px;
+}
+
+.srt-preview-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 11px;
+  border-radius: 12px;
+  border: 1px dashed var(--outline);
+  background: var(--surface-low);
+  color: var(--on-surface-muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+  font-size: 11.5px;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.srt-preview-btn:hover {
+  border-color: var(--primary);
+  background: var(--surface-lowest);
+  color: var(--primary);
+}
+
+.srt-preview-btn.has-srt {
+  border-style: solid;
+  border-color: transparent;
+  background: var(--surface-container);
+  color: var(--on-surface);
+}
+
+.srt-icon {
+  flex-shrink: 0;
+  color: var(--on-surface-muted);
+}
+
+.srt-preview-btn.has-srt .srt-icon {
+  color: var(--primary);
+}
+
+.srt-preview-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srt-editor-box {
+  background: var(--surface-lowest);
+  border: 1.5px solid var(--primary);
+  border-radius: 14px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 10px 28px rgba(11, 87, 208, 0.14);
+}
+
+.srt-textarea {
+  width: 100%;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--on-surface);
+  background: var(--surface-low);
+  resize: vertical;
+  outline: none;
+}
+
+.srt-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.srt-editor-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.srt-mini-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--surface-container);
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.srt-mini-btn:hover {
+  background: var(--surface-high);
+  color: var(--on-surface);
+}
+
+.srt-mini-btn.is-save {
+  background: var(--primary);
+  color: #ffffff;
+}

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEventHandler, type RefObject } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState, type PointerEventHandler, type RefObject } from "react";
+import { timelineWindow, type TimelineWindow } from "../timelineWindow";
 import { MoveHorizontal, ZoomIn, ZoomOut } from "lucide-react";
 import { rulerInterval, rulerLabel, timelineScale, zoomScroll, ZOOM_STEP, type TimelineZoom, type ZoomAction } from "../timeline";
 
@@ -7,6 +8,11 @@ export function useTimelineZoom(duration: number, playhead: number, pointerDown:
   const [width, setWidth] = useState(0);
   const [zoom, setZoom] = useState<TimelineZoom>("auto");
   const { scale, min, max } = timelineScale(duration, width, zoom);
+  const [viewport, setViewport] = useState(() => timelineWindow(0, width, scale));
+  const updateViewport = useCallback(() => {
+    const next = timelineWindow(scrollRef.current!.scrollLeft, width, scale);
+    setViewport(old => old.start === next.start && old.end === next.end && old.scale === scale ? old : next);
+  }, [scale, width]);
   const pendingLeft = useRef<number | null>(null);
 
   useLayoutEffect(() => {
@@ -24,7 +30,15 @@ export function useTimelineZoom(duration: number, playhead: number, pointerDown:
     if (pendingLeft.current === null) return;
     scrollRef.current!.scrollLeft = pendingLeft.current;
     pendingLeft.current = null;
+    updateViewport();
   });
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current!;
+    updateViewport();
+    el.addEventListener("scroll", updateViewport, { passive: true });
+    return () => el.removeEventListener("scroll", updateViewport);
+  }, [updateViewport]);
 
   const zoomAt = useCallback((requested: number, x: number) => {
     const next = Math.max(min, Math.min(max, requested));
@@ -60,11 +74,11 @@ export function useTimelineZoom(duration: number, playhead: number, pointerDown:
     zoomAt(next, x >= 0 && x < width ? x : width / 2);
   }, [scale, playhead, width, zoomAt]);
 
-  function reveal(time: number, inset = width / 2) {
+  const reveal = useCallback((time: number, inset = width / 2) => {
     pendingLeft.current = time * scale - inset;
-  }
+  }, [scale, width]);
 
-  return { scrollRef, width, scale, min, max, change, reveal };
+  return { scrollRef, width, scale, min, max, change, reveal, viewport };
 }
 
 type Timeline = ReturnType<typeof useTimelineZoom>;
@@ -93,27 +107,18 @@ export function TimelineZoomControls({ timeline }: { timeline: Timeline }) {
   );
 }
 
-export function TimeRuler({ timeline, onPointerDown }: {
-  timeline: Timeline;
+export const TimeRuler = memo(function TimeRuler({ viewport, onPointerDown }: {
+  viewport: TimelineWindow;
   onPointerDown: PointerEventHandler<HTMLDivElement>;
 }) {
-  const { scrollRef, width, scale } = timeline;
-  const step = rulerInterval(scale);
-  const spacing = step * scale;
-  const [first, setFirst] = useState(0);
-  // Only render labels near the viewport, even when editing hours at high zoom.
-  useEffect(() => {
-    const el = scrollRef.current!;
-    const update = () => setFirst(Math.max(0, Math.floor(el.scrollLeft / spacing) - 2));
-    update();
-    el.addEventListener("scroll", update);
-    return () => el.removeEventListener("scroll", update);
-  }, [scrollRef, spacing]);
-
+  const step = rulerInterval(viewport.scale);
+  const spacing = step * viewport.scale;
+  const first = Math.max(0, Math.floor(viewport.start / step) - 1);
+  const count = Math.ceil(viewport.end / step) - first + 1;
   return (
     <div className="tl-ruler" onPointerDown={onPointerDown}
       style={{ backgroundSize: `${spacing / 5}px 5px` }}>
-      {Array.from({ length: Math.ceil(width / spacing) + 5 }, (_, i) => {
+      {Array.from({ length: count }, (_, i) => {
         const tick = first + i;
         return <div key={tick} className="tl-tick" style={{ left: tick * spacing }}>
           <span>{rulerLabel(tick * step)}</span>
@@ -121,4 +126,4 @@ export function TimeRuler({ timeline, onPointerDown }: {
       })}
     </div>
   );
-}
+});

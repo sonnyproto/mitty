@@ -1,0 +1,82 @@
+/* Project-wide notes share the typography and writing surface of Draft. */
+.memory-tree { margin: 0 0 10px; }
+.memory-row { display: flex; align-items: center; min-width: 0; position: relative; }
+.memory-row > .sb-item { min-width: 0; flex: 1; }
+.memory-row > .tree-toggle, .memory-row > .tree-page { padding-right: 4px; }
+.memory-root .tree-toggle { font-weight: 600; }
+.memory-actions { display: flex; align-items: center; flex-shrink: 0; }
+.memory-row:not(.memory-root):not(:hover):not(:focus-within) .memory-actions {
+  position: absolute;
+  right: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.memory-action {
+  height: 25px;
+  width: 23px;
+  border: 0;
+  padding: 0;
+  color: #56667c;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.memory-action:hover, .memory-action:focus-visible {
+  background: var(--primary-container);
+  color: var(--primary);
+}
+.sidebar .trash-button:is(:hover, :focus-visible),
+.block-actions .trash-button:is(:hover, :focus-visible) { color: #b3261e; background: #fce8e6; }
+.memory-tree .tree-error { overflow-wrap: anywhere; }
+.memory-tree .memory-deep { margin-left: 1px; padding-left: 2px; }
+.memory-page .draft-heading { overflow-wrap: anywhere; }
+.memory-page .memory-status { flex-shrink: 0; }
+.memory-page { container-type: inline-size; }
+.memory-page .draft-sheet { gap: 18px; }
+.memory-page .draft-heading { margin-bottom: 5px; }
+.profile-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.profile-heading .tb-btn { flex-shrink: 0; }
+.profile-subtitle { color: var(--on-surface-variant); margin-top: -14px; overflow-wrap: anywhere; font-size: 14px; }
+.profile-fields { display: grid; gap: 22px; padding: 5px 0 84px; }
+.profile-field { display: grid; gap: 8px; font-weight: 600; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.profile-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 12px 16px;
+  color: var(--on-surface);
+  background: var(--surface-low);
+  border: 1px solid var(--outline-subtle);
+  border-radius: 12px;
+  font: 400 14px/1.65 var(--font-sans);
+}
+.profile-field textarea:focus { outline: 2px solid var(--primary); background: var(--surface-lowest); }
+.profile-field textarea::placeholder { color: var(--on-surface-muted); }
+.memory-page .draft-editor {
+  min-height: 260px;
+  padding: 18px 0 0;
+  border-top: 1px solid var(--outline-subtle);
+}
+.memory-status, .memory-issue strong { display: inline-flex; align-items: center; gap: 5px; }
+.memory-status svg { color: #146c2e; }
+.memory-note, .memory-issue {
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  background: var(--surface-low);
+  color: var(--on-surface-variant);
+}
+.memory-issue { background: var(--amber-container); color: var(--amber-ink); }
+.memory-issue p { margin: 5px 0; }
+.memory-issue summary { cursor: pointer; font-weight: 600; }
+.memory-issue pre { white-space: pre-wrap; max-height: 170px; overflow: auto; user-select: text; }
+.memory-choices { display: flex; gap: 6px; flex-wrap: wrap; }
+.memory-issue button { margin-top: 8px; }
+@container (max-width: 315px) {
+  .memory-page .draft-meta { align-items: start; flex-direction: column; gap: 6px; }
+  .memory-page .draft-heading { font-size: 24px; }
+}

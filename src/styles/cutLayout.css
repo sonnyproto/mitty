@@ -1,0 +1,80 @@
+@container monitor (max-width: 740px) {
+  .cut-transport .jl-hint { display: none; }
+  .cut-transport .tb-btn { padding: 0 9px; }
+}
+@container monitor (max-width: 550px) {
+  .cut-transport .tb-btn span { display: none; }
+  .cut-transport .tb-btn { width: 30px; height: 30px; justify-content: center; padding: 0; }
+  .cut-transport { gap: 4px; }
+  .cut-transport .timecode { font-size: 10px; margin: 0; }
+}
+@container monitor (max-width: 462px) {
+  .cut-transport .timecode { display: none; }
+  .cut-transport { justify-content: center; }
+}
+/* Show the export destination in the button as long as it fits. */
+@container monitor (min-width: 318px) and (max-width: 550px) {
+  .cut-transport .export-scope { width: auto; padding-inline: 9px; }
+  .cut-transport .export-scope span { display: inline; }
+}
+@container monitor (min-width: 210px) and (max-width: 317px) {
+  .is-assembled .cut-transport .export-scope { width: auto; padding-inline: 8px; }
+  .is-assembled .cut-transport .export-scope span { display: inline; }
+}
+@container monitor (min-width: 350px) and (max-width: 462px) {
+  .is-assembled .cut-transport .timecode { display: inline; }
+  .is-assembled .cut-transport { justify-content: space-between; }
+}
+.cut-transport .tb-btn { white-space: nowrap; }
+@container cut (max-width: 620px) {
+  .cut-monitor-area { padding: 10px; }
+  .cut-bin { width: 194px; }
+  .layer-actions button { gap: 2px; }
+  .layer-number input { font-size: 11px; padding: 0 4px; }
+}
+@container cut (min-width: 320px) and (max-width: 440px) {
+  .cut-sources {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .cut-sources .cut-bin-head { align-items: center; }
+  .cut-sources .bin-voice-filter { margin: 4px 10px 4px 0; }
+  .cut-sources .bin-voice-filter > span { margin-right: 4px; }
+  .cut-sources .cut-bin-list { grid-column: 1 / -1; }
+}
+@container cut (max-width: 440px) {
+  .cut-upper { flex-direction: column-reverse; }
+  .cut-monitor-area { min-height: 0; gap: 4px; }
+  .cut-bin { width: 100%; height: 40%; border-top: 1px solid var(--outline-subtle); }
+  .cut-bin-head { padding-block: 5px; }
+  .cut-layout .cut-timeline { height: 198px; }
+  .cut-layout .tl-row-v { height: 46px; }
+  .cut-layout .tl-row-a { height: 37px; }
+  .cut-layout .tl-row-s { height: 32px; }
+  .cut-upper > .layer-panel { height: 157px; position: relative; }
+  .layer-panel .cut-bin-head { padding: 3px 8px 3px 9px; }
+  .layer-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(154px, 1.5fr);
+    grid-template-rows: auto auto auto;
+    padding: 1px 6px 7px;
+    gap: 5px;
+  }
+  .layer-panel button.layer-add {
+    position: absolute;
+    top: 4px;
+    right: 69px;
+    padding-inline: 6px;
+    font-size: 11px;
+    min-height: 25px;
+  }
+  .layer-list { grid-row: 1 / 4; }
+  .layer-list .cut-bin-item { padding: 0 6px; gap: 4px; }
+  .layer-fields { padding: 0; border: 0; }
+  .layer-actions button { font-size: 11px; padding: 0 3px; }
+  .layer-actions button[aria-label="Remove layer"] { flex-basis: 26px; }
+  .layer-panel .layer-list svg { flex-shrink: 0; }
+  .layer-panel .layer-list small { display: none; }
+  .layer-panel .layer-list .layer-adjusted { flex-shrink: 0; }
+}

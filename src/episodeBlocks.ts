@@ -4,23 +4,33 @@ import type { ActSection } from "./types";
 // list *after* removing the source, matching orderActs and the sidebar grips.
 export function episodeDrop(
   acts: readonly string[], sections: readonly ActSection[], fromAct: string, at: number,
-): { index: number; timeSec: number } | null {
+) {
+  return episodeDrag(acts, sections, fromAct)?.drop(at) ?? null;
+}
+
+// Validate the saved order once, then look up each pointer position against
+// the complete assembly, including empty and currently unmounted sections.
+export function episodeDrag(acts: readonly string[], sections: readonly ActSection[], fromAct: string) {
   const from = acts.indexOf(fromAct);
-  if (!Number.isFinite(at) || from < 0 || acts.length !== sections.length ||
-      sections.some((s, i) => s.act !== acts[i])) return null;
+  if (from < 0 || acts.length !== sections.length || sections.some((s, i) => s.act !== acts[i])) return null;
   const source = sections[from];
   if (source.durationSec <= 0) return null;
-  const next = sections.findIndex((s, i) => {
-    const middle = s.startSec + s.durationSec / 2;
-    // Dropping directly on a neighbor's center moves past it in either direction.
-    return i < from ? at <= middle : at < middle;
-  });
-  const slot = next < 0 ? sections.length : next;
-  const last = sections[sections.length - 1];
-  const timeSec = sections[slot]?.startSec ?? last.startSec + last.durationSec;
-  const index = slot > from ? slot - 1 : slot;
-  // Crossing only zero-length acts has no visible effect. Leave their order
-  // alone unless they are explicitly moved in the Act Order list.
-  if (index === from || (timeSec >= source.startSec && timeSec <= source.startSec + source.durationSec)) return null;
-  return { index, timeSec };
+  return { from, drop(at: number) {
+    if (!Number.isFinite(at)) return null;
+    let lo = 0, hi = sections.length;
+    while (lo < hi) {
+      const i = (lo + hi) >>> 1;
+      const s = sections[i];
+      const middle = s.startSec + s.durationSec / 2;
+      // A neighbour's exact centre counts as moving past it in either direction.
+      if (i < from ? at <= middle : at < middle) hi = i;
+      else lo = i + 1;
+    }
+    const last = sections[sections.length - 1];
+    const timeSec = sections[lo]?.startSec ?? last.startSec + last.durationSec;
+    const index = lo > from ? lo - 1 : lo;
+    // Only moving across empty acts has no visible effect.
+    if (index === from || (timeSec >= source.startSec && timeSec <= source.startSec + source.durationSec)) return null;
+    return { index, timeSec };
+  } };
 }

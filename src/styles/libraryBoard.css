@@ -1,0 +1,79 @@
+/* The character profile, media group controls and individual media cards
+   all live in the same translated and scaled canvas world. */
+.board-profile { position: absolute; left: 0; top: 0; }
+.board-profile .memory-page {
+  position: relative;
+  inset: auto;
+  padding: 12px 16px 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--outline-subtle);
+  box-shadow: 0 2px 8px rgb(15 23 42 / 5%);
+  overflow: visible;
+}
+.board-profile .draft-sheet { gap: 12px; }
+.board-profile .draft-meta { flex-flow: row nowrap; align-items: center; gap: 8px; }
+.board-profile-label, .board-heading {
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  font-size: 13px;
+  gap: 7px;
+  color: var(--on-surface-variant);
+  user-select: none;
+}
+.board-profile-label svg, .board-heading > svg { color: var(--primary); }
+.board-profile .memory-status { margin-left: auto; font-size: 11px; }
+.board-profile .tb-icon { width: 26px; height: 26px; background: var(--surface-low); }
+.board-profile .draft-heading { margin: 0; font-size: 21px; }
+.board-profile .profile-subtitle { margin-top: -9px; font-size: 13px; }
+.board-profile .profile-fields { gap: 14px; padding: 0; }
+.board-profile .profile-field { gap: 5px; font-size: 12px; color: var(--on-surface-variant); }
+.board-profile .profile-field textarea {
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  border-radius: 9px;
+  min-height: 4.5em;
+  max-height: 11em;
+}
+.board-profile .draft-editor { min-height: 300px; font-size: 13px; }
+.board-heading {
+  position: absolute;
+  width: 268px;
+  height: 30px;
+  white-space: nowrap;
+}
+.board-heading span { font-size: 11px; color: var(--on-surface-muted); }
+.board-heading button {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--surface-low);
+  color: var(--primary);
+  border: 1px solid var(--outline-subtle);
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  cursor: pointer;
+}
+.board-heading button:hover { background: var(--primary-container); }
+.board-empty {
+  position: absolute;
+  width: 268px;
+  min-height: 108px;
+  display: grid;
+  place-items: center;
+  color: var(--on-surface-muted);
+  font-size: 12px;
+  border-radius: var(--radius-card);
+  border: 1px dashed var(--outline);
+  background: var(--surface-low);
+  user-select: none;
+}
+.arena-block.is-voice .block-media { height: 84px; }
+.arena-block.is-voice .audio-well { padding: 8px 12px; }
+.arena-block.is-voice .audio-well-head { padding-right: 96px; }
+.arena-block.is-voice .waveform-bars { height: 30px; }
+.arena-block.is-voice .block-actions { opacity: 1; }
+.arena-block.is-voice .block-caption { height: 40px; }

@@ -308,11 +308,17 @@ During a source preview, `ui state` reports the open asset in `preview` and the 
 
 In a cut, use `transport.playhead` for timeline seconds and `transport.backend` to select the relevant diagnostics.
 
+`transport.timeline` reports the visible window with its rendering margin, the scale in pixels per second, and mounted and total counts for clips, cues and acts. The number of mounted items depends on zoom and selection. Use `transport.clips` for the full list of clip IDs, including items outside the viewport.
+
 - With `native`, `transport.native` reports the macOS player's sampled time, status, playback state and seek count. The native time is in timeline seconds. Picture and both audio tracks share this clock. A sample can lag the displayed playhead between updates.
 - With `native-audio`, the same clock drives both audio tracks while the WebView draws the picture. The monitor can report a separate muted video decoder. Compare its source time against the playhead using the clip's in-point.
 - With `webview`, `transport.audio.a1` and `transport.audio.a2` report source time in seconds, pause state, media errors and cumulative seek counts. These clocks use each clip's in-point. Convert to timeline seconds with `startSec + time - inSec`. A gap can leave a track inactive.
 
 The `monitor` and `audio` fields describe WebView media elements. Do not interpret an absent element as a decoder failure during native playback.
+
+When the WebView draws the picture, inspect `transport.compositor` independently of the audio backend. Its `mode` is `webgl2` for an active GPU stack or `dom` for the normal single layer and fallback path. Check `fallback` for a renderer error. The frame and upload counters describe work done by this compositor. They do not measure dropped frames.
+
+The `predecode` object identifies the paused, muted source prepared for a later interval. A reuse counts a standby decoder promoted to the current shot. A hit means the decoder already had a frame near the requested time. A seek can reuse the element but still require a different frame. A continuous split that reuses the active decoder needs no standby source.
 
 ## Terminal tabs
 

@@ -299,10 +299,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Output {
         app,
         json!({"type":"prepare","writes":cli.writes(),"root":rt.root}),
     )?;
-    if state
-        .current_runtime()
-        .is_none_or(|r| !std::sync::Arc::ptr_eq(&r, &rt))
-    {
+    if !state.is_current(&rt) {
         return Err("active project changed".into());
     }
     let result = tauri::async_runtime::block_on(cli::execute(&rt, &cli, true))?;

@@ -1,0 +1,106 @@
+.cut-monitor-area {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 22px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.cut-monitor-frame {
+  position: relative;
+  width: min(100cqw, 177.77778cqh, 640px);
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+}
+
+/* Only the native monitor looks through WKWebView. Paint the surrounding
+   canvas and sheet around its rounded bounds, behind all DOM controls. */
+html:has(.cut-layout.is-native),
+body:has(.cut-layout.is-native),
+#root:has(.cut-layout.is-native),
+.app-shell:has(.cut-layout.is-native),
+.stage-wrap:has(.cut-layout.is-native),
+.cut-layout.is-native,
+.cut-layout.is-native .cut-monitor-frame {
+  background: transparent;
+}
+
+.cut-layout.is-native { isolation: isolate; }
+body:has(.cut-layout.is-native)::before,
+.cut-layout.is-native::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: var(--monitor-inset);
+  z-index: -1;
+  border-radius: var(--radius-card);
+  box-shadow: 0 0 0 100vmax var(--surface-canvas);
+}
+.cut-layout.is-native::before { box-shadow: 0 0 0 100vmax var(--surface-lowest); }
+.cut-native-fade {
+  position: absolute;
+  inset: 0;
+  background: black;
+  pointer-events: none;
+}
+
+.cut-monitor-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.cut-monitor-blank {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: #6b7280;
+}
+
+.cut-transport {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.transport-left,
+.transport-mid,
+.transport-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timecode {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--on-surface-variant);
+  margin-left: 6px;
+}
+
+.jl-hint {
+  font-size: 11px;
+  color: var(--on-surface-muted);
+  margin-right: 4px;
+}
+
+.cut-toast {
+  font-size: 12px;
+  font-weight: 500;
+  color: #146c2e;
+}

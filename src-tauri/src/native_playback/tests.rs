@@ -59,16 +59,16 @@ fn original_intervals_resume_at_their_source_and_fade_offsets() {
     assert_eq!(
         spans[2],
         json!({"track":"v1","path":rt.root.join("take.mov"),
-        "start":3., "end":5., "source":2.25, "clipStart":1., "clipDuration":4.,
-        "fadeIn":3., "fadeOut":0.})
+        "start":3., "end":5., "source":2.25, "gain":[[3., 2./3.], [4., 1.], [5., 1.]]})
     );
     assert_eq!(spans[3]["track"], "a1");
     assert_eq!(spans[4]["track"], "a2");
-    assert_eq!(spans[4]["fadeOut"], 0.5);
+    assert!(spans[3].get("gain").is_none());
+    assert_eq!(spans[4]["gain"], json!([[1., 1.], [6.5, 1.], [7., 0.]]));
     assert_eq!(spans[4]["path"], json!(rt.root.join("voice.wav")));
-    let desktop = crate::DesktopCutState::new(
+    let desktop = crate::desktop::cuts::DesktopCutState::new(
         &rt,
-        crate::CutState {
+        crate::cut_history::CutState {
             cut,
             can_undo: false,
             can_redo: false,
@@ -140,10 +140,10 @@ fn unsupported_shots_keep_native_audio_and_leave_picture_to_the_webview() {
     assert_eq!(spans.len(), 2);
     assert_eq!(spans[0]["track"], "a1");
     assert_eq!(spans[1]["track"], "a2");
-    assert_eq!(spans[1]["fadeOut"], 0.5);
-    let state = json!(crate::DesktopCutState::new(
+    assert_eq!(spans[1]["gain"], json!([[1., 1.], [6.5, 1.], [7., 0.]]));
+    let state = json!(crate::desktop::cuts::DesktopCutState::new(
         &rt,
-        crate::CutState {
+        crate::cut_history::CutState {
             cut: cut.clone(),
             can_undo: false,
             can_redo: false,

@@ -1,0 +1,90 @@
+:root {
+  /* 2026 Google Material 3 Expressive × NotebookLM / Gemini Surface System */
+  --surface-canvas: #f0f4f9;
+  --surface-lowest: #ffffff;
+  --surface-low: #f8fafd;
+  --surface-container: #e9eef6;
+  --surface-high: #dfe6f2;
+  --outline: #d3dbe8;
+  --outline-subtle: #e3e8f1;
+
+  --on-surface: #1f1f1f;
+  --on-surface-variant: #444746;
+  --on-surface-muted: #747775;
+
+  --primary: #0b57d0;
+  --primary-hover: #0842a0;
+  --primary-container: #d3e3fd;
+  --on-primary-container: #041e49;
+
+  --tertiary-container: #c4eed0;
+  --on-tertiary-container: #072711;
+  --lavender-container: #e8def8;
+  --on-lavender-container: #1d192b;
+  --warm-container: #ffdad6;
+  --warm-accent: #b3261e;
+  --amber-container: #ffefca;
+  --amber-ink: #6d4c00;
+
+  --radius-sheet: 22px;
+  --radius-card: 16px;
+  --radius-sm: 10px;
+  --radius-pill: 999px;
+
+  --spring: cubic-bezier(0.2, 0.9, 0.3, 1.12);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --font-sans: "Google Sans Text", "Google Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-display: "Google Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+select,
+option,
+[data-tauri-drag-region],
+.mitty-brand,
+.sb-section-head,
+.sb-current-project,
+.breadcrumb,
+.projects-title,
+.draft-heading,
+.cut-bin-head,
+.tl-ruler-corner,
+.tl-label-row,
+.tl-ruler,
+.tl-clip,
+.tl-handle,
+.canvas-stage.is-panning {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--surface-canvas);
+  color: var(--on-surface);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── App Shell: Borderless M3 Expressive Floating Panels on #F0F4F9 ── */
+.app-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: var(--surface-canvas);
+  padding: 0 12px 12px 0;
+  gap: 8px;
+}

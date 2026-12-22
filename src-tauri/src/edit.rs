@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 impl TimelineClip {
-    fn timing(&self) -> Timing {
+    pub(crate) fn timing(&self) -> Timing {
         Timing {
             start_sec: self.start_sec,
             in_sec: self.in_sec,
@@ -192,7 +192,6 @@ pub fn validate(cut: &CutTimeline) -> Result<(), String> {
 
 /// A preview has no project handle. Reapply each pointer position to the original
 /// clips and use only the durations already known to the monitor.
-#[tauri::command]
 pub fn preview_clip_drag(
     clips: Vec<TimelineClip>,
     durations_ms: std::collections::HashMap<String, u64>,

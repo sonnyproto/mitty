@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { memo, useMemo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Play, Plus, Square, Star, Volume2 } from "lucide-react";
 import { audioUrl } from "../api";
 import type { Asset } from "../types";
@@ -39,7 +39,7 @@ export function useBinVoice(sources: Asset[], blocked: boolean) {
     };
   }, [playing, request, visible, stop]);
 
-  return {
+  return useMemo(() => ({
     id: playing?.id,
     failed: visible && request.failed ? request.id : null,
     stop,
@@ -48,7 +48,7 @@ export function useBinVoice(sources: Asset[], blocked: boolean) {
       setRequest(src && playing?.id !== asset.id ? { id: asset.id, src } : null);
     },
     audio: playing && <audio key={playing.src} ref={player} className="bin-voice-preview" hidden />,
-  };
+  }), [playing, visible, request, stop]);
 }
 
 interface CutSourceBinProps {
@@ -61,7 +61,7 @@ interface CutSourceBinProps {
   exportLabel: string;
 }
 
-export function CutSourceBin({ sources, allVoices, setAllVoices, voice, onPreview, onAppend, exportLabel }: CutSourceBinProps) {
+export const CutSourceBin = memo(function CutSourceBin({ sources, allVoices, setAllVoices, voice, onPreview, onAppend, exportLabel }: CutSourceBinProps) {
   return (
     <div className="cut-bin cut-sources">
       {voice.audio}
@@ -121,4 +121,4 @@ export function CutSourceBin({ sources, allVoices, setAllVoices, voice, onPrevie
       </div>
     </div>
   );
-}
+});

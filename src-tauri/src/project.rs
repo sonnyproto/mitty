@@ -261,6 +261,37 @@ pub fn import(root: &Path, target: &str, sources: &[PathBuf]) -> Result<Vec<Stri
 }
 
 impl ProjectRuntime {
+    pub(crate) fn require_root(&self, expected: &Path) -> Result<(), String> {
+        if self.root != expected {
+            return Err("active project changed".into());
+        }
+        Ok(())
+    }
+
+    /// Resolve against current folders, including legacy episodes that may have migrated.
+    pub(crate) fn resolve_episode(
+        &self,
+        id: Option<&str>,
+        implicit: Option<bool>,
+    ) -> Result<EpisodeInfo, String> {
+        let ep = episode(&self.structure()?, id)?;
+        if implicit.is_some_and(|expected| expected != ep.implicit_root) {
+            return Err("episode layout changed".into());
+        }
+        Ok(ep)
+    }
+
+    pub(crate) fn bucket_episode(
+        &self,
+        kind: &str,
+        id: Option<&str>,
+        implicit: Option<bool>,
+    ) -> Result<Option<EpisodeInfo>, String> {
+        (kind == "act")
+            .then(|| self.resolve_episode(id, implicit))
+            .transpose()
+    }
+
     pub fn check_episode(&self, id: &str, implicit: bool) -> Result<(), String> {
         check_name(id)?;
         if !implicit {
@@ -517,23 +548,23 @@ impl ProjectRuntime {
     ) -> Result<crate::cut_history::CutState, String> {
         let mut history = self.edit_lock()?;
         self.check_episode(&ep.id, ep.implicit_root)?;
-        let current = episode(&self.structure()?, Some(&ep.id))?;
-        if current.implicit_root != ep.implicit_root {
-            return Err("episode layout changed".into());
-        }
+        let current = self.resolve_episode(Some(&ep.id), Some(ep.implicit_root))?;
         let path = target.editable_path(&self.root, &current)?;
         history.edit(&path, change)
     }
 
     pub fn draft(
         &self,
-        ep: &EpisodeInfo,
-        act: &str,
+        episode_id: &str,
+        implicit_root: bool,
+        act_name: &str,
         content: Option<&str>,
         expect: Option<&str>,
     ) -> Result<String, String> {
         let _guard = self.edit_lock()?;
-        let path = inside(&self.root, &format!("{}/draft.md", act_dir(ep, act)))?;
+        let ep = self.resolve_episode(Some(episode_id), Some(implicit_root))?;
+        let act = act(&ep, Some(act_name))?;
+        let path = inside(&self.root, &format!("{}/draft.md", act_dir(&ep, act)))?;
         let old = manifest::read_text(&path)?;
         check_revision(&old, expect)?;
         if let Some(text) = content {

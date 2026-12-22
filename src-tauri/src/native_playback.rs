@@ -7,6 +7,7 @@ use crate::{
     models::{CutTimeline, MediaKind, PlaybackPlan},
     worker::ProjectRuntime,
 };
+use mitty_timeline::playback::{span_envelope, GainEnvelope};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{hash_map::Entry, HashMap, VecDeque},
@@ -24,10 +25,8 @@ struct Span {
     start: f64,
     end: f64,
     source: f64,
-    clip_start: f64,
-    clip_duration: f64,
-    fade_in: f64,
-    fade_out: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gain: GainEnvelope,
 }
 
 #[derive(PartialEq)]
@@ -95,10 +94,12 @@ impl Plan {
                     start,
                     end,
                     source: clip.in_sec + (start - clip.start_sec),
-                    clip_start: clip.start_sec,
-                    clip_duration: clip.duration_sec,
-                    fade_in: clip.fade_in_sec,
-                    fade_out: clip.fade_out_sec,
+                    gain: playback
+                        .envelopes
+                        .get(&clip.id)
+                        .map_or_else(Vec::new, |points| {
+                            span_envelope(points, clip.start_sec, start, end)
+                        }),
                 });
             }
         }
@@ -334,11 +335,7 @@ pub(crate) mod mac {
         let app = webview.app_handle().clone();
         webview
             .with_webview(move |view| {
-                if !app
-                    .state::<AppState>()
-                    .current_runtime()
-                    .is_some_and(|current| Arc::ptr_eq(&current, &rt))
-                {
+                if !app.state::<AppState>().is_current(&rt) {
                     return;
                 }
                 EVENTS.set(Some(app));

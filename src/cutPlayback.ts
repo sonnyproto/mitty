@@ -1,20 +1,18 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TimelineClip } from "./types";
-import { fadeGain } from "./timeline";
 
 type AudioRef = RefObject<HTMLAudioElement>;
 
 // Position a streaming track only when the mapping changes, playback is
 // toggled, or the user seeks. Continuous splits have the same source offset.
 export function useCutAudio(ref: AudioRef, clip: TimelineClip | null, url: string | null,
-  playing: boolean, playhead: number, seek: number) {
+  playing: boolean, playhead: number, seek: number, gain: number) {
   const seeks = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const position = useRef(playhead);
   useLayoutEffect(() => { position.current = playhead; }, [playhead]);
   const offset = clip ? clip.inSec - clip.startSec : 0;
   const pausedAt = playing ? null : playhead;
-  const gain = clip ? fadeGain(playhead - clip.startSec, clip.durationSec, clip.fadeInSec, clip.fadeOutSec) : 1;
 
   // Adjust each decoder independently, including on paused seeks. Keep this
   // out of the alignment effect so a ramp never restarts or seeks the audio.

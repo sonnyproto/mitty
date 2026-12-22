@@ -88,6 +88,8 @@ For supported cuts, Mitty plays the original video and both audio tracks togethe
 
 Cuts with overlays, stills or custom placement keep the interactive layer editor. On macOS, supported audio tracks still play together through AVFoundation. Mitty falls back to WebView playback on other platforms or if native playback is unavailable. Source previews and hover playback remain separate from the timeline.
 
+While paused, Mitty can prepare playback at the current position. When the WebView draws a cut, it can prepare one upcoming video without playing its sound. Compatible devices use WebGL2 for multiple layers. If the GPU surface becomes unavailable, the existing layer elements remain available for playback and editing.
+
 Run `mitty ui state` while a cut is open to check [which player is active](CLI.md). To compare the compatibility player, quit Mitty and launch it from a terminal with `MITTY_DISABLE_NATIVE_PLAYBACK=1 mitty ui launch`. Quit and launch normally to restore automatic selection.
 
 ## Edit an act

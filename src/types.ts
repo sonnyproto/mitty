@@ -177,7 +177,12 @@ export interface CutTimeline {
 export type CutHistoryDirection = "undo" | "redo";
 
 export type PlaybackSpan = [startSec: number, endSec: number, clipIndex: number];
-export type PlaybackPlan = Record<TimelineClip["track"], PlaybackSpan[]> & { durationSec: number };
+// Rust sends clip-local [seconds, gain] points only for clips with a fade.
+export type GainEnvelopes = Record<string, [seconds: number, gain: number][]>;
+export type PlaybackPlan = Record<TimelineClip["track"], PlaybackSpan[]> & {
+  durationSec: number;
+  envelopes?: GainEnvelopes;
+};
 
 export interface CutState {
   cut: CutTimeline;

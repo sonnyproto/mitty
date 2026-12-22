@@ -12,28 +12,18 @@ static CMTime Time(double seconds) {
 }
 
 static void SetGain(AVMutableAudioMixInputParameters *mix, NSDictionary *span) {
-    double start = [span[@"start"] doubleValue], end = [span[@"end"] doubleValue];
-    double first = [span[@"clipStart"] doubleValue];
-    double last = first + [span[@"clipDuration"] doubleValue];
-    double in = [span[@"fadeIn"] doubleValue], out = [span[@"fadeOut"] doubleValue];
-
-    // Intersect the original clip's ramps with its visible span. Uncovering a
-    // partially hidden clip resumes its fade at the correct gain.
-    if (in > 0 && start < first + in) {
-        double stop = MIN(end, first + in);
-        CMTimeRange ramp = CMTimeRangeFromTimeToTime(Time(start), Time(stop));
-        if (!CMTIMERANGE_IS_EMPTY(ramp))
-            [mix setVolumeRampFromStartVolume:(start - first) / in
-                                  toEndVolume:(stop - first) / in timeRange:ramp];
-    } else if (!out || start < last - out) {
-        [mix setVolume:1 atTime:Time(start)];
+    // Rust has already clipped the envelope to this visible interval.
+    // Reset unity on a hard cut even when the preceding span ended at zero.
+    NSArray<NSArray<NSNumber *> *> *points = span[@"gain"];
+    if (points.count < 2) {
+        [mix setVolume:1 atTime:Time([span[@"start"] doubleValue])];
+        return;
     }
-    if (out > 0 && end > last - out) {
-        double begin = MAX(start, last - out);
-        CMTimeRange ramp = CMTimeRangeFromTimeToTime(Time(begin), Time(end));
-        if (!CMTIMERANGE_IS_EMPTY(ramp))
-            [mix setVolumeRampFromStartVolume:(last - begin) / out
-                                  toEndVolume:MAX(0, (last - end) / out) timeRange:ramp];
+    for (NSUInteger i = 1; i < points.count; i++) {
+        NSArray<NSNumber *> *a = points[i - 1], *b = points[i];
+        CMTimeRange range = CMTimeRangeFromTimeToTime(Time(a[0].doubleValue), Time(b[0].doubleValue));
+        if (!CMTIMERANGE_IS_EMPTY(range))
+            [mix setVolumeRampFromStartVolume:a[1].floatValue toEndVolume:b[1].floatValue timeRange:range];
     }
 }
 
@@ -190,6 +180,7 @@ static AVPlayerItem *MakeItem(NSDictionary *plan, NSMutableArray<MittyShot *> *s
     NSColor *_previousBackground;
     AVPlayer *_player;
     id _clock, _ended, _failed;
+    dispatch_block_t _preroll;
     NSArray<MittyShot *> *_shots;
     MittyCallback _callback;
     NSUInteger _seq, _seeks;
@@ -232,9 +223,41 @@ static AVPlayerItem *MakeItem(NSDictionary *plan, NSMutableArray<MittyShot *> *s
     _callback([[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] UTF8String]);
 }
 
+// At most one delayed or running preroll. Transport and teardown never wait
+// for it, and completing a preroll must never change playback intent.
+- (void)cancelPreroll {
+    if (_preroll) {
+        dispatch_block_cancel(_preroll);
+        _preroll = nil;
+    }
+    [_player cancelPendingPrerolls];
+}
+
+- (void)preparePausedSeek {
+    __weak MittyPlayer *weak = self;
+    _preroll = dispatch_block_create(0, ^{
+        MittyPlayer *owner = weak;
+        if (!owner || owner->_closed || owner->_playing || owner->_seeking || owner->_needsSeek) return;
+        owner->_preroll = nil;
+        AVPlayer *player = owner->_player;
+        if (player.status != AVPlayerStatusReadyToPlay || player.rate != 0 ||
+            player.currentItem.status != AVPlayerItemStatusReadyToPlay ||
+            CMTimeCompare(player.currentTime, player.currentItem.duration) >= 0) return;
+        // A decoder failure between the status check and this optional call
+        // can raise an exception. The item observer owns playback errors.
+        @try {
+            [player prerollAtRate:1 completionHandler:nil];
+        } @catch (NSException *exception) {
+            return;
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), _preroll);
+}
+
 - (void)close {
     if (_closed) return;
     _closed = YES;
+    [self cancelPreroll];
     [_player pause];
     if (_clock) [_player removeTimeObserver:_clock];
     if (_ended) [NSNotificationCenter.defaultCenter removeObserver:_ended];
@@ -293,13 +316,18 @@ static AVPlayerItem *MakeItem(NSDictionary *plan, NSMutableArray<MittyShot *> *s
                 if (!owner || owner->_closed) return;
                 owner->_seeking = NO;
                 if (!finished && !owner->_needsSeek) [owner fail:@"Could not seek in the native timeline."];
-                else [owner applyTransport];
+                else {
+                    [owner applyTransport];
+                    if (!owner->_closed && !owner->_playing && !owner->_seeking && !owner->_needsSeek)
+                        [owner preparePausedSeek];
+                }
             });
         }];
 }
 
 - (void)transport:(NSDictionary *)command {
     if (_closed || [command[@"seq"] unsignedIntegerValue] < _seq) return;
+    [self cancelPreroll];
     _seq = [command[@"seq"] unsignedIntegerValue];
     _playing = [command[@"playing"] boolValue];
     if (!command[@"seek"] || [command[@"seek"] boolValue]) {

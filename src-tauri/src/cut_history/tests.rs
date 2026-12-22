@@ -394,7 +394,7 @@ fn first_edit_restores_a_valid_empty_yaml_document_and_history_is_bounded() {
 #[test]
 fn playback_and_layers_follow_the_snapshot_through_edit_and_undo() {
     let f = Fixture::new();
-    let desktop = |state| json!(crate::DesktopCutState::new(&f.rt, state));
+    let desktop = |state| json!(crate::desktop::cuts::DesktopCutState::new(&f.rt, state));
     let initial = desktop(f.read());
     assert_eq!(
         initial["playback"],
@@ -420,7 +420,7 @@ fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
     let path = f.rt.root.join("take.srt");
     let write =
         |text| fs::write(&path, format!("1\n00:00:00,000 --> 00:00:02,000\n{text}")).unwrap();
-    let desktop = |state| crate::DesktopCutState::new(&f.rt, state);
+    let desktop = |state| crate::desktop::cuts::DesktopCutState::new(&f.rt, state);
     write("first");
     let initial = desktop(f.read());
     let wire = json!(initial);

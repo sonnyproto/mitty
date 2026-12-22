@@ -1,4 +1,4 @@
-import type { PlaybackPlan, TimelineClip } from "./types";
+import type { GainEnvelopes, PlaybackPlan, PlaybackSpan, TimelineClip } from "./types";
 
 // Return the actual clip so audio clocks retain identity and fades use the
 // original in-point even when an overlap divides a clip into multiple spans.
@@ -8,14 +8,20 @@ export function activeClip(
   // A paused drag preview has temporary timings outside the saved plan.
   if (!plan) return clips.find(c => c.track === track && time >= c.startSec && time < c.startSec + c.durationSec) ?? null;
   const spans = plan[track];
+  const span = spans[nextSpanIndex(spans, time) - 1];
+  return span && time < span[1] ? clips[span[2]] : null;
+}
+
+// The first visible span strictly after the clock is also the predecode
+// target in a gap. At a cut boundary the new span is already current.
+export function nextSpanIndex(spans: readonly PlaybackSpan[], time: number) {
   let lo = 0, hi = spans.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     if (spans[mid][0] <= time) lo = mid + 1;
     else hi = mid;
   }
-  const span = spans[lo - 1];
-  return span && time < span[1] ? clips[span[2]] : null;
+  return lo;
 }
 
 // Timeline geometry is in CSS pixels. Keep cut and playback data in seconds.
@@ -32,11 +38,21 @@ export function timelineTimeAtX(clientX: number, viewport: HTMLElement, scale: n
   return Math.max(0, viewport.scrollLeft + visibleX) / scale;
 }
 
-// Picture opacity and audio gain both use linear ramps in clip-local time.
-export function fadeGain(localTime: number, duration: number, fadeInSec = 0, fadeOutSec = 0) {
-  const incoming = fadeInSec > 0 ? localTime / fadeInSec : 1;
-  const outgoing = fadeOutSec > 0 ? (duration - localTime) / fadeOutSec : 1;
-  return Math.max(0, Math.min(1, incoming, outgoing));
+// Only interpolate the Rust envelope. A preview can replace a saved curve
+// with an empty one when a trim removes the last fade.
+export function fadeGain(clip: TimelineClip | null, time: number, saved?: GainEnvelopes, preview?: GainEnvelopes) {
+  if (!clip) return 1;
+  const points = preview && Object.hasOwn(preview, clip.id) ? preview[clip.id] : saved?.[clip.id];
+  if (!Array.isArray(points) || !points.length) return 1;
+  const local = time - clip.startSec;
+  if (local <= points[0][0]) return points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [end, to] = points[i];
+    if (local > end) continue;
+    const [start, from] = points[i - 1];
+    return from + (to - from) * ((local - start) / (end - start));
+  }
+  return points[points.length - 1][1];
 }
 
 // Match the character across keyboard layouts. Some WebViews only provide

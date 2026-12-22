@@ -1,4 +1,4 @@
-use mitty_timeline::playback::{visible_spans, Span};
+use mitty_timeline::playback::{visible_spans, GainEnvelope, Span};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -184,6 +184,8 @@ impl Default for CutTimeline {
     }
 }
 
+pub(crate) type GainEnvelopes = BTreeMap<String, GainEnvelope>;
+
 /// Derived for a particular cut snapshot. Indices address its clips directly.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +194,8 @@ pub(crate) struct PlaybackPlan {
     pub v1: Vec<Span>,
     pub a1: Vec<Span>,
     pub a2: Vec<Span>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub envelopes: GainEnvelopes,
 }
 
 impl CutTimeline {
@@ -211,6 +215,14 @@ impl CutTimeline {
             v1: self.track_spans("v1"),
             a1: self.track_spans("a1"),
             a2: self.track_spans("a2"),
+            envelopes: self
+                .clips
+                .iter()
+                .filter_map(|clip| {
+                    let points = clip.timing().gain_envelope();
+                    (!points.is_empty()).then(|| (clip.id.clone(), points))
+                })
+                .collect(),
         }
     }
 

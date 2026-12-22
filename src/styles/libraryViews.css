@@ -1,0 +1,41 @@
+/* Keep the view switcher outside the camera transform and the scrolling profile. */
+.library-views {
+  position: absolute;
+  z-index: 10;
+  top: 13px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 4px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-subtle);
+  box-shadow: 0 2px 5px rgb(32 55 86 / 8%), 0 5px 15px rgb(32 55 86 / 6%);
+}
+
+.library-views .seg-tab { height: 32px; font-family: inherit; white-space: nowrap; }
+.library-views .seg-tab:hover:not(.is-active) { background: var(--surface-container); }
+.library-views .seg-tab.is-active {
+  background: var(--primary);
+  color: var(--surface-lowest);
+  box-shadow: none;
+}
+.library-views .seg-tab.is-active span { color: inherit; }
+.library-views ~ .memory-page { top: 60px; padding-top: 16px; }
+
+@container stage (max-width: 440px) {
+  .library-views .seg-tab { padding-inline: 9px; gap: 4px; }
+}
+@container stage (max-width: 365px) {
+  .library-views .seg-tab { padding-inline: 8px; font-size: 12px; }
+  .library-views .seg-tab span { display: none; }
+}
+
+.collection-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+}
+.collection-empty h2 { margin: 0; font: 500 20px var(--font-display); }

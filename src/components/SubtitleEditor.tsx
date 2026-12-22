@@ -1,8 +1,12 @@
-import { useMemo, useRef, useState, type PointerEventHandler, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type PointerEventHandler, type RefObject } from "react";
 import { Captions, ChevronLeft, ChevronRight, CopyCheck, Plus, Trash2, X } from "lucide-react";
 import { useEditing, type Edit } from "../control";
 import { adjustCue, newCueTimes, replaceCue, restyleTrack, useSubtitleCatalog, type CueDrag } from "../subtitles";
 import type { SubtitleCue, SubtitleStyle, SubtitleTrack } from "../types";
+import { timelineTimeAtX } from "../timeline";
+import { TimelineIndex, type TimelineWindow } from "../timelineWindow";
+import { useLaneItems } from "./useLaneItems";
+import { useTimelineEvent } from "./useTimelineEvent";
 import { subtitleFont } from "./SubtitleOverlay";
 import "./SubtitleEditor.css";
 
@@ -14,8 +18,9 @@ export function useSubtitleEditor(saved: SubtitleTrack, duration: number, time: 
   // A gesture previews locally and commits a single history step on release.
   const [draft, preview] = useState<SubtitleCue | null>(null);
   useEditing(!!draft);
-  const track = useMemo(() => draft ? replaceCue(saved, draft) : saved, [saved, draft]);
-  const selected = track.cues.find(cue => cue.id === id);
+  const index = useMemo(() => new TimelineIndex(saved.cues), [saved.cues]);
+  const selected = draft ?? index.get(id);
+  const isNew = !!selected && !index.get(id);
   const close = () => { select(null); preview(null); };
 
   function open(cue: SubtitleCue, go = false) {
@@ -25,19 +30,19 @@ export function useSubtitleEditor(saved: SubtitleTrack, duration: number, time: 
     if (go) seek(Math.min(duration, (cue.startSec + cue.endSec) / 2));
   }
 
-  function add() {
+  const add = useTimelineEvent(() => {
     if (!onEdit || !duration) return;
     const cue = { id: crypto.randomUUID(), ...newCueTimes(saved, time, duration), text: "" };
     open(cue, time >= duration);
     preview(cue);
-  }
+  });
 
-  function toggle() {
+  const toggle = useTimelineEvent(() => {
     if (selected) return close();
     const cue = saved.cues.find(c => c.endSec > time) ?? saved.cues.at(-1);
     if (cue) open(cue, time < cue.startSec || time >= cue.endSec);
     else add();
-  }
+  });
 
   function save(subtitles: SubtitleTrack) {
     preview(null);
@@ -47,22 +52,21 @@ export function useSubtitleEditor(saved: SubtitleTrack, duration: number, time: 
   function commit(cue: SubtitleCue) {
     // An empty new cue stays local until the author enters a caption.
     if (!cue.text.trim()) return preview(cue);
-    const previous = saved.cues.find(c => c.id === cue.id);
+    const previous = index.get(cue.id);
     if (previous && JSON.stringify(previous) === JSON.stringify(cue)) return preview(null);
     save(replaceCue(saved, cue));
   }
 
   function remove() {
     if (!id || !onEdit) return;
-    if (saved.cues.some(c => c.id === id)) save({ ...saved, cues: saved.cues.filter(c => c.id !== id) });
+    if (index.get(id)) save({ ...saved, cues: saved.cues.filter(c => c.id !== id) });
     close();
   }
 
-  return { track, selected, open, close, add, toggle, preview, commit, remove,
-    cancel: () => preview(null), editable: !!onEdit, duration,
-    isNew: !!selected && !saved.cues.some(c => c.id === id), changing: !!draft,
-    applyAll: (style: SubtitleStyle) => save(restyleTrack(track, style)),
-  };
+  return useMemo(() => ({ track: saved, index, draft, selected, open, close, add, toggle, preview, commit, remove,
+    cancel: () => preview(null), editable: !!onEdit, duration, isNew, changing: !!draft,
+    applyAll: (style: SubtitleStyle) => save(restyleTrack(draft ? replaceCue(saved, draft) : saved, style)),
+  }), [index, draft, selected, add, toggle, onEdit, duration, isNew, saved, id, selectTrack, seek]);
 }
 
 type Editor = ReturnType<typeof useSubtitleEditor>;
@@ -73,86 +77,111 @@ interface Drag {
   pointer: number;
   x: number;
   moved: boolean;
+  frame?: number;
+  dx?: number;
 }
 
-export function SubtitleLane({ editor, scale, scroller, scrub, seek }: {
-  editor: Editor; scale: number; scroller: RefObject<HTMLDivElement>;
+export const SubtitleLane = memo(function SubtitleLane({ editor, viewport, scroller, scrub, seek }: {
+  editor: Editor; viewport: TimelineWindow; scroller: RefObject<HTMLDivElement>;
   scrub: PointerEventHandler<HTMLDivElement>; seek: (x: number) => void;
 }) {
   const drag = useRef<Drag | null>(null);
-  const { selected, track, editable, duration } = editor;
+  const { selected, editable, duration } = editor;
+  const { scale } = viewport;
+  const pinned = useMemo(() => selected ? [selected] : [], [selected]);
+  const { items, ...focus } = useLaneItems(editor.index, viewport, pinned);
   const offset = (clientX: number) => clientX + scroller.current!.scrollLeft;
-  return <div className="tl-track tl-row-s" aria-label="Subtitle track" onPointerDown={scrub}>
-    {track.cues.map(cue => {
-      const current = selected?.id === cue.id;
-      return <div className={`tl-clip tl-clip-s1${current ? " is-selected" : ""}`} key={cue.id}
-        role="button" tabIndex={0} aria-pressed={current} aria-label={`Subtitle · ${cue.text}`}
-        title={`${cue.startSec.toFixed(3)} – ${cue.endSec.toFixed(3)} s\n${cue.text}`}
-        style={{ left: cue.startSec * scale, width: (cue.endSec - cue.startSec) * scale }}
-        onKeyDown={e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            editor.open(cue, true);
-          }
-        }}
-        onPointerDown={e => {
-          e.stopPropagation();
-          if (e.button !== 0 || drag.current) return;
-          e.currentTarget.focus({ preventScroll: true });
-          const edge = (e.target as HTMLElement).dataset.edge as CueDrag | undefined;
-          drag.current = { cue, edge: edge ?? "move", pointer: e.pointerId, x: offset(e.clientX), moved: false };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={e => {
-          const d = drag.current;
-          if (!editable || !duration || !d || d.pointer !== e.pointerId) return;
-          const dx = offset(e.clientX) - d.x;
-          if (!d.moved && Math.abs(dx) <= 2) return;
-          if (!d.moved) editor.open(d.cue);
-          d.moved = true;
-          editor.preview(adjustCue(d.cue, d.edge, dx / scale, duration));
-        }}
-        onPointerUp={e => {
-          const d = drag.current;
-          if (!d || d.pointer !== e.pointerId) return;
-          drag.current = null;
-          if (!d.moved) {
-            editor.open(cue);
-            seek(e.clientX);
-          } else {
-            const result = adjustCue(d.cue, d.edge, (offset(e.clientX) - d.x) / scale, duration);
-            if (result.startSec !== d.cue.startSec || result.endSec !== d.cue.endSec) editor.commit(result);
-            else editor.cancel();
-          }
-        }}
-        onLostPointerCapture={e => {
-          if (drag.current?.pointer !== e.pointerId) return;
-          if (drag.current.moved) editor.cancel();
-          drag.current = null;
-        }}>
-        <div className="tl-handle tl-handle-l" data-edge="start" />
-        <span>{cue.text || "New subtitle"}</span>
-        <div className="tl-handle tl-handle-r" data-edge="end" />
-      </div>;
-    })}
-    {editable && duration > 0 && !track.cues.length &&
+  const cancel = () => {
+    if (drag.current?.frame !== undefined) cancelAnimationFrame(drag.current.frame);
+    drag.current = null;
+  };
+  useLayoutEffect(() => cancel, [editor.index]);
+  const open = useTimelineEvent((cue: SubtitleCue) => editor.open(cue, true));
+  const down = useTimelineEvent((e: PointerEvent<HTMLDivElement>, cue: SubtitleCue) => {
+    e.stopPropagation();
+    if (e.button !== 0 || drag.current) return;
+    e.currentTarget.focus({ preventScroll: true });
+    const edge = (e.target as HTMLElement).dataset.edge as CueDrag | undefined;
+    const hit = cue === editor.draft ? cue :
+      editor.index.hit(cue, timelineTimeAtX(e.clientX, scroller.current!, scale), scale);
+    drag.current = { cue: hit, edge: edge ?? "move", pointer: e.pointerId, x: offset(e.clientX), moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  });
+  return <div className="tl-track tl-row-s" aria-label="Subtitle track" onPointerDown={scrub} {...focus}
+    onPointerMove={e => {
+      const d = drag.current;
+      if (!editable || !duration || !d || d.pointer !== e.pointerId) return;
+      const dx = offset(e.clientX) - d.x;
+      if (!d.moved && Math.abs(dx) <= 2) return;
+      if (!d.moved && d.cue !== editor.draft) editor.open(d.cue);
+      d.moved = true;
+      d.dx = dx;
+      d.frame ??= requestAnimationFrame(() => {
+        d.frame = undefined;
+        editor.preview(adjustCue(d.cue, d.edge, d.dx! / scale, duration));
+      });
+    }}
+    onPointerUp={e => {
+      const d = drag.current;
+      if (!d || d.pointer !== e.pointerId) return;
+      cancel();
+      if (!d.moved) {
+        if (d.cue !== editor.draft) editor.open(d.cue);
+        seek(e.clientX);
+      } else {
+        const result = adjustCue(d.cue, d.edge, (offset(e.clientX) - d.x) / scale, duration);
+        if (result.startSec !== d.cue.startSec || result.endSec !== d.cue.endSec) editor.commit(result);
+        else editor.cancel();
+      }
+    }}
+    onLostPointerCapture={e => {
+      if (drag.current?.pointer !== e.pointerId) return;
+      if (drag.current.moved) editor.cancel();
+      cancel();
+    }}>
+    {items.map(cue => <Cue key={cue.id} cue={cue} current={selected?.id === cue.id}
+      scale={scale} open={open} down={down} />)}
+    {editable && duration > 0 && !items.length && !editor.index.items.length &&
       <button type="button" className="tl-add-first" onPointerDown={e => e.stopPropagation()} onClick={editor.add}>
         <Plus size={13} />Add subtitle</button>}
   </div>;
-}
+});
 
-export function SubtitleInspector({ editor, cue, onEditAct }: {
+const Cue = memo(function Cue({ cue, current, scale, open, down }: {
+  cue: SubtitleCue; current: boolean; scale: number;
+  open: (cue: SubtitleCue) => void; down: (event: PointerEvent<HTMLDivElement>, cue: SubtitleCue) => void;
+}) {
+  const width = (cue.endSec - cue.startSec) * scale;
+  return <div className={`tl-clip tl-clip-s1${current ? " is-selected" : ""}`} data-lane-id={cue.id}
+    role="button" tabIndex={0} aria-pressed={current} aria-label={`Subtitle · ${cue.text}`}
+    title={`${cue.startSec.toFixed(3)} – ${cue.endSec.toFixed(3)} s\n${cue.text}`}
+    style={{ left: cue.startSec * scale, width }}
+    onKeyDown={e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open(cue);
+      }
+    }}
+    onPointerDown={e => down(e, cue)}>
+    {width > 14 && <div className="tl-handle tl-handle-l" data-edge="start" />}
+    {width >= 25 && <span>{cue.text || "New subtitle"}</span>}
+    {width > 14 && <div className="tl-handle tl-handle-r" data-edge="end" />}
+  </div>;
+});
+
+export const SubtitleInspector = memo(function SubtitleInspector({ editor, cue, onEditAct }: {
   editor: Editor; cue: SubtitleCue; onEditAct?: () => void;
 }) {
   const { presets } = useSubtitleCatalog();
   const { track, duration, editable, preview, commit } = editor;
-  const index = track.cues.indexOf(cue);
+  const { index, count, before, after } = editor.index.neighbours(cue);
   const style = cue.style ?? track.style;
   const update = (change: Partial<SubtitleStyle>, live = false) =>
     (live ? preview : commit)({ ...cue, style: { ...style, ...change } });
   const fonts = ["Montserrat", "Arial", "Helvetica Neue", "Georgia", "Impact", "PingFang SC"];
   const weights = [100, 200, 300, 400, 500, 600, 700, 800, 900];
-  const canApply = editable && !!cue.text.trim() && track.cues.some(c => c.style);
+  const hasOverrides = useMemo(() => track.cues.some(c => c.style), [track]);
+  const canApply = editable && !!cue.text.trim() && (hasOverrides || !!cue.style);
   const timing = (edge: "start" | "end", value: number) => {
     const current = edge === "start" ? cue.startSec : cue.endSec;
     if (Number.isFinite(value) && value !== current) commit(adjustCue(cue, edge, value - current, duration));
@@ -161,10 +190,10 @@ export function SubtitleInspector({ editor, cue, onEditAct }: {
     <header>
       <Captions size={17} /><strong>Subtitles</strong>
       <button type="button" title="Previous subtitle" aria-label="Previous subtitle"
-        disabled={!index} onClick={() => editor.open(track.cues[index - 1], true)}><ChevronLeft size={15} /></button>
-      <span>{index + 1} / {track.cues.length}</span>
+        disabled={!before} onClick={() => editor.open(before, true)}><ChevronLeft size={15} /></button>
+      <span>{index + 1} / {count}</span>
       <button type="button" title="Next subtitle" aria-label="Next subtitle"
-        disabled={index === track.cues.length - 1} onClick={() => editor.open(track.cues[index + 1], true)}><ChevronRight size={15} /></button>
+        disabled={!after} onClick={() => editor.open(after, true)}><ChevronRight size={15} /></button>
       <button type="button" title="Close subtitles (Esc)" aria-label="Close subtitles" onClick={editor.close}><X size={15} /></button>
     </header>
     <div className="subtitle-options">
@@ -242,7 +271,7 @@ export function SubtitleInspector({ editor, cue, onEditAct }: {
       </>}
     </div>
   </aside>;
-}
+});
 
 function TimeField({ name, value, disabled, change }: {
   name: string; value: number; disabled: boolean; change: (value: number) => void;

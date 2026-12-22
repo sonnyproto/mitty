@@ -1,0 +1,62 @@
+/* M3 Expressive Media Cards */
+.arena-node-wrap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.arena-node-wrap.is-editing-srt {
+  z-index: 20;
+}
+
+.arena-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-low);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  transition: box-shadow 0.2s var(--ease), border-color 0.16s var(--ease), transform 0.2s var(--spring);
+}
+
+.arena-block:hover {
+  box-shadow: 0 8px 24px rgba(11, 87, 208, 0.1);
+}
+
+.arena-block.is-picked {
+  border-color: var(--primary);
+  background: var(--surface-lowest);
+}
+
+.arena-block.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-container), 0 8px 24px rgba(11, 87, 208, 0.12);
+}
+
+.block-media {
+  position: relative;
+  width: 100%;
+  height: 154px;
+  background: var(--surface-container);
+  overflow: hidden;
+}
+
+.block-thumb,
+.block-hover-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.block-hover-video {
+  z-index: 2;
+  pointer-events: none;
+}

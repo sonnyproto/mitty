@@ -11,29 +11,30 @@ import {
   Trash2,
   Captions,
   Plus,
-  Link2,
   Layers,
   Rows3,
   PanelsLeftBottom,
 } from "lucide-react";
-import type { Asset, CutHistoryDirection, CutState, CutTimeline, CutNav, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
+import type { ActSection, Asset, CutHistoryDirection, CutState, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
 import { actPath, folderLabel } from "../storyTree";
 import { ActOrder } from "./CutScope";
 import { EpisodeLane } from "./EpisodeLane";
-import { api, audioUrl, formatTimecode, thumbUrl, videoSourceUrl } from "../api";
-import { LayerPanel, LayerStack } from "./ShotLayers";
-import { useVideoPreview, VideoPlayButton } from "./VideoPreview";
+import { api, audioUrl, formatTimecode, videoSourceUrl } from "../api";
+import { LayerPanel, LayerStack, type LayerDiagnostics } from "./ShotLayers";
+import { useVideoPreview } from "./VideoPreview";
 import { CutSourceBin, useBinVoice } from "./CutSourceBin";
 import { clipDragPreview, dragSnapshot, type DragEdit } from "../clipDrag";
 import { useCutAudio, useCutClock } from "../cutPlayback";
 import { useNativePlayback } from "../nativePlayback";
-import { activeCues } from "../subtitles";
+import { TimelineIndex, indexClips } from "../timelineWindow";
+import { ClipLane } from "./ClipLane";
+import { useTimelineEvent } from "./useTimelineEvent";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleInspector, SubtitleLane, useSubtitleEditor } from "./SubtitleEditor";
 import { CutExport } from "./CutExport";
-import { activeClip, END_MARGIN, fadeGain, timelineTimeAtX, timelineZoomShortcut } from "../timeline";
+import { activeClip, END_MARGIN, fadeGain, nextSpanIndex, timelineTimeAtX, timelineZoomShortcut } from "../timeline";
 import { TimeRuler, TimelineZoomControls, useTimelineZoom } from "./TimelineZoom";
-import { FadeRamps, TimelineFades } from "./TimelineFades";
+import { TimelineFades } from "./TimelineFades";
 
 interface CutViewProps {
   episode: EpisodeInfo;
@@ -49,9 +50,8 @@ interface CutViewProps {
 
 const CLICK_SLOP_PX = 2;
 
-function cutDuration(cut: CutTimeline) {
-  return cut.clips.reduce((end, clip) => Math.max(end, clip.startSec + clip.durationSec), 0);
-}
+const EMPTY_SECTIONS: ActSection[] = [];
+const EMPTY_CLIPS: TimelineClip[] = [];
 
 export function CutView({
   episode,
@@ -69,10 +69,22 @@ export function CutView({
   const grouped = assembled && !showTracks;
   const exportLabel = assembled ? "episode" : target.act ? folderLabel("act", target.act) : "original cut";
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [dragView, setDragView] = useState<{ base: CutTimeline; id: string; cut: CutTimeline } | null>(null);
-  // A fresh cut carries a new playback plan and layer map, even before effects run.
-  const preview = dragView?.base === savedCut && dragView.id === selectedClipId ? dragView.cut : null;
-  const cut = preview ?? savedCut;
+  const clips = useMemo(() => indexClips(savedCut.clips), [savedCut.clips]);
+  const [dragView, setDragView] = useState<{ base: CutTimeline; id: string; clips: TimelineClip[]; envelopes?: GainEnvelopes } | null>(null);
+  // A gesture only replaces selected/linked candidates. A different snapshot
+  // or selection invalidates even a late reply before the cleanup effect runs.
+  const preview = dragView?.base === savedCut && dragView.id === selectedClipId ? dragView.clips : null;
+  const selected = useMemo(() => {
+    const clip = selectedClipId && clips.byId.get(selectedClipId);
+    const selection = preview ?? (clip ? clips.linked(clip) : EMPTY_CLIPS);
+    const track = (id: TimelineClip["track"]) => {
+      const items = selection.filter(c => c.track === id);
+      return items.length ? items : EMPTY_CLIPS;
+    };
+    return { v1: track("v1"), a1: track("a1"), a2: track("a2"),
+      clip: selection.find(c => c.id === selectedClipId) ?? null };
+  }, [clips, preview, selectedClipId]);
+  const selectedClip = selected.clip;
   const [playhead, advance] = useState(0);
   const [seek, setSeek] = useState(0);
   const setPlayhead = useCallback((time: number) => {
@@ -85,10 +97,10 @@ export function CutView({
     setPlayhead(0);
   }, [setPlayhead]);
   const video = useVideoPreview(assets);
-  const playVideo = (asset: Asset) => {
+  const playVideo = useTimelineEvent((asset: Asset) => {
     setIsPlaying(false);
     video.open(asset);
-  };
+  });
   const [exporting, setExporting] = useState(false);
   useEditing(preview !== null || exporting);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
@@ -97,6 +109,7 @@ export function CutView({
   const a1Ref = useRef<HTMLAudioElement | null>(null);
   const a2Ref = useRef<HTMLAudioElement | null>(null);
   const monitorRef = useRef<HTMLVideoElement>(null);
+  const compositor = useRef<LayerDiagnostics>(null);
   const pointerDown = useRef(false);
 
   const assetMap = useMemo(() => {
@@ -107,9 +120,9 @@ export function CutView({
 
   // Moving or trimming the last clip must not change the scale mid-drag.
   const savedDuration = playback.durationSec;
-  const contentDuration = preview ? cutDuration(preview) : savedDuration;
+  const contentDuration = preview ? clips.duration(preview) : savedDuration;
   const timeline = useTimelineZoom(savedDuration, playhead, pointerDown);
-  const { scale, scrollRef, change: changeZoom } = timeline;
+  const { scale, scrollRef, viewport, change: changeZoom, reveal } = timeline;
   // Keep the CLI's editing margin and allow it to restore a pointer seek
   // anywhere in the visible timeline, without lengthening the actual cut.
   const totalDuration = Math.max(8, contentDuration + 2, timeline.width / scale);
@@ -125,28 +138,43 @@ export function CutView({
     if (isPlaying) setIsPlaying(false);
     else startPlayback();
   }, [isPlaying, startPlayback]);
-  const sections = assembled ? savedCut.sections ?? [] : [];
-  const section = sections.find(s => playhead >= s.startSec && playhead < s.startSec + s.durationSec);
+  const sections = assembled && savedCut.sections || EMPTY_SECTIONS;
+  const blocks = useMemo(() => new TimelineIndex(sections.filter(s => s.durationSec > 0)), [sections]);
+  const section = assembled ? blocks.at(playhead)[0] : undefined;
 
-  const plan = preview ? null : playback;
-  const activeV1 = activeClip(cut.clips, plan, "v1", playhead);
-  const activeA1 = activeClip(cut.clips, plan, "a1", playhead);
-  const activeA2 = activeClip(cut.clips, plan, "a2", playhead);
+  function active(track: TimelineClip["track"]) {
+    if (preview && selected[track].length) return clips[track].at(playhead, selected[track])[0] ?? null;
+    return activeClip(savedCut.clips, playback, track, playhead);
+  }
+  const activeV1 = active("v1");
+  const activeA1 = active("a1");
+  const activeA2 = active("a2");
 
-  const editor = useSubtitleEditor(subtitles, savedDuration, playhead, () => {
+  const selectSubtitle = useCallback(() => {
     setSelectedClipId(null);
     setFocus(null);
     setIsPlaying(false);
-  }, time => {
+  }, []);
+  const seekSubtitle = useCallback((time: number) => {
     setPlayhead(time);
-    timeline.reveal(time);
-  }, assembled ? undefined : onEdit);
-  const captions = playhead < contentDuration ? activeCues(editor.track.cues, playhead) : [];
+    reveal(time);
+  }, [setPlayhead, reveal]);
+  const editor = useSubtitleEditor(subtitles, savedDuration, playhead, selectSubtitle, seekSubtitle, assembled ? undefined : onEdit);
+  const captions = playhead < contentDuration ? editor.index.at(playhead, editor.draft ? [editor.draft] : []) : [];
   const activeSubtitle = captions.map(c => c.text).join("\n") || null;
 
+  // Follow the next visible V1 span, including through gaps and overlaps.
+  // The saved playback plan is invalid for a tentative drag.
+  const nextSpan = preview ? null : playback.v1[nextSpanIndex(playback.v1, playhead)];
+  const upcoming = useMemo(() => {
+    if (!nextSpan) return null;
+    const shot = savedCut.clips[nextSpan[2]];
+    return { shot, at: nextSpan[0], layers: layersByClip[shot.id] };
+  }, [nextSpan, savedCut.clips, layersByClip]);
   const layers = useMemo(() => activeV1 ? layersByClip[activeV1.id] : [], [activeV1, layersByClip]);
-  const videoOpacity = activeV1 ? fadeGain(playhead - activeV1.startSec, activeV1.durationSec,
-    activeV1.fadeInSec, activeV1.fadeOutSec) : 0;
+  const gain = (clip: TimelineClip | null) =>
+    fadeGain(clip, playhead, playback.envelopes, preview ? dragView?.envelopes : undefined);
+  const videoOpacity = activeV1 ? gain(activeV1) : 0;
   const selectedLayer = focus && !isPlaying && activeV1?.id === focus.clip
     ? layers.find(l => l.id === focus.id) ?? layers.at(-1)
     : undefined;
@@ -169,13 +197,13 @@ export function CutView({
     return asset?.mediaKind === "audio" ? audioUrl(asset.audioFile) : null;
   }
   // Drag previews have a tentative plan. On layered cuts the native mixer
-  // stays active while the muted DOM compositor draws and edits the picture.
+  // stays active while the muted WebView compositor draws and edits the picture.
   const previewInWebView = !!preview || (!!selectedLayer && !nativeAudioOnly);
   const native = useNativePlayback(previewInWebView ? undefined : nativePlan, nativeAudioOnly,
     playhead, isPlaying, seek, contentDuration, advance, rewind);
   const webPlaying = !native.active && isPlaying;
-  const a1Clock = useCutAudio(a1Ref, activeA1, native.active ? null : audioSource(activeA1), webPlaying, playhead, seek);
-  const a2Clock = useCutAudio(a2Ref, activeA2, native.active ? null : audioSource(activeA2), webPlaying, playhead, seek);
+  const a1Clock = useCutAudio(a1Ref, activeA1, native.active ? null : audioSource(activeA1), webPlaying, playhead, seek, gain(activeA1));
+  const a2Clock = useCutAudio(a2Ref, activeA2, native.active ? null : audioSource(activeA2), webPlaying, playhead, seek, gain(activeA2));
   useCutClock(webPlaying, seek, playhead, contentDuration, a1Ref, activeA1, a2Ref, activeA2, advance, setIsPlaying);
 
   // Act bins include the selected act and shared references. The original
@@ -193,19 +221,19 @@ export function CutView({
   }, [assets, assembled, episode, target.act, allVoices]);
   const voice = useBinVoice(sourceAssets, isPlaying || !!video.id || !!selectedLayer || !!editor.selected);
   const { id: voiceId, stop: stopVoice } = voice;
-  const previewSource = (asset: Asset) => {
+  const previewSource = useTimelineEvent((asset: Asset) => {
     if (asset.mediaKind === "video") return playVideo(asset);
     setIsPlaying(false);
     voice.toggle(asset);
-  };
+  });
 
   // Report telemetry
   useEffect(() => {
     const decoders =
       layers.filter(l => assetMap.get(l.assetId)?.mediaKind === "video").length +
       (activeA1 ? 1 : 0) + (activeA2 ? 1 : 0);
-    onTelemetryChange(cut.clips.length, video.id || voiceId ? 1 : isPlaying ? decoders : 0);
-  }, [cut.clips.length, layers, assetMap, activeA1, activeA2, isPlaying, video.id, voiceId, onTelemetryChange]);
+    onTelemetryChange(savedCut.clips.length, video.id || voiceId ? 1 : isPlaying ? decoders : 0);
+  }, [savedCut.clips.length, layers, assetMap, activeA1, activeA2, isPlaying, video.id, voiceId, onTelemetryChange]);
 
   // Both keyboard and CLI edits use the Rust timeline engine.
   const appendAsset = useCallback((asset: Asset) => {
@@ -218,10 +246,10 @@ export function CutView({
   }, [onEdit, playhead, selectedClipId, editor.selected]);
 
   const handleUnlink = useCallback(() => {
-    if (selectedClipId && cut.clips.find(c => c.id === selectedClipId)?.linkId) {
+    if (selectedClipId && clips.byId.get(selectedClipId)?.linkId) {
       onEdit({ op: "unlink", clip: selectedClipId });
     }
-  }, [cut, selectedClipId, onEdit]);
+  }, [clips, selectedClipId, onEdit]);
 
   const handleDelete = useCallback(() => {
     if (!selectedClipId) return;
@@ -230,8 +258,8 @@ export function CutView({
   }, [selectedClipId, onEdit]);
 
   useEffect(() => {
-    if (selectedClipId && !cut.clips.some(c => c.id === selectedClipId)) setSelectedClipId(null);
-  }, [selectedClipId, cut]);
+    if (selectedClipId && !clips.byId.has(selectedClipId)) setSelectedClipId(null);
+  }, [selectedClipId, clips]);
 
   function monitorState() {
     const el = monitorRef.current;
@@ -248,11 +276,18 @@ export function CutView({
       scope: target.scope, act: target.act ?? section?.act ?? null, duration: contentDuration,
       canUndo, canRedo,
       sections,
-      clips: cut.clips.map(c => c.id),
+      clips: savedCut.clips.map(c => c.id),
+      timeline: {
+        mountedClips: scrollRef.current?.querySelectorAll(".tl-clip-v1, .tl-clip-a1, .tl-clip-a2").length ?? 0,
+        mountedCues: scrollRef.current?.querySelectorAll(".tl-clip-s1").length ?? 0,
+        mountedActs: scrollRef.current?.querySelectorAll(".episode-block, .tl-act-boundary").length ?? 0,
+        totalClips: savedCut.clips.length, totalCues: subtitles.cues.length, totalActs: blocks.items.length,
+        startSec: viewport.start, endSec: viewport.end, pixelsPerSecond: scale,
+      },
       selectedLayerId: selectedLayer?.id ?? null,
       backend: native.picture ? "native" : native.active ? "native-audio" : "webview", native: native.state(),
       audio: { a1: a1Clock.state(), a2: a2Clock.state() },
-      monitor: monitorState(), videoOpacity,
+      monitor: monitorState(), videoOpacity, compositor: compositor.current?.state() ?? null,
       layers,
       active: { v1: activeV1?.id ?? null, a1: activeA1?.id ?? null, a2: activeA2?.id ?? null },
     }),
@@ -293,7 +328,7 @@ export function CutView({
           break;
         }
         case "select":
-          if (cmd.id && !cut.clips.some(c => c.id === cmd.id)) throw new Error("unknown clip id");
+          if (cmd.id && !clips.byId.has(cmd.id)) throw new Error("unknown clip id");
           editor.close();
           if (assembled && cmd.id) setShowTracks(true);
           setSelectedClipId(cmd.id);
@@ -328,63 +363,68 @@ export function CutView({
     onEdit(direction);
   }, [assembled, video.id, preview, exporting, canUndo, canRedo, onEdit, stopVoice]);
 
+  const onKeyDown = useTimelineEvent((e: KeyboardEvent) => {
+    if (video.id || e.defaultPrevented || e.isComposing || document.body.inert || pointerDown.current) return;
+    const target = e.target instanceof Element ? e.target : document.activeElement;
+    if (target?.closest("input:not(.tl-zoom-range), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog")) return;
+    if (e.altKey || (e.ctrlKey && e.metaKey)) return;
+    const zoom = timelineZoomShortcut(e);
+    if (zoom) {
+      e.preventDefault();
+      changeZoom(zoom);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      if (assembled) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && !(key === "y" && e.ctrlKey && !e.shiftKey)) return;
+      e.preventDefault();
+      if (!e.repeat) stepHistory(key === "y" || e.shiftKey ? "redo" : "undo");
+      return;
+    }
+    const tag = target?.tagName;
+    if (voiceId && e.key === "Escape") { stopVoice(); return; }
+    if (editor.selected && e.key === "Escape") { editor.close(); return; }
+    if (selectedLayer && e.key === "Escape") { setFocus(null); return; }
+    if (selectedLayer && (e.code !== "Space" || tag === "BUTTON")) return;
+    if (e.code === "Space") {
+      if (!contentDuration || tag === "BUTTON") return;
+      e.preventDefault();
+      togglePlayback();
+    } else if (assembled) return;
+    else if (e.key === "s" || e.key === "S") {
+      e.preventDefault();
+      handleSplit();
+    } else if (e.key === "u" || e.key === "U") {
+      e.preventDefault();
+      handleUnlink();
+    } else if (e.key === "Backspace" || e.key === "Delete") {
+      if (editor.selected) {
+        e.preventDefault();
+        editor.remove();
+      } else if (selectedClipId) {
+        e.preventDefault();
+        handleDelete();
+      }
+    }
+  });
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (video.id || e.defaultPrevented || e.isComposing || document.body.inert || pointerDown.current) return;
-      const target = e.target instanceof Element ? e.target : document.activeElement;
-      if (target?.closest("input:not(.tl-zoom-range), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog")) return;
-      if (e.altKey || (e.ctrlKey && e.metaKey)) return;
-      const zoom = timelineZoomShortcut(e);
-      if (zoom) {
-        e.preventDefault();
-        changeZoom(zoom);
-        return;
-      }
-      if (e.ctrlKey || e.metaKey) {
-        if (assembled) return;
-        const key = e.key.toLowerCase();
-        if (key !== "z" && !(key === "y" && e.ctrlKey && !e.shiftKey)) return;
-        e.preventDefault();
-        if (!e.repeat) stepHistory(key === "y" || e.shiftKey ? "redo" : "undo");
-        return;
-      }
-      const tag = target?.tagName;
-      if (voiceId && e.key === "Escape") { stopVoice(); return; }
-      if (editor.selected && e.key === "Escape") { editor.close(); return; }
-      if (selectedLayer && e.key === "Escape") { setFocus(null); return; }
-      if (selectedLayer && (e.code !== "Space" || tag === "BUTTON")) return;
-      if (e.code === "Space") {
-        if (!contentDuration || tag === "BUTTON") return;
-        e.preventDefault();
-        togglePlayback();
-      } else if (assembled) return;
-      else if (e.key === "s" || e.key === "S") {
-        e.preventDefault();
-        handleSplit();
-      } else if (e.key === "u" || e.key === "U") {
-        e.preventDefault();
-        handleUnlink();
-      } else if (e.key === "Backspace" || e.key === "Delete") {
-        if (editor.selected) {
-          e.preventDefault();
-          editor.remove();
-        } else if (selectedClipId) {
-          e.preventDefault();
-          handleDelete();
-        }
-      }
-    };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [assembled, contentDuration, handleSplit, handleUnlink, handleDelete, selectedClipId, selectedLayer,
-    video.id, voiceId, stopVoice, stepHistory, changeZoom, togglePlayback, editor]);
+  }, [onKeyDown]);
 
-  const seekAtX = (clientX: number) => {
-    const viewport = scrollRef.current;
-    if (!viewport) return;
+  const pause = useCallback(() => setIsPlaying(false), []);
+  const seekTime = useCallback((time: number) => {
     setIsPlaying(false);
-    setPlayhead(timelineTimeAtX(clientX, viewport, scale));
-  };
+    setPlayhead(time);
+  }, [setPlayhead]);
+  const jumpToAct = useCallback((time: number) => {
+    seekTime(time);
+    reveal(time, 20);
+  }, [seekTime, reveal]);
+  const seekAtX = useCallback((clientX: number) => {
+    if (scrollRef.current) seekTime(timelineTimeAtX(clientX, scrollRef.current, scale));
+  }, [scrollRef, scale, seekTime]);
 
   // A replacement cut or unmount invalidates both the gesture and any late reply.
   const clipDrag = useRef<{ id: string; cancel: () => void } | null>(null);
@@ -394,7 +434,7 @@ export function CutView({
   }, [selectedClipId]);
 
   // Drag clip body or trim left/right edges (hold Alt to unlink temporarily for J-cut / L-cut!)
-  const startClipDrag = (
+  const startClipDrag = useTimelineEvent((
     e: React.PointerEvent,
     clip: TimelineClip,
     mode: "move" | "trim-left" | "trim-right"
@@ -410,9 +450,11 @@ export function CutView({
     const scroller = scrollRef.current!;
     const startX = e.clientX + scroller.scrollLeft;
     const solo = e.altKey;
-    const snapshot = dragSnapshot(savedCut, clip, assetMap);
-    const showPreview = (cut: CutTimeline) => setDragView({ base: savedCut, id: clip.id, cut });
-    const drag = clipDragPreview(savedCut, edit => api.previewClipDrag(snapshot, edit, target), showPreview);
+    const candidates = { ...savedCut, clips: clips.linked(clip) };
+    const snapshot = dragSnapshot(candidates, clip, assetMap);
+    const showPreview = (cut: CutTimeline, envelopes?: GainEnvelopes) =>
+      setDragView({ base: savedCut, id: clip.id, clips: cut.clips, envelopes });
+    const drag = clipDragPreview(candidates, edit => api.previewClipDrag(snapshot, edit, target), showPreview);
     let edit: DragEdit | null = null;
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
@@ -420,7 +462,7 @@ export function CutView({
       if (!edit) {
         if (Math.abs(dx) <= CLICK_SLOP_PX) return;
         setIsPlaying(false);
-        showPreview(savedCut); // Guard history while the first preview is in flight.
+        showPreview(candidates); // Guard history while the first preview is in flight.
       }
       const delta = dx / scale;
       edit = mode === "move"
@@ -450,9 +492,9 @@ export function CutView({
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-  };
+  });
 
-  const handleScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleScrub = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     seekAtX(e.clientX);
     const onMove = (ev: PointerEvent) => {
@@ -467,7 +509,7 @@ export function CutView({
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
-  };
+  }, [seekAtX]);
 
   const handleExport = async (format: SubtitleExport) => {
     try {
@@ -491,11 +533,16 @@ export function CutView({
     }
   };
 
-  const selectedClip = cut.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedStart = selectedClip?.startSec ?? editor.selected?.startSec;
-  const selectedAct = assembled && selectedStart !== undefined ? sections.find(s =>
-    selectedStart >= s.startSec && selectedStart < s.startSec + s.durationSec
-  )?.act : undefined;
+  const selectedAct = assembled && selectedStart !== undefined ? blocks.at(selectedStart)[0]?.act : undefined;
+  const openSelectedAct = useCallback(() => { if (selectedAct) onOpenAct(selectedAct); }, [onOpenAct, selectedAct]);
+  const boundaries = useMemo(() => assembled && !grouped && blocks.visible(viewport).map(s => (
+    <div className="tl-act-boundary" key={s.act}
+      style={{ left: s.startSec * scale, width: s.durationSec * scale }}>
+      <span>{folderLabel("act", s.act)}</span>
+    </div>
+  )), [assembled, grouped, blocks, viewport, scale]);
+  const exportCues = useMemo(() => subtitles.cues.some(c => c.startSec < savedDuration), [subtitles, savedDuration]);
   const trackWidthPx = Math.max(timeline.width,
     Math.round(Math.max(savedDuration, contentDuration) * scale) + END_MARGIN,
     Math.ceil(playhead * scale) + 6);
@@ -512,14 +559,10 @@ export function CutView({
       <div className="cut-upper">
         {editor.selected ? (
           <SubtitleInspector editor={editor} cue={editor.selected}
-            onEditAct={selectedAct ? () => onOpenAct(selectedAct) : undefined} />
+            onEditAct={selectedAct ? openSelectedAct : undefined} />
         ) : assembled ? (
-          <ActOrder episode={episode} sections={sections} time={playhead}
-            reorder={onReorder} edit={onOpenAct} seek={time => {
-              setIsPlaying(false);
-              setPlayhead(time);
-              timeline.reveal(time, 20);
-            }} />
+          <ActOrder episode={episode} sections={sections} current={section?.act}
+            reorder={onReorder} edit={onOpenAct} seek={jumpToAct} />
         ) : activeV1 && selectedLayer ? (
           <LayerPanel key={activeV1.id} shot={activeV1} layers={layers} assets={assetMap}
             playVideo={playVideo}
@@ -533,13 +576,14 @@ export function CutView({
             <div className="cut-monitor-frame" ref={native.frame}>
               {native.picture ? (
                 <div className="cut-native-fade" style={{ opacity: native.ready ? 1 - videoOpacity : 1 }} />
-              ) : activeV1 ? (
+              ) : <>
                 <LayerStack shot={activeV1} layers={layers} assets={assetMap} selected={selectedLayer}
-                  opacity={videoOpacity} monitorRef={monitorRef}
+                  opacity={videoOpacity} monitorRef={monitorRef} next={upcoming} diagnostics={compositor}
                   select={selectLayer} edit={editLayer} playhead={playhead} playing={isPlaying && (!native.active || native.ready)} />
-              ) : <div className="cut-monitor-blank">
-                {!cut.clips.length ? (assembled ? "Choose an act to start editing" : "Add a clip to the timeline") : ""}
-              </div>}
+                {!savedCut.clips.length && <div className="cut-monitor-blank">
+                  {assembled ? "Choose an act to start editing" : "Add a clip to the timeline"}
+                </div>}
+              </>}
               {!!captions.length && <SubtitleOverlay highlights={highlights} cues={captions} time={playhead} style={editor.track.style} />}
             </div>
           </div>
@@ -611,8 +655,8 @@ export function CutView({
             <div className="transport-right">
               {!assembled && <span className="jl-hint">Alt + drag edge = J / L-cut</span>}
               <CutExport label={assembled ? "episode" : target.act ? "act" : "original"}
-                exporting={exporting} disabled={!cut.clips.length}
-                captions={subtitles.cues.some(c => c.startSec < savedDuration)} run={handleExport} />
+                exporting={exporting} disabled={!savedCut.clips.length}
+                captions={exportCues} run={handleExport} />
             </div>
           </div>
 
@@ -672,99 +716,20 @@ export function CutView({
 
         <div className="tl-scroll" ref={scrollRef}>
           <div className="tl-canvas" style={{ width: trackWidthPx }}>
-            <TimeRuler timeline={timeline} onPointerDown={handleScrub} />
-
+            <TimeRuler viewport={viewport} onPointerDown={handleScrub} />
             {grouped ? (
-              <EpisodeLane episode={episode} sections={sections}
-                assets={assetMap} current={section?.act} scale={scale}
-                scroller={scrollRef} scrub={handleScrub} pause={() => setIsPlaying(false)}
-                seek={time => { setIsPlaying(false); setPlayhead(time); }} edit={onOpenAct} reorder={onReorder} />
+              <EpisodeLane episode={episode} sections={sections} blocks={blocks}
+                assets={assetMap} current={section?.act} viewport={viewport}
+                scroller={scrollRef} scrub={handleScrub} pause={pause}
+                seek={seekTime} edit={onOpenAct} reorder={onReorder} />
             ) : <>
-            {assembled && sections.filter(s => s.durationSec > 0).map(s => (
-              <div className="tl-act-boundary" key={s.act}
-                style={{ left: s.startSec * scale, width: s.durationSec * scale }}>
-                <span>{folderLabel("act", s.act)}</span>
-              </div>
-            ))}
-            <SubtitleLane editor={editor} scale={scale} scroller={scrollRef} scrub={handleScrub} seek={seekAtX} />
-            {/* Tracks V1, A1, A2 */}
-            {(["v1", "a1", "a2"] as const).map((trackId) => (
-              <div
-                key={trackId}
-                onPointerDown={handleScrub}
-                className={`tl-track ${
-                  trackId === "v1" ? "tl-row-v" : "tl-row-a"
-                }`}
-              >
-                {cut.clips
-                  .filter((c) => c.track === trackId)
-                  .map((clip) => {
-                    const asset = assetMap.get(clip.assetId);
-                    const isSel =
-                      selectedClipId === clip.id ||
-                      Boolean(
-                        selectedClip?.linkId &&
-                          selectedClip.linkId === clip.linkId
-                      );
-                    const thumb =
-                      trackId === "v1"
-                        ? thumbUrl(asset?.thumbFile ?? null)
-                        : null;
-                    const wf = asset?.waveform ?? null;
-                    const clipWidth = clip.durationSec * scale;
-                    const smallVideo = trackId === "v1" && asset?.mediaKind === "video" && clipWidth < 32;
-
-                    return (
-                      <div
-                        key={clip.id}
-                        title={smallVideo ? `Double-click to play video · ${clip.assetRelPath}` : clip.assetRelPath}
-                        className={`tl-clip tl-clip-${trackId}${
-                          isSel ? " is-selected" : ""
-                        }`}
-                        style={{
-                          left: clip.startSec * scale,
-                          width: clipWidth,
-                        }}
-                        onPointerDown={(e) => startClipDrag(e, clip, "move")}
-                        onDoubleClick={smallVideo ? e => {
-                          if (e.target === e.currentTarget) playVideo(asset);
-                        } : undefined}
-                      >
-                        <div
-                          className="tl-handle tl-handle-l"
-                          onPointerDown={(e) =>
-                            startClipDrag(e, clip, "trim-left")
-                          }
-                        />
-                        {thumb && (
-                          <img
-                            src={thumb}
-                            alt=""
-                            className="tl-clip-thumb"
-                            draggable={false}
-                          />
-                        )}
-                        {trackId === "v1" && asset?.mediaKind === "video" &&
-                          <VideoPlayButton asset={asset} onPlay={playVideo} />}
-                        {trackId !== "v1" && wf && clipWidth >= 12 &&
-                          <ClipWaveform samples={wf} width={clipWidth} />}
-                        <FadeRamps clip={clip} />
-                        <div className="tl-clip-meta">
-                          {clip.linkId && <Link2 size={10} />}
-                          <span>{asset?.name || clip.assetRelPath.split("/").pop()}</span>
-                        </div>
-                        <div
-                          className="tl-handle tl-handle-r"
-                          onPointerDown={(e) =>
-                            startClipDrag(e, clip, "trim-right")
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-              </div>
-            ))}
-
+              {boundaries}
+              <SubtitleLane editor={editor} viewport={viewport} scroller={scrollRef} scrub={handleScrub} seek={seekAtX} />
+              {(["v1", "a1", "a2"] as const).map(track => (
+                <ClipLane key={track} track={track} index={clips[track]} assets={assetMap}
+                  viewport={viewport} selected={selected[track]} startDrag={startClipDrag}
+                  scrub={handleScrub} playVideo={playVideo} />
+              ))}
             </>}
 
             {/* Playhead line */}
@@ -778,16 +743,3 @@ export function CutView({
     </div>
   );
 }
-
-// Preserve peaks when the clip is too short to show every waveform bar.
-const ClipWaveform = React.memo(function ClipWaveform({ samples, width }: { samples: number[]; width: number }) {
-  const count = Math.min(samples.length, Math.max(1, Math.floor((width - 12) / 3)));
-  return <div className="tl-clip-wf">
-    {Array.from({ length: count }, (_, i) => {
-      const start = Math.floor(i * samples.length / count);
-      const end = Math.floor((i + 1) * samples.length / count);
-      const peak = Math.max(...samples.slice(start, end));
-      return <span key={i} style={{ height: `${Math.max(12, Math.round(peak * 90))}%` }} />;
-    })}
-  </div>;
-});
