@@ -1,4 +1,5 @@
 import type { Edit } from "./control";
+import type { DragEdit, DragSnapshot } from "./clipDrag";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
@@ -8,13 +9,16 @@ import type {
   CutState,
   CutTarget,
   CutTimeline,
+  TimelineClip,
   PipelineStats,
   ProjectSnapshot,
   MemoryIndex,
   MemoryNote,
   LocationTags,
   ProjectStructure,
+  SubtitleCatalog,
   SubtitleExport,
+  SubtitleHighlights,
   TrashItem,
 } from "./types";
 
@@ -83,6 +87,9 @@ export const api = {
   getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget): Promise<CutState> {
     return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null });
   },
+  previewClipDrag(snapshot: DragSnapshot, edit: DragEdit): Promise<TimelineClip[]> {
+    return invoke("preview_clip_drag", { ...snapshot, edit });
+  },
   editCut(episodeId: string, edit: Edit, { scope, act }: CutTarget): Promise<CutState> {
     return invoke("edit_cut", { episodeId, edit, scope, act: act ?? null });
   },
@@ -98,6 +105,12 @@ export const api = {
   },
   layerImage(relPath: string): Promise<string> {
     return invoke("layer_image", { relPath });
+  },
+  subtitleCatalog(): Promise<SubtitleCatalog> {
+    return invoke("subtitle_catalog");
+  },
+  subtitleHighlights(text: string): Promise<SubtitleHighlights> {
+    return invoke("subtitle_highlights", { text });
   },
   exportCut(
     episodeId: string,

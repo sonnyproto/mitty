@@ -3,29 +3,7 @@ import { BringToFront, Check, Image, Move, Plus, RefreshCw, RotateCcw, SendToBac
 import { SourceRow } from "./VideoPreview";
 import { api, thumbUrl, videoSourceUrl } from "../api";
 import { useEditing, type LayerEdit } from "../control";
-import type { Asset, Placement, TimelineClip } from "../types";
-
-export interface Visual extends Required<Placement> {
-  id: string;
-  assetId: string;
-  anchorSec: number;
-  manual?: Placement;
-}
-
-// The same bottom-to-top stable ordering and fit defaults as compose_shot.
-export function resolveLayers(shot: TimelineClip | null): Visual[] {
-  if (!shot) return [];
-  const { base, layers = [], overrides = {} } = shot.composition ?? {};
-  const source = { id: "base", assetId: shot.assetId, anchorSec: 0, layout: base };
-  return [source, ...layers].map(({ id, assetId, anchorSec, layout }, index) => {
-    const manual = Object.hasOwn(overrides, id) ? overrides[id] : undefined;
-    return {
-      id, assetId, anchorSec,
-      x: 50, y: 50, scale: index ? 35 : 100, z: index ? 1 : 0,
-      ...layout, ...manual, manual,
-    };
-  }).sort((a, b) => a.z - b.z);
-}
+import type { Asset, Placement, ResolvedLayer, TimelineClip } from "../types";
 
 // Only muted layers follow the transport. Hold the nearest frame outside
 // the source range. A slow video decoder must never interrupt the audio.
@@ -96,7 +74,7 @@ function Still({ asset }: { asset: Asset }) {
   return src ? <img className="cut-monitor-video" src={src} draggable={false} alt="" onError={() => setFailed(true)} /> : null;
 }
 
-function rect(layer: Visual, asset?: Asset) {
+function rect(layer: ResolvedLayer, asset?: Asset) {
   const aspect = asset?.width && asset.height ? asset.width / asset.height : 16 / 9;
   const ratio = aspect / (16 / 9);
   return {
@@ -108,9 +86,9 @@ function rect(layer: Visual, asset?: Asset) {
 
 type LayerProps = {
   shot: TimelineClip;
-  layers: Visual[];
+  layers: ResolvedLayer[];
   assets: Map<string, Asset>;
-  selected?: Visual;
+  selected?: ResolvedLayer;
   select: (id: string) => void;
   edit: (command: LayerEdit) => void;
 };
@@ -120,7 +98,7 @@ const clamp = (value: number, min: number, max: number) =>
 
 type Gesture = {
   pointer: number;
-  start: Visual;
+  start: ResolvedLayer;
   delta: (e: React.PointerEvent) => Placement;
 };
 
@@ -138,7 +116,7 @@ export function LayerStack({ shot, layers, assets, selected, select, edit, playh
   }
   useEffect(() => { cancel(); }, [shot.id, !!selected]);
 
-  function begin(e: React.PointerEvent, layer: Visual, resize = false) {
+  function begin(e: React.PointerEvent, layer: ResolvedLayer, resize = false) {
     if (!selected || !frame.current || drag.current || e.button !== 0) return;
     e.preventDefault();
     const field = document.activeElement;
@@ -182,7 +160,7 @@ export function LayerStack({ shot, layers, assets, selected, select, edit, playh
     }
   }
 
-  const current = (layer: Visual) => drag.current?.start.id === layer.id ? { ...layer, ...draft } : layer;
+  const current = (layer: ResolvedLayer) => drag.current?.start.id === layer.id ? { ...layer, ...draft } : layer;
   return (
     <div ref={frame} className={selected ? "layer-stack is-editing" : "layer-stack"}
       onPointerMove={e => { if (drag.current?.pointer === e.pointerId) setDraft(drag.current.delta(e)); }}
@@ -252,7 +230,7 @@ function newLayerId() {
 }
 
 export function LayerPanel({ shot, layers, assets, selected, select, edit, close, playVideo }: LayerProps & {
-  selected: Visual; close: () => void; playVideo: (asset: Asset) => void;
+  selected: ResolvedLayer; close: () => void; playVideo: (asset: Asset) => void;
 }) {
   const clip = shot.id;
   const { id, x, y, scale, manual } = selected;

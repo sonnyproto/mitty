@@ -1,7 +1,25 @@
 // Run with node --test scripts/timeline.test.mjs on Node 22.18+.
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { END_MARGIN, fadeGain, rulerInterval, rulerLabel, timelineScale, timelineTimeAtX, timelineZoomShortcut, zoomScroll } from "../src/timeline.ts";
+import { activeClip, END_MARGIN, fadeGain, rulerInterval, rulerLabel, timelineScale, timelineTimeAtX, timelineZoomShortcut, zoomScroll } from "../src/timeline.ts";
+
+test("playback returns original clips through overlaps, touching cuts and gaps on independent tracks", () => {
+  const clips = [
+    { track: "v1", startSec: 2, durationSec: 1 },
+    { track: "a1", startSec: 0, durationSec: 9 },
+    { track: "v1", startSec: 1, durationSec: 3 },
+    { track: "v1", startSec: 6, durationSec: 1 },
+  ];
+  const plan = { v1: [[1, 2, 2], [2, 3, 0], [3, 4, 2], [6, 7, 3]], a1: [[0, 9, 1]], a2: [], durationSec: 9 };
+  for (const time of [0, 1, 1.9, 2, 2.5, 3, 4, 5, 6, 7, 8, 9]) {
+    for (const track of ["v1", "a1", "a2"]) {
+      assert.equal(activeClip(clips, plan, track, time), activeClip(clips, null, track, time));
+    }
+  }
+  const preview = [{ ...clips[0], startSec: 5 }, ...clips.slice(1)];
+  assert.equal(activeClip(preview, null, "v1", 2), clips[2]);
+  assert.equal(activeClip(preview, null, "v1", 5), preview[0]);
+});
 
 test("timeline zoom recognizes main keyboard and keypad shortcuts without stealing other keys", () => {
   for (const modifier of [{}, { ctrlKey: true }, { metaKey: true }]) {

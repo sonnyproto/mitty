@@ -3,7 +3,9 @@
 //! the first image needs to cover the full 1080p canvas.
 use crate::{
     edit::timestamp,
-    subtitles::{SubtitleCue, SubtitleStyle, SubtitleTrack},
+    subtitles::{
+        fade_edge, highlight_index, word_starts, SubtitleCue, SubtitleStyle, SubtitleTrack,
+    },
 };
 use cosmic_text::{
     fontdb::Source, Align, Attrs, Buffer, Command, Family, FontSystem, Metrics, Shaping,
@@ -14,8 +16,6 @@ use tiny_skia::{
     FillRule, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
     Stroke, Transform,
 };
-use unicode_script::{Script, UnicodeScript};
-use unicode_segmentation::UnicodeSegmentation;
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -37,34 +37,6 @@ pub(super) fn srt(track: &SubtitleTrack) -> String {
         .unwrap();
     }
     out
-}
-
-// Match highlightParts() in src/subtitles.ts, retaining UTF-8 offsets for
-// shaped glyph clusters. Unspaced CJK text advances one grapheme at a time.
-fn word_starts(text: &str) -> Vec<usize> {
-    let mut words = Vec::new();
-    let mut gap = true;
-    for (offset, c) in text.char_indices() {
-        if gap && !c.is_whitespace() {
-            words.push(offset);
-        }
-        gap = c.is_whitespace();
-    }
-    if words.len() == 1
-        && text.chars().any(|c| {
-            matches!(
-                c.script(),
-                Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
-            )
-        })
-    {
-        words = text
-            .grapheme_indices(true)
-            .filter(|(_, s)| !s.trim().is_empty())
-            .map(|(i, _)| i)
-            .collect();
-    }
-    words
 }
 
 // Clip and episode joins can leave a boundary one rounding step beyond
@@ -89,9 +61,9 @@ fn changes(track: &SubtitleTrack, end: u64) -> Vec<u64> {
             .as_str()
         {
             "fade" => {
-                frames.extend(first..first_frame(cue.start_sec + 0.2).min(after));
-                frames.push(first_frame(cue.start_sec + 0.2).min(after));
-                frames.extend(first_frame(cue.end_sec - 0.2).max(first)..after);
+                let edge = fade_edge(cue);
+                frames.extend(first..=first_frame(cue.start_sec + edge).min(after));
+                frames.extend(first_frame(cue.end_sec - edge).max(first)..after);
             }
             "highlight" => {
                 let count = word_starts(&cue.text).len();
@@ -395,18 +367,16 @@ impl<'a> Layer<'a> {
     }
 
     fn draw(&self, frame: &mut Pixmap, y: i32, time: f64) {
-        let duration = self.cue.end_sec - self.cue.start_sec;
-        let elapsed = time - self.cue.start_sec;
         let mut opacity = self.style.opacity;
         let mut highlighted;
         let mut image = &self.image;
         match self.style.animation.as_str() {
             "fade" => {
-                let edge = 0.2_f64.min(duration / 2.);
-                opacity *= (elapsed.min(duration - elapsed) / edge).clamp(0., 1.);
+                let distance = (time - self.cue.start_sec).min(self.cue.end_sec - time);
+                opacity *= (distance / fade_edge(self.cue)).clamp(0., 1.);
             }
             "highlight" => {
-                let index = (elapsed * self.words.len() as f64 / duration + 1e-9).floor() as usize;
+                let index = highlight_index(self.cue, time, self.words.len());
                 if let Some(Some(path)) = self.words.get(index) {
                     highlighted = self.image.clone();
                     highlighted.fill_path(

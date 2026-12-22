@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import { Captions, Maximize, Minimize, Play, X } from "lucide-react";
 import { thumbUrl, videoSourceUrl } from "../api";
 import { parseSrt } from "../srt";
-import { activeCues, cinematic } from "../subtitles";
+import { activeCues, useSubtitleCatalog } from "../subtitles";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import type { Asset } from "../types";
 
@@ -63,6 +63,7 @@ export function useVideoPreview(assets: Asset[]) {
 function VideoDialog({ asset, src, player, close }: {
   asset: Asset; src: string; player: RefObject<HTMLVideoElement>; close: () => void;
 }) {
+  const { defaultStyle } = useSubtitleCatalog();
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [show, setShow] = useState(true);
@@ -157,7 +158,7 @@ function VideoDialog({ asset, src, player, close }: {
             if (videoWidth && videoHeight) setAspect(videoWidth / videoHeight);
           }}
           onError={() => setFailed(true)} />
-        {show && !!cues.length && <SubtitleOverlay cues={activeCues(cues, time)} time={time} style={cinematic} aspect={aspect} />}
+        {show && !!cues.length && <SubtitleOverlay cues={activeCues(cues, time)} time={time} style={defaultStyle} aspect={aspect} />}
         {expanded && <button type="button" aria-label="Exit fullscreen" title="Exit fullscreen (Esc)"
           onClick={toggleSize}><Minimize size={18} /></button>}
       </div>

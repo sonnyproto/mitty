@@ -174,7 +174,13 @@ impl ProjectRuntime {
         // another process can acquire the lease.
         let _guard = self.documents.lock();
         if let Ok(mut g) = self.lease.lock() {
-            g.take();
+            if let Some(lease) = g.take() {
+                // A child between fork and exec can still hold a duplicate
+                // descriptor. Closing our handle alone would leave it locked.
+                if let Err(e) = lease.unlock() {
+                    eprintln!("Mitty could not unlock the project on shutdown: {e}");
+                }
+            }
         }
     }
 

@@ -1,42 +1,29 @@
-import type { SubtitleCue, SubtitleStyle, SubtitleTrack } from "./types";
+import { createContext, useContext } from "react";
+import type { SubtitleCatalog, SubtitleCue, SubtitleHighlights, SubtitleStyle, SubtitleTrack } from "./types";
 
-// Geometry, font sizes and effect widths use a 1080px-high reference frame.
-export const cinematic: SubtitleStyle = {
-  preset: "cinematic", fontFamily: "Montserrat", fontSize: 48, fontWeight: 600, letterSpacing: 0,
-  color: "#FFFFFF", strokeColor: "#000000", strokeWidth: 2.5, shadowOpacity: 0.65, opacity: 1,
-  backgroundOpacity: 0, bottomPercent: 8, animation: "none", highlightColor: "#FFD54A",
-};
+export const SubtitleCatalogContext = createContext<SubtitleCatalog | null>(null);
 
-export const presets: { name: string; style: SubtitleStyle }[] = [
-  { name: "Cinematic", style: cinematic },
-  { name: "Retro Yellow", style: { ...cinematic, preset: "retro", fontFamily: "Georgia",
-    color: "#FFD85E", fontSize: 54, fontWeight: 700, strokeWidth: 3, shadowOpacity: 0.85 } },
-  { name: "Anime", style: { ...cinematic, preset: "anime", fontSize: 56, fontWeight: 800,
-    strokeWidth: 8, strokeColor: "#211B46", letterSpacing: 1, shadowOpacity: 0.45, animation: "fade" } },
-  { name: "TikTok", style: { ...cinematic, preset: "tiktok", fontSize: 72, fontWeight: 900,
-    strokeWidth: 9, letterSpacing: -1, bottomPercent: 19, animation: "highlight", highlightColor: "#46FFE1" } },
-];
+export function useSubtitleCatalog() {
+  const catalog = useContext(SubtitleCatalogContext);
+  if (!catalog) throw new Error("Subtitle catalog unavailable");
+  return catalog;
+}
 
 export function activeCues(cues: SubtitleCue[], time: number) {
   return cues.filter(c => c.startSec <= time && time < c.endSec);
 }
 
-// Highlight one word at a time. For a single unspaced CJK phrase advance by
-// grapheme, keeping combining marks and emoji sequences together.
-export function highlightParts(text: string) {
-  const words = text.split(/(\s+)/u).filter(Boolean);
-  if (words.filter(w => w.trim()).length === 1 &&
-      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) {
-    if (typeof Intl.Segmenter !== "function") return Array.from(text);
-    return Array.from(new Intl.Segmenter().segment(text), part => part.segment);
-  }
-  return words;
+// The media clock samples Rust's animation settings and UTF-16 ranges locally.
+export function activeHighlight(cue: SubtitleCue, time: number, ranges: SubtitleHighlights, epsilon: number) {
+  const elapsed = time - cue.startSec;
+  return ranges[Math.floor(elapsed * ranges.length / (cue.endSec - cue.startSec) + epsilon)];
 }
 
-export function subtitleOpacity(cue: SubtitleCue, style: SubtitleStyle, time: number) {
+export function subtitleOpacity(cue: SubtitleCue, style: SubtitleStyle, time: number, fadeSec: number) {
   if (style.animation !== "fade") return style.opacity;
-  const edge = Math.min(0.2, (cue.endSec - cue.startSec) / 2);
-  return style.opacity * Math.max(0, Math.min(1, (time - cue.startSec) / edge, (cue.endSec - time) / edge));
+  const edge = Math.min(fadeSec, (cue.endSec - cue.startSec) / 2);
+  const distance = Math.min(time - cue.startSec, cue.endSec - time);
+  return style.opacity * Math.max(0, Math.min(1, distance / edge));
 }
 
 export function replaceCue(track: SubtitleTrack, cue: SubtitleCue): SubtitleTrack {

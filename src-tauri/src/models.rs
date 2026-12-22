@@ -1,3 +1,4 @@
+use mitty_timeline::playback::{visible_spans, Span};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -183,7 +184,36 @@ impl Default for CutTimeline {
     }
 }
 
+/// Derived for a particular cut snapshot. Indices address its clips directly.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaybackPlan {
+    pub duration_sec: f64,
+    pub v1: Vec<Span>,
+    pub a1: Vec<Span>,
+    pub a2: Vec<Span>,
+}
+
 impl CutTimeline {
+    pub(crate) fn track_spans(&self, track: &str) -> Vec<Span> {
+        visible_spans(
+            self.clips
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.track == track)
+                .map(|(index, c)| (c.start_sec, c.start_sec + c.duration_sec, index)),
+        )
+    }
+
+    pub(crate) fn playback_plan(&self) -> PlaybackPlan {
+        PlaybackPlan {
+            duration_sec: self.duration_sec(),
+            v1: self.track_spans("v1"),
+            a1: self.track_spans("a1"),
+            a2: self.track_spans("a2"),
+        }
+    }
+
     pub fn duration_sec(&self) -> f64 {
         self.clips
             .iter()

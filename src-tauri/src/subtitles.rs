@@ -1,11 +1,18 @@
 //! S1 owns cut-time captions. Until the first explicit edit, project visible
 //! ranges of V1's sidecars into cut time without changing the source or YAML.
-use crate::{manifest, media, models::CutTimeline, project};
+use crate::{
+    manifest,
+    models::{CutTimeline, PlaybackPlan},
+    project,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+    sync::LazyLock,
 };
+use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -51,6 +58,90 @@ impl Default for SubtitleStyle {
     }
 }
 
+#[derive(Serialize)]
+struct Preset {
+    name: &'static str,
+    style: SubtitleStyle,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SubtitleCatalog {
+    default_style: SubtitleStyle,
+    presets: [Preset; 4],
+    fade_sec: f64,
+    highlight_epsilon: f64,
+}
+
+// Both the source player and S1 start with the same Cinematic style as YAML.
+static CATALOG: LazyLock<SubtitleCatalog> = LazyLock::new(|| SubtitleCatalog {
+    default_style: SubtitleStyle::default(),
+    presets: [
+        Preset {
+            name: "Cinematic",
+            style: SubtitleStyle::default(),
+        },
+        Preset {
+            name: "Retro Yellow",
+            style: SubtitleStyle {
+                preset: "retro".into(),
+                font_family: "Georgia".into(),
+                color: "#FFD85E".into(),
+                font_size: 54.,
+                font_weight: 700,
+                stroke_width: 3.,
+                shadow_opacity: 0.85,
+                ..Default::default()
+            },
+        },
+        Preset {
+            name: "Anime",
+            style: SubtitleStyle {
+                preset: "anime".into(),
+                font_size: 56.,
+                font_weight: 800,
+                stroke_width: 8.,
+                stroke_color: "#211B46".into(),
+                letter_spacing: 1.,
+                shadow_opacity: 0.45,
+                animation: "fade".into(),
+                ..Default::default()
+            },
+        },
+        Preset {
+            name: "TikTok",
+            style: SubtitleStyle {
+                preset: "tiktok".into(),
+                font_size: 72.,
+                font_weight: 900,
+                stroke_width: 9.,
+                letter_spacing: -1.,
+                bottom_percent: 19.,
+                animation: "highlight".into(),
+                highlight_color: "#46FFE1".into(),
+                ..Default::default()
+            },
+        },
+    ],
+    fade_sec: 0.2,
+    highlight_epsilon: 1e-9,
+});
+
+#[tauri::command]
+pub(crate) fn subtitle_catalog() -> &'static SubtitleCatalog {
+    &CATALOG
+}
+
+pub(crate) fn fade_edge(cue: &SubtitleCue) -> f64 {
+    CATALOG.fade_sec.min((cue.end_sec - cue.start_sec) / 2.)
+}
+
+pub(crate) fn highlight_index(cue: &SubtitleCue, time: f64, words: usize) -> usize {
+    let elapsed = time - cue.start_sec;
+    (elapsed * words as f64 / (cue.end_sec - cue.start_sec) + CATALOG.highlight_epsilon).floor()
+        as usize
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleCue {
@@ -75,10 +166,11 @@ pub struct SubtitleTrack {
 
 impl SubtitleStyle {
     fn validate(&self) -> Result<(), String> {
-        if !matches!(
-            self.preset.as_str(),
-            "cinematic" | "retro" | "anime" | "tiktok"
-        ) || !matches!(self.animation.as_str(), "none" | "fade" | "highlight")
+        if !CATALOG
+            .presets
+            .iter()
+            .any(|p| p.style.preset == self.preset)
+            || !matches!(self.animation.as_str(), "none" | "fade" | "highlight")
         {
             return Err("unknown subtitle preset or animation".into());
         }
@@ -115,6 +207,72 @@ impl SubtitleStyle {
         }
         Ok(())
     }
+}
+
+// Layout uses UTF-8 byte offsets. Unspaced CJK advances by grapheme,
+// including any emoji sequences and combining marks in the phrase.
+pub(crate) fn word_starts(text: &str) -> Vec<usize> {
+    let mut words = Vec::new();
+    let mut gap = true;
+    for (offset, c) in text.char_indices() {
+        if gap && !c.is_whitespace() {
+            words.push(offset);
+        }
+        gap = c.is_whitespace();
+    }
+    if words.len() == 1
+        && text.chars().any(|c| {
+            matches!(
+                c.script(),
+                Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
+            )
+        })
+    {
+        words = text
+            .grapheme_indices(true)
+            .filter(|(_, s)| !s.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect();
+    }
+    words
+}
+
+// The DOM slices UTF-16 strings. Convert each byte exactly once and keep
+// whitespace outside the highlighted span, including leading and final gaps.
+#[tauri::command]
+pub(crate) fn subtitle_highlights(text: &str) -> Vec<(usize, usize)> {
+    let starts = word_starts(text);
+    let mut cursor = 0;
+    let mut offset = 0;
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let next = starts.get(i + 1).copied().unwrap_or(text.len());
+            let word = text[start..next].trim_end();
+            offset += text[cursor..start].encode_utf16().count();
+            let begin = offset;
+            offset += word.encode_utf16().count();
+            cursor = start + word.len();
+            (begin, offset)
+        })
+        .collect()
+}
+
+pub(crate) type HighlightMap = HashMap<String, Vec<(usize, usize)>>;
+
+// A read-only projection keyed by text can also be reused during timing drags.
+// Never serialize these derived offsets into S1, YAML or undo history.
+pub(crate) fn track_highlights(track: &SubtitleTrack) -> HighlightMap {
+    let mut highlights = HighlightMap::new();
+    for cue in &track.cues {
+        if cue.style.as_ref().unwrap_or(&track.style).animation == "highlight"
+            && !highlights.contains_key(&cue.text)
+        {
+            highlights.insert(cue.text.clone(), subtitle_highlights(&cue.text));
+        }
+    }
+    highlights
 }
 
 fn valid_text(text: &str) -> bool {
@@ -231,14 +389,31 @@ fn parse_srt(raw: &str) -> Vec<SubtitleCue> {
 }
 
 pub fn effective(root: &Path, cut: &CutTimeline) -> SubtitleTrack {
+    effective_with_playback(root, cut, None)
+}
+
+pub(crate) fn effective_with_playback(
+    root: &Path,
+    cut: &CutTimeline,
+    playback: Option<&PlaybackPlan>,
+) -> SubtitleTrack {
     if let Some(track) = &cut.subtitles {
         return track.clone();
     }
     let mut track = SubtitleTrack::default();
     let mut cache = HashMap::new();
     let mut fragments = HashMap::new();
-    for span in media::playback_spans(cut, "v1") {
-        let clip = span.clip;
+    // The desktop already resolved V1 for this snapshot. Headless callers
+    // only need V1 when projecting sidecars into a cut without authored S1.
+    let video;
+    let spans = if let Some(plan) = playback {
+        &plan.v1
+    } else {
+        video = cut.track_spans("v1");
+        &video
+    };
+    for &(start, end, clip_index) in spans {
+        let clip = &cut.clips[clip_index];
         let source = cache.entry(&clip.asset_rel_path).or_insert_with(|| {
             project::inside(root, &clip.asset_rel_path)
                 .ok()
@@ -251,8 +426,8 @@ pub fn effective(root: &Path, cut: &CutTimeline) -> SubtitleTrack {
         let fragment = fragments.entry(&clip.id).or_insert(0usize);
         for (index, cue) in source.iter().enumerate() {
             let at = |t| clip.start_sec + (t - clip.in_sec);
-            let start_sec = span.start_sec.max(at(cue.start_sec));
-            let end_sec = span.end_sec.min(at(cue.end_sec));
+            let start_sec = start.max(at(cue.start_sec));
+            let end_sec = end.min(at(cue.end_sec));
             if end_sec - start_sec > 1e-9 {
                 track.cues.push(SubtitleCue {
                     id: format!("srt:{}:{fragment}:{index}", clip.id),

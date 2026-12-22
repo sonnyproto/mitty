@@ -1,3 +1,23 @@
+import type { PlaybackPlan, TimelineClip } from "./types";
+
+// Return the actual clip so audio clocks retain identity and fades use the
+// original in-point even when an overlap divides a clip into multiple spans.
+export function activeClip(
+  clips: readonly TimelineClip[], plan: PlaybackPlan | null, track: TimelineClip["track"], time: number,
+): TimelineClip | null {
+  // A paused drag preview has temporary timings outside the saved plan.
+  if (!plan) return clips.find(c => c.track === track && time >= c.startSec && time < c.startSec + c.durationSec) ?? null;
+  const spans = plan[track];
+  let lo = 0, hi = spans.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (spans[mid][0] <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  const span = spans[lo - 1];
+  return span && time < span[1] ? clips[span[2]] : null;
+}
+
 // Timeline geometry is in CSS pixels. Keep cut and playback data in seconds.
 export type TimelineZoom = "auto" | "fit" | number;
 export type ZoomAction = "in" | "out" | "fit";

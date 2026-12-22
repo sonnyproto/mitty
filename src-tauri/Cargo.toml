@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/mitty-timeline"]
+resolver = "2"
+
 [package]
 name = "mitty"
 default-run = "mitty"
@@ -14,6 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+mitty-timeline = { path = "crates/mitty-timeline" }
 cosmic-text = "0.19"
 png = "0.18"
 stackblur-iter = "0.2"

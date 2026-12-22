@@ -462,18 +462,30 @@ fn order_acts(
     rt.order_acts(&episode_id, &names, Some(&previous))
 }
 
-// Keep derived captions outside the editable cut, its revision and history.
+// Keep the monitor's derived data outside the editable cut, its revision and history.
 #[derive(serde::Serialize)]
 struct DesktopCutState {
     #[serde(flatten)]
     state: CutState,
+    layers: layers::ShotLayers,
+    playback: models::PlaybackPlan,
     subtitles: subtitles::SubtitleTrack,
+    highlights: subtitles::HighlightMap,
 }
 
 impl DesktopCutState {
     fn new(root: &std::path::Path, state: CutState) -> Self {
-        let subtitles = subtitles::effective(root, &state.cut);
-        Self { state, subtitles }
+        let playback = state.cut.playback_plan();
+        let subtitles = subtitles::effective_with_playback(root, &state.cut, Some(&playback));
+        let highlights = subtitles::track_highlights(&subtitles);
+        let layers = layers::for_monitor(&state.cut);
+        Self {
+            state,
+            subtitles,
+            highlights,
+            layers,
+            playback,
+        }
     }
 }
 
@@ -557,7 +569,14 @@ async fn edit_cut(
     let ep = project::episode(&rt.structure()?, Some(&episode_id))?;
     let target = sequence::Target::new(&ep, scope, act.as_deref())?;
     let assets = rt.edit_assets(&ep, &target, &edit).await?;
-    let state = rt.edit_cut(&ep, &target, &edit, &assets, None)?;
+    let state = rt.change_cut(&ep, &target, |cut| {
+        if let edit::Edit::Split { at, .. } = &edit {
+            if !edit::can_split(cut, *at) {
+                return Ok(());
+            }
+        }
+        edit::apply(cut, &edit, &assets)
+    })?;
     Ok(DesktopCutState::new(&rt.root, state))
 }
 
@@ -852,10 +871,13 @@ pub fn run() {
             get_cut,
             save_cut,
             edit_cut,
+            edit::preview_clip_drag,
             step_cut_history,
             bridge::control_ready,
             bridge::control_reply,
             export_cut,
+            subtitles::subtitle_catalog,
+            subtitles::subtitle_highlights,
             layer_image,
             project_memory,
             get_act_draft,

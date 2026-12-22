@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import type { ActSection, Asset, BucketKind, LibraryTab, LibraryKind, CutTarget, Placement, SubtitleTrack } from "./types";
+import type { ActSection, Asset, BucketKind, LibraryTab, LibraryKind, CutTarget, Placement, ResolvedLayer, SubtitleTrack } from "./types";
 
 export type LayerEdit = { clip: string; id: string } & (
   | { action: "add" | "replace"; asset: string }
@@ -107,7 +107,7 @@ export interface TransportControl {
     selectedClipId: string | null;
     subtitle: string | null;
     selectedLayerId: string | null;
-    layers: (Required<Placement> & { id: string; assetId: string; manual?: Placement })[];
+    layers: ResolvedLayer[];
     clips: string[];
     active: Record<"v1" | "a1" | "a2", string | null>;
   };

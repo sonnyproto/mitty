@@ -223,6 +223,27 @@ fn no_ops_and_failed_edits_keep_redo_until_a_real_change() {
 }
 
 #[test]
+fn shutdown_releases_the_lease_even_with_a_duplicate_handle() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    project::init(&root).unwrap();
+    let lease = ProjectRuntime::try_lease(&root).unwrap().unwrap();
+    // Model a descriptor briefly inherited by a child before exec.
+    let duplicate = lease.try_clone().unwrap();
+    let rt = ProjectRuntime::open(root.clone(), None, lease).unwrap();
+    assert!(ProjectRuntime::try_lease(&root).unwrap().is_none());
+
+    rt.shutdown();
+    let next = ProjectRuntime::try_lease(&root)
+        .unwrap()
+        .expect("shutdown must release the lease immediately");
+    rt.shutdown();
+    drop(duplicate);
+    assert!(ProjectRuntime::try_lease(&root).unwrap().is_none());
+    drop(next);
+}
+
+#[test]
 fn switching_acts_episodes_original_and_projects_keeps_stacks_independent() {
     let f = Fixture::new();
     let other = Fixture::new();
@@ -368,6 +389,29 @@ fn first_edit_restores_a_valid_empty_yaml_document_and_history_is_bounded() {
     }
     assert!(!f.read().can_undo);
     assert_eq!(f.read().cut.clips[0].start_sec, 1.0);
+}
+
+#[test]
+fn playback_and_layers_follow_the_snapshot_through_edit_and_undo() {
+    let f = Fixture::new();
+    let desktop = |state| json!(crate::DesktopCutState::new(&f.rt.root, state));
+    let initial = desktop(f.read());
+    assert_eq!(
+        initial["playback"],
+        json!({"durationSec":3., "v1":[[0.,3.,0]], "a1":[[0.,3.,1]], "a2":[]})
+    );
+    assert_eq!(initial["layers"]["v"][1]["assetId"], "badge");
+    assert!(initial["layers"].get("a").is_none());
+    assert!(initial["cut"].get("playback").is_none());
+    assert!(initial["cut"].get("layers").is_none());
+    let moved = desktop(f.edit(move_pair(1.)));
+    assert_eq!(moved["playback"]["v1"], json!([[1., 4., 0]]));
+    assert_eq!(moved["layers"], initial["layers"]);
+    assert!(!f.text().contains("playback:"));
+    let restored = desktop(f.step(Undo).unwrap());
+    assert_eq!(restored["playback"], initial["playback"]);
+    assert_eq!(restored["layers"], initial["layers"]);
+    assert_eq!(f.text(), BEFORE);
 }
 
 #[test]

@@ -8,6 +8,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub const BASE: &str = "base";
+const OVERLAY_SCALE: f64 = 35.0;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, clap::Args)]
 pub struct Placement {
@@ -82,6 +83,67 @@ pub struct Composition {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+// A read-only view shared by the desktop monitor and the export compositor.
+// A shot's editable defaults and manual overrides remain separate on disk.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResolvedLayer {
+    id: String,
+    asset_id: String,
+    #[serde(skip)]
+    pub asset_rel_path: String,
+    pub anchor_sec: f64,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    z: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manual: Option<Placement>,
+}
+
+impl TimelineClip {
+    pub(crate) fn resolved_layers(&self) -> Vec<ResolvedLayer> {
+        let shot = &self.composition;
+        let mut stack = std::iter::once(None)
+            .chain(shot.layers.iter().map(Some))
+            .map(|layer| {
+                let id = layer.map_or(BASE, |l| l.id.as_str());
+                let p = shot.resolved(layer);
+                ResolvedLayer {
+                    id: id.to_owned(),
+                    asset_id: layer.map_or(&self.asset_id, |l| &l.asset_id).clone(),
+                    asset_rel_path: layer
+                        .map_or(&self.asset_rel_path, |l| &l.asset_rel_path)
+                        .clone(),
+                    anchor_sec: layer.map_or(0.0, |l| l.anchor_sec),
+                    x: p.x.unwrap_or(50.0),
+                    y: p.y.unwrap_or(50.0),
+                    scale: p.scale.unwrap_or(if layer.is_some() {
+                        OVERLAY_SCALE
+                    } else {
+                        100.0
+                    }),
+                    z: p.z.unwrap_or(i32::from(layer.is_some())),
+                    manual: shot.overrides.get(id).copied(),
+                }
+            })
+            .collect::<Vec<_>>();
+        // Preserve source order on ties, including the base.
+        stack.sort_by_key(|layer| layer.z);
+        stack
+    }
+}
+
+pub(crate) type ShotLayers = BTreeMap<String, Vec<ResolvedLayer>>;
+
+pub(crate) fn for_monitor(cut: &CutTimeline) -> ShotLayers {
+    cut.clips
+        .iter()
+        .filter(|clip| clip.track == "v1")
+        .map(|clip| (clip.id.clone(), clip.resolved_layers()))
+        .collect()
+}
+
 impl Composition {
     pub fn empty(&self) -> bool {
         self.base.empty()
@@ -127,7 +189,7 @@ impl Composition {
         Ok(())
     }
 
-    pub fn resolved(&self, layer: Option<&Layer>) -> Placement {
+    fn resolved(&self, layer: Option<&Layer>) -> Placement {
         let (id, mut result) = match layer {
             Some(l) => (l.id.as_str(), l.layout),
             None => (BASE, self.base),
@@ -234,7 +296,7 @@ impl LayerEdit {
                 if layout.z.is_none() {
                     layout.z = Some(composition.next_z()?);
                 }
-                layout.scale.get_or_insert(35.0);
+                layout.scale.get_or_insert(OVERLAY_SCALE);
                 composition.layers.push(Layer {
                     id: id
                         .clone()
@@ -328,6 +390,41 @@ mod tests {
     use crate::edit::{self, Edit};
     use crate::models::{Asset, CutTimeline};
     use serde_json::json;
+
+    #[test]
+    fn monitor_projects_only_v1_in_stable_export_order_without_editing_the_cut() {
+        let cut: CutTimeline = serde_json::from_value(json!({
+            "layers":{"shot":[{"assetId":"ignored"}]},
+            "clips":[
+                {"id":"shot","track":"v1","assetId":"take","assetRelPath":"main.mp4",
+                 "startSec":1.,"inSec":0.5,"durationSec":2.,
+                 "composition":{
+                    "base":{"x":33.,"z":1},
+                    "layers":[
+                        {"id":"still","assetId":"badge","assetRelPath":"badge.png"},
+                        {"id":"plate","assetId":"background","assetRelPath":"bg.mov",
+                         "anchorSec":0.25,"layout":{"scale":80.,"x":12.}}
+                    ],
+                    "overrides":{"plate":{"x":20.,"z":-1},"base":{"y":60.}}
+                 }},
+                {"id":"audio","track":"a1","assetId":"take","assetRelPath":"main.mp4",
+                 "startSec":0.,"inSec":0.,"durationSec":3.}
+            ]
+        }))
+        .unwrap();
+        let original = serde_json::to_value(&cut).unwrap();
+        let layers = super::for_monitor(&cut);
+        assert_eq!(layers["shot"][0].asset_rel_path, "bg.mov");
+        assert_eq!(
+            serde_json::to_value(&layers).unwrap(),
+            json!({"shot":[
+                {"id":"plate","assetId":"background","anchorSec":0.25,"x":20.,"y":50.,"scale":80.,"z":-1,"manual":{"x":20.,"z":-1}},
+                {"id":"base","assetId":"take","anchorSec":0.,"x":33.,"y":60.,"scale":100.,"z":1,"manual":{"y":60.}},
+                {"id":"still","assetId":"badge","anchorSec":0.,"x":50.,"y":50.,"scale":35.,"z":1}
+            ]})
+        );
+        assert_eq!(serde_json::to_value(&cut).unwrap(), original);
+    }
 
     #[test]
     fn desktop_manual_placement_survives_a_source_swap_and_resets_cleanly() {

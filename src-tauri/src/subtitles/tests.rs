@@ -7,6 +7,60 @@ use crate::{
 use serde_json::json;
 use std::fs;
 
+#[test]
+fn desktop_catalog_uses_the_yaml_default_and_all_presets_validate() {
+    let catalog = subtitle_catalog();
+    assert_eq!(catalog.default_style, SubtitleStyle::default());
+    assert_eq!(catalog.presets[0].style, catalog.default_style);
+    let raw = json!(catalog);
+    assert_eq!(raw["defaultStyle"]["preset"], "cinematic");
+    assert_eq!(raw["fadeSec"], 0.2);
+    assert_eq!(raw["highlightEpsilon"], 1e-9);
+    for (preset, (name, key, animation)) in catalog.presets.iter().zip([
+        ("Cinematic", "cinematic", "none"),
+        ("Retro Yellow", "retro", "none"),
+        ("Anime", "anime", "fade"),
+        ("TikTok", "tiktok", "highlight"),
+    ]) {
+        assert_eq!(preset.name, name);
+        assert_eq!(preset.style.preset, key);
+        assert_eq!(preset.style.animation, animation);
+        preset.style.validate().unwrap();
+    }
+}
+
+#[test]
+fn highlight_preview_uses_export_words_and_utf16_ranges() {
+    let text = " 你👩‍🏫好 ";
+    let track: SubtitleTrack = serde_json::from_value(json!({
+        "style":{"animation":"highlight"},
+        "cues":[
+            {"id":"a","startSec":0.1,"endSec":0.4,"text":text},
+            {"id":"b","startSec":1,"endSec":2,"text":text},
+            {"id":"c","startSec":2,"endSec":3,"text":"skip","style":{"animation":"none"}},
+        ]
+    }))
+    .unwrap();
+    let saved = json!(track);
+    let ranges = track_highlights(&track);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[text], [(1, 2), (2, 7), (7, 8)]);
+    assert_eq!(
+        subtitle_highlights("One  two\r\nthree"),
+        [(0, 3), (5, 8), (10, 15)]
+    );
+    assert_eq!(subtitle_highlights("か\u{3099}あ"), [(0, 2), (2, 3)]);
+    assert_eq!(subtitle_highlights("你好👋🏾"), [(0, 1), (1, 2), (2, 6)]);
+    assert!(subtitle_highlights("  ").is_empty());
+    let cue = &track.cues[0];
+    let words = word_starts(text);
+    assert_eq!(words.len(), ranges[text].len());
+    assert_eq!(highlight_index(cue, 0.29999, words.len()), 1);
+    assert_eq!(highlight_index(cue, 0.3, words.len()), 2);
+    assert!((fade_edge(cue) - 0.15).abs() < 1e-9);
+    assert_eq!(saved, json!(track));
+}
+
 fn cut(clips: &[(&str, &str, &str, f64, f64, f64)]) -> CutTimeline {
     let clips: Vec<_> = clips
         .iter()

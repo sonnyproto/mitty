@@ -467,6 +467,18 @@ impl ProjectRuntime {
         assets: &[Asset],
         expect: Option<&str>,
     ) -> Result<crate::cut_history::CutState, String> {
+        self.change_cut(ep, target, |cut| {
+            check_revision(cut, expect)?;
+            edit::apply(cut, edit, assets)
+        })
+    }
+
+    pub fn change_cut(
+        &self,
+        ep: &EpisodeInfo,
+        target: &Target,
+        change: impl FnOnce(&mut crate::models::CutTimeline) -> Result<(), String>,
+    ) -> Result<crate::cut_history::CutState, String> {
         let mut history = self.edit_lock()?;
         self.check_episode(&ep.id, ep.implicit_root)?;
         let current = episode(&self.structure()?, Some(&ep.id))?;
@@ -474,10 +486,7 @@ impl ProjectRuntime {
             return Err("episode layout changed".into());
         }
         let path = target.editable_path(&self.root, &current)?;
-        history.edit(&path, |cut| {
-            check_revision(cut, expect)?;
-            edit::apply(cut, edit, assets)
-        })
+        history.edit(&path, change)
     }
 
     pub fn draft(

@@ -1,9 +1,28 @@
 //! One edit engine for pointer/keyboard actions and the command line.
 use crate::models::{Asset, CutTimeline, MediaKind, TimelineClip};
+use mitty_timeline::{rounded, Timing};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const MIN_DURATION: f64 = 0.2;
+impl TimelineClip {
+    fn timing(&self) -> Timing {
+        Timing {
+            start_sec: self.start_sec,
+            in_sec: self.in_sec,
+            duration_sec: self.duration_sec,
+            fade_in_sec: self.fade_in_sec,
+            fade_out_sec: self.fade_out_sec,
+        }
+    }
+
+    fn set_timing(&mut self, timing: Timing) {
+        self.start_sec = timing.start_sec;
+        self.in_sec = timing.in_sec;
+        self.duration_sec = timing.duration_sec;
+        self.fade_in_sec = timing.fade_in_sec;
+        self.fade_out_sec = timing.fade_out_sec;
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -86,8 +105,10 @@ impl Edit {
     }
 }
 
-fn rounded(t: f64) -> f64 {
-    (t * 1000.0).round() / 1000.0
+// The desktop split shortcut silently ignores gaps and positions near an edge.
+// CLI requests still report why a split could not be made.
+pub fn can_split(cut: &CutTimeline, at: f64) -> bool {
+    cut.clips.iter().any(|c| c.timing().split(at).is_some())
 }
 
 fn time(t: f64) -> Result<f64, String> {
@@ -148,7 +169,40 @@ pub fn validate(cut: &CutTimeline) -> Result<(), String> {
     Ok(())
 }
 
+/// A preview has no project handle. Reapply each pointer position to the original
+/// clips and use only the durations already known to the monitor.
+#[tauri::command]
+pub fn preview_clip_drag(
+    clips: Vec<TimelineClip>,
+    durations_ms: std::collections::HashMap<String, u64>,
+    edit: Edit,
+) -> Result<Vec<TimelineClip>, String> {
+    if !matches!(edit, Edit::Move { .. } | Edit::Trim { .. }) {
+        return Err("a clip drag must be a move or trim".into());
+    }
+    let mut cut = CutTimeline {
+        clips,
+        ..Default::default()
+    };
+    apply_with_durations(&mut cut, &edit, &[], |id| durations_ms.get(id).copied())?;
+    Ok(cut.clips)
+}
+
 pub fn apply(cut: &mut CutTimeline, edit: &Edit, assets: &[Asset]) -> Result<(), String> {
+    apply_with_durations(cut, edit, assets, |id| {
+        assets
+            .iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.duration_ms)
+    })
+}
+
+fn apply_with_durations(
+    cut: &mut CutTimeline,
+    edit: &Edit,
+    assets: &[Asset],
+    duration_ms: impl Fn(&str) -> Option<u64>,
+) -> Result<(), String> {
     validate(cut)?;
     match edit {
         Edit::Subtitles { subtitles } => {
@@ -210,40 +264,33 @@ pub fn apply(cut: &mut CutTimeline, edit: &Edit, assets: &[Asset]) -> Result<(),
             c.fade_out_sec = *fade_out_sec;
         }
         Edit::Split { clip, at } => {
-            let at = rounded(time(*at)?);
+            let at = time(*at)?;
             let sel = clip.as_deref().map(|id| selected(cut, id)).transpose()?;
             let suffix = format!("_r{}", Uuid::new_v4().simple());
             let mut next = Vec::with_capacity(cut.clips.len() + 3);
             for c in &cut.clips {
-                if sel.is_some_and(|s| !same_group(s, c))
-                    || at <= c.start_sec + MIN_DURATION
-                    || at >= c.start_sec + c.duration_sec - MIN_DURATION
-                {
+                let split = c
+                    .timing()
+                    .split(at)
+                    .filter(|_| sel.is_none_or(|s| same_group(s, c)));
+                let Some((left, right)) = split else {
                     next.push(c.clone());
                     continue;
-                }
-                let left = rounded(at - c.start_sec);
-                let right = rounded(c.duration_sec - left);
-                // A split creates a hard cut at the seam. Keep the original outer fades.
-                next.push(TimelineClip {
-                    duration_sec: left,
-                    fade_in_sec: c.fade_in_sec.min(left),
-                    fade_out_sec: 0.,
-                    ..c.clone()
-                });
-                next.push(TimelineClip {
-                    id: format!("{}{suffix}", c.id),
-                    link_id: c.link_id.as_ref().map(|id| format!("{id}{suffix}")),
-                    start_sec: at,
-                    in_sec: rounded(c.in_sec + left),
-                    duration_sec: right,
-                    fade_in_sec: 0.,
-                    fade_out_sec: c.fade_out_sec.min(right),
-                    ..c.clone()
-                });
+                };
+                let mut first = c.clone();
+                first.set_timing(left);
+                next.push(first);
+                let mut second = c.clone();
+                second.id = format!("{}{suffix}", c.id);
+                second.link_id = c.link_id.as_ref().map(|id| format!("{id}{suffix}"));
+                second.set_timing(right);
+                next.push(second);
             }
             if next.len() == cut.clips.len() {
-                return Err("no clip can be split here (leave over 0.2s on each side)".into());
+                return Err(format!(
+                    "no clip can be split here (leave over {}s on each side)",
+                    mitty_timeline::MIN_DURATION
+                ));
             }
             cut.clips = next;
         }
@@ -268,48 +315,21 @@ pub fn apply(cut: &mut CutTimeline, edit: &Edit, assets: &[Asset]) -> Result<(),
                 if c.id != *clip && (*solo || !same_group(&sel, c)) {
                     continue;
                 }
+                let mut timing = c.timing();
                 match *edit {
-                    Edit::Move { to, .. } => {
-                        c.start_sec = rounded((c.start_sec + time(to)? - sel.start_sec).max(0.0));
-                    }
+                    Edit::Move { to, .. } => timing.move_with(sel.start_sec, time(to)?),
                     Edit::Trim { delta, edge, .. } => {
                         if !delta.is_finite() {
                             return Err("delta must be finite".into());
                         }
-                        let min = c.duration_sec.min(MIN_DURATION);
                         match edge {
-                            Edge::Left => {
-                                let dt =
-                                    delta.clamp(-c.in_sec.min(c.start_sec), c.duration_sec - min);
-                                c.start_sec = rounded(c.start_sec + dt);
-                                c.in_sec = rounded(c.in_sec + dt);
-                                c.duration_sec = rounded(c.duration_sec - dt);
-                            }
-                            Edge::Right => {
-                                let max = assets
-                                    .iter()
-                                    .find(|a| a.id == c.asset_id)
-                                    .and_then(|a| a.duration_ms)
-                                    .filter(|n| *n > 0)
-                                    .map(|ms| ms as f64 / 1000.)
-                                    .unwrap_or(3600.);
-                                c.duration_sec = rounded(
-                                    (c.duration_sec + delta).clamp(min, (max - c.in_sec).max(min)),
-                                );
-                            }
-                        }
-                        // Keep the opposite edge intact as far as the shorter clip allows.
-                        if c.fade_in_sec + c.fade_out_sec > c.duration_sec.next_up() {
-                            let (fixed, moved) = match edge {
-                                Edge::Left => (&mut c.fade_out_sec, &mut c.fade_in_sec),
-                                Edge::Right => (&mut c.fade_in_sec, &mut c.fade_out_sec),
-                            };
-                            *fixed = fixed.min(c.duration_sec);
-                            *moved = c.duration_sec - *fixed;
+                            Edge::Left => timing.trim_left(delta),
+                            Edge::Right => timing.trim_right(delta, duration_ms(&c.asset_id)),
                         }
                     }
                     _ => unreachable!(),
                 }
+                c.set_timing(timing);
             }
         }
     }
@@ -356,3 +376,6 @@ pub fn auto_srt(text: &str, duration_ms: Option<u64>) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+
+#[cfg(test)]
+mod tests;

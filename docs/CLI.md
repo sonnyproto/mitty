@@ -150,7 +150,8 @@ mitty cut export ../ep-01.srt -e ep-01 --scope episode --subtitles srt
 
 The desktop [episode timeline](Desktop.md#arrange-acts-on-the-episode-timeline) opens with one block for each nonempty act. Both display modes use the same full assembly. In `mitty cut show -e ep-01 --scope episode`, read these JSON fields.
 
-- `data.cut.sections` gives `act`, `startSec` and `durationSec` for every act in playback order, including zero-duration acts.
+- `data.cut.sections` gives each act's zero-based `index`, `act`, `startSec` and `durationSec` in playback order, including zero-duration acts.
+- Each section reports `clipCount` across all media tracks and `cueCount` for the captions included in the assembly. When the act has a V1 clip, `firstVideoId` identifies the source asset of the earliest V1 clip. Use it to look up a thumbnail. These summaries are computed when the episode is read.
 - `data.cut.clips` contains the individual V1, A1 and A2 clips at episode times. `data.subtitles.cues` contains the assembled S1 captions.
 
 To change a clip or caption, run `mitty cut show -e ep-01 -a act-02` and use the IDs and local times from that act. Episode IDs for clips and cues include an act prefix. Use `act order` to reorder the assembly. Commands that omit both `-a` and `--scope` target **Original**, including `mitty ui go cut`. CLI edits use the scope in the command regardless of the displayed view.

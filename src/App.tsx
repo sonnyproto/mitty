@@ -34,7 +34,7 @@ import { boardOrigin, libraryLayout, LIBRARY_TAB_INSET } from "./libraryCanvas";
 import { DraftView } from "./components/DraftView";
 import { CutSwitcher } from "./components/CutScope";
 import { CutView } from "./components/CutView";
-import { cinematic } from "./subtitles";
+import { useSubtitleCatalog } from "./subtitles";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { StatusHud } from "./components/StatusHud";
 
@@ -67,9 +67,6 @@ const EMPTY_STRUCTURE: ProjectStructure = {
   hasUnsorted: false,
 };
 
-const EMPTY_CUT: CutState = {
-  cut: { version: 1, clips: [] }, subtitles: { style: cinematic, cues: [] }, canUndo: false, canRedo: false,
-};
 const RECENT_KEY = "mitty:recent-projects";
 const TERMINAL_VISIBLE_KEY = "mitty:terminal-visible";
 
@@ -119,6 +116,12 @@ function pickInitialNav(s: ProjectStructure): NavSection {
 }
 
 export function App() {
+  const { defaultStyle } = useSubtitleCatalog();
+  const emptyCut = useMemo<CutState>(() => ({
+    cut: { version: 1, clips: [] }, layers: {}, highlights: {},
+    playback: { durationSec: 0, v1: [], a1: [], a2: [] },
+    subtitles: { style: defaultStyle, cues: [] }, canUndo: false, canRedo: false,
+  }), [defaultStyle]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>(
     loadRecentProjects
@@ -237,7 +240,7 @@ export function App() {
     nav.kind === "act" ? { scope: "act", act: nav.act } : { scope: "original" }, [nav]);
   const cutKey = JSON.stringify([stats.projectRoot, activeEpisodeId, cutTarget.scope, cutTarget.act,
     cutTarget.scope === "episode" ? activeEpisode?.acts : null]);
-  const cutState = timeline?.key === cutKey ? timeline.state : EMPTY_CUT;
+  const cutState = timeline?.key === cutKey ? timeline.state : emptyCut;
   const cutRead = useRef(0);
   const cutWrites = useRef(Promise.resolve());
   const draftRead = useRef(0);

@@ -1,12 +1,12 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 import {
-  activeCues, adjustCue, cinematic, highlightParts, newCueTimes, presets, replaceCue, restyleTrack, subtitleOpacity,
+  activeCues, activeHighlight, adjustCue, newCueTimes, replaceCue, restyleTrack, subtitleOpacity,
 } from "../src/subtitles.ts";
 
 const cue = { id: "one", startSec: 2, endSec: 5, text: "Line one\nLine two" };
 const next = { ...cue, id: "two", startSec: 5, endSec: 7 };
-const track = { style: cinematic, cues: [cue, next] };
+const track = { style: { preset: "cinematic" }, cues: [cue, next] };
 
 test("S1 uses half-open intervals, including overlaps and adjacent captions", () => {
   assert.deepEqual(activeCues(track.cues, 1.9), []);
@@ -27,7 +27,7 @@ test("S1 drags preserve duration and trims stay inside the cut", () => {
 });
 
 test("editing a cue and applying a preset across S1 keep text and timing intact", () => {
-  const style = presets[1].style;
+  const style = { preset: "retro" };
   const edited = replaceCue(track, { ...next, style });
   assert.equal(edited.cues[0], cue);
   assert.equal(edited.cues[1].style, style);
@@ -36,11 +36,23 @@ test("editing a cue and applying a preset across S1 keep text and timing intact"
   assert.deepEqual(replaceCue(track, { ...next, startSec: 1 }).cues.map(c => c.id), ["two", "one"]);
 });
 
-test("fade follows media time while word highlighting preserves whitespace and graphemes", () => {
-  const style = { ...cinematic, opacity: 0.8, animation: "fade" };
-  assert.equal(subtitleOpacity(cue, style, 2), 0);
-  assert.equal(subtitleOpacity(cue, style, 3), 0.8);
-  assert.ok(Math.abs(subtitleOpacity(cue, style, 4.9) - 0.4) < 1e-6);
-  assert.deepEqual(highlightParts("One  two\nthree"), ["One", "  ", "two", "\n", "three"]);
-  assert.deepEqual(highlightParts("你好👋🏾"), ["你", "好", "👋🏾"]);
+test("fade follows the catalog duration and short cues meet at full opacity", () => {
+  const style = { opacity: 0.8, animation: "fade" };
+  assert.equal(subtitleOpacity(cue, style, 2, 0.2), 0);
+  assert.equal(subtitleOpacity(cue, style, 3, 0.2), 0.8);
+  assert.ok(Math.abs(subtitleOpacity(cue, style, 4.9, 0.2) - 0.4) < 1e-6);
+  assert.equal(subtitleOpacity({ ...cue, endSec: 2.25 }, style, 2.125, 1), 0.8);
+});
+
+test("sample Rust UTF-16 ranges at word boundaries without trimming or splitting graphemes", () => {
+  const text = " 你👩‍🏫好 ";
+  const ranges = [[1, 2], [2, 7], [7, 8]];
+  const line = { text, startSec: 0.1, endSec: 0.4 };
+  const word = time => text.slice(...activeHighlight(line, time, ranges, 1e-9));
+  assert.equal(word(0.1), "你");
+  assert.equal(word(0.2), "👩‍🏫");
+  assert.equal(word(0.29999), "👩‍🏫");
+  assert.equal(word(0.3), "好");
+  assert.equal(activeHighlight(line, 0.4, ranges, 1e-9), undefined);
+  assert.equal(activeHighlight(line, 0.2, [], 1e-9), undefined);
 });

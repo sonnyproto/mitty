@@ -1,6 +1,7 @@
-import { useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
-import { highlightParts, subtitleOpacity } from "../subtitles";
-import type { SubtitleCue, SubtitleStyle } from "../types";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { api } from "../api";
+import { activeHighlight, subtitleOpacity, useSubtitleCatalog } from "../subtitles";
+import type { SubtitleCue, SubtitleHighlights, SubtitleStyle } from "../types";
 import "./SubtitleOverlay.css";
 
 export function subtitleFont(name: string) {
@@ -9,9 +10,11 @@ export function subtitleFont(name: string) {
 
 // Measure the actual letterboxed picture. Typesetting at the reference size
 // prevents rounding of small line heights and outlines on a reduced monitor.
-export function SubtitleOverlay({ cues, time, style, aspect = 16 / 9 }: {
+export function SubtitleOverlay({ cues, time, style, highlights, aspect = 16 / 9 }: {
   cues: SubtitleCue[]; time: number; style: SubtitleStyle; aspect?: number;
+  highlights?: Record<string, SubtitleHighlights>;
 }) {
+  const { fadeSec } = useSubtitleCatalog();
   const surface = useRef<HTMLDivElement>(null);
   const width = 1080 * aspect;
   useLayoutEffect(() => {
@@ -57,21 +60,38 @@ export function SubtitleOverlay({ cues, time, style, aspect = 16 / 9 }: {
         fontWeight: s.fontWeight, letterSpacing: s.letterSpacing,
         WebkitTextStroke: `${s.strokeWidth}px ${s.strokeColor}`,
         textShadow: s.shadowOpacity ? `0 .06em .12em rgba(0,0,0,${s.shadowOpacity})` : "none",
-        opacity: subtitleOpacity(cue, s, time),
+        opacity: subtitleOpacity(cue, s, time, fadeSec),
         backgroundColor: `rgba(0,0,0,${s.backgroundOpacity})`,
       };
       return <div className="subtitle-line" data-bottom={bottom} key={cue.id} style={css}>
-        {s.animation === "highlight" ? <HighlightedWords text={cue.text} color={s.highlightColor}
-          progress={(time - cue.startSec) / (cue.endSec - cue.startSec)} /> : cue.text}
+        {s.animation === "highlight" ? <HighlightedWords cue={cue} color={s.highlightColor} time={time}
+          ranges={highlights && Object.hasOwn(highlights, cue.text) ? highlights[cue.text] : undefined} /> : cue.text}
       </div>;
     })}
   </div>;
 }
 
-function HighlightedWords({ text, color, progress }: { text: string; color: string; progress: number }) {
-  const parts = useMemo(() => highlightParts(text), [text]);
-  const active = Math.floor(progress * parts.filter(p => p.trim()).length);
-  let word = 0;
-  return <>{parts.map((part, i) => part.trim() && word++ === active
-    ? <span key={i} style={{ color }}>{part}</span> : part)}</>;
+function HighlightedWords({ cue, color, time, ranges }: {
+  cue: SubtitleCue; color: string; time: number; ranges?: SubtitleHighlights;
+}) {
+  const { text } = cue;
+  const { highlightEpsilon } = useSubtitleCatalog();
+  const [draft, setDraft] = useState<{ text: string; ranges: SubtitleHighlights }>();
+  // Saved words arrive with the cut. Ask once for changed draft text, never
+  // on playback ticks or timing drags. Ignore stale replies while typing.
+  useEffect(() => {
+    if (ranges || !text) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void api.subtitleHighlights(text).then(result => {
+        if (current) setDraft({ text, ranges: result });
+      }).catch(error => console.error("Subtitle preview failed", error));
+    }, 60);
+    return () => { current = false; clearTimeout(timer); };
+  }, [text, ranges]);
+  const words = ranges ?? (draft?.text === text ? draft.ranges : undefined);
+  const active = words && activeHighlight(cue, time, words, highlightEpsilon);
+  if (!active) return text;
+  const [start, end] = active;
+  return <>{text.slice(0, start)}<span style={{ color }}>{text.slice(start, end)}</span>{text.slice(end)}</>;
 }

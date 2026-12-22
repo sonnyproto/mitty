@@ -93,13 +93,13 @@ Scripts, profiles, and notes are Markdown files. Each act stores its timeline in
 
 ## Contributing
 
-The [React and TypeScript interface](src/) runs in Tauri. The [Rust engine](src-tauri/src/) manages project files, media indexing, timeline edits, and FFmpeg exports.
+The [React and TypeScript interface](src/) runs in Tauri. The [Rust engine](src-tauri/src/) manages project files, media indexing, timeline edits, and FFmpeg exports. Read the [engine architecture guide](docs/Architecture.md) to see where a new editing rule belongs and how to test it.
 
 To check a change, build the frontend and run the Rust tests from the repository root.
 
 ```sh
 pnpm build
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml
 ```
 
 - **[Report a bug](https://github.com/sonnyproto/mitty/issues/new)** with your operating system, steps to reproduce, and the expected and actual results. For playback or export issues, include the source format and your FFmpeg version.

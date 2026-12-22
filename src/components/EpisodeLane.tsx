@@ -2,17 +2,15 @@ import { useMemo, useRef, useState, type PointerEventHandler, type RefObject } f
 import { AudioLines, Clapperboard, GripVertical } from "lucide-react";
 import { thumbUrl } from "../api";
 import { useEditing } from "../control";
-import { episodeBlocks, episodeDrop } from "../episodeBlocks";
+import { episodeDrop } from "../episodeBlocks";
 import { folderLabel } from "../storyTree";
 import { timelineTimeAtX } from "../timeline";
-import type { ActSection, Asset, EpisodeInfo, ReorderActs, SubtitleCue, TimelineClip } from "../types";
+import type { ActSection, Asset, EpisodeInfo, ReorderActs } from "../types";
 import "./EpisodeLane.css";
 
 interface Props {
   episode: EpisodeInfo;
   sections: ActSection[];
-  clips: TimelineClip[];
-  cues: SubtitleCue[];
   assets: Map<string, Asset>;
   current?: string;
   scale: number;
@@ -27,10 +25,9 @@ interface Props {
 interface Gesture { pointer: number; act: string; startX: number; moved: boolean }
 interface Preview { act: string; x: number; drop: ReturnType<typeof episodeDrop> }
 
-export function EpisodeLane({ episode, sections, clips, cues, assets, current, scale, scroller,
+export function EpisodeLane({ episode, sections, assets, current, scale, scroller,
   scrub, pause, seek, edit, reorder }: Props) {
-  const blocks = useMemo(() => episodeBlocks(sections, clips, cues).filter(b => b.durationSec > 0),
-    [sections, clips, cues]);
+  const blocks = useMemo(() => sections.filter(b => b.durationSec > 0), [sections]);
   const gesture = useRef<Gesture | null>(null);
   const [preview, update] = useState<Preview | null>(null);
   useEditing(!!preview);

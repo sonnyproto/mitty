@@ -524,10 +524,10 @@ pub async fn layer_image(src: &Path, dest: &Path) -> Result<(), String> {
 
 // A clip can be visible in several spans. Keep its own clock for fades, even
 // when a higher priority clip hides part of the beginning, middle or end.
-pub(crate) struct PlaybackSpan<'a> {
-    pub(crate) clip: &'a TimelineClip,
-    pub(crate) start_sec: f64,
-    pub(crate) end_sec: f64,
+struct PlaybackSpan<'a> {
+    clip: &'a TimelineClip,
+    start_sec: f64,
+    end_sec: f64,
 }
 
 impl PlaybackSpan<'_> {
@@ -567,46 +567,15 @@ impl PlaybackSpan<'_> {
     }
 }
 
-// The monitor plays the first clip covering a time on a given track. Reduce
-// overlaps to the same non-overlapping spans before concatenating or mixing.
-// Moving one act must never stretch the act that follows it.
-pub(crate) fn playback_spans<'a>(cut: &'a CutTimeline, track: &str) -> Vec<PlaybackSpan<'a>> {
-    let mut events = Vec::new();
-    for (index, c) in cut
-        .clips
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.track == track)
-    {
-        events.push((c.start_sec, index, true));
-        events.push((c.start_sec + c.duration_sec, index, false));
-    }
-    events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut active = std::collections::BTreeSet::new();
-    let mut result = Vec::new();
-    let mut current: Option<usize> = None;
-    let mut start = 0.;
-    for (at, index, entering) in events {
-        if entering {
-            active.insert(index);
-        } else {
-            active.remove(&index);
-        }
-        let next = active.first().copied();
-        if next == current {
-            continue;
-        }
-        if let Some(previous) = current.filter(|_| at > start) {
-            result.push(PlaybackSpan {
-                clip: &cut.clips[previous],
-                start_sec: start,
-                end_sec: at,
-            });
-        }
-        current = next;
-        start = at;
-    }
-    result
+fn playback_spans<'a>(cut: &'a CutTimeline, track: &str) -> Vec<PlaybackSpan<'a>> {
+    cut.track_spans(track)
+        .into_iter()
+        .map(|(start_sec, end_sec, index)| PlaybackSpan {
+            clip: &cut.clips[index],
+            start_sec,
+            end_sec,
+        })
+        .collect()
 }
 
 // Quantize absolute boundaries once. Rounding each shot's length independently
@@ -636,42 +605,30 @@ fn compose_shot(
     filters: &mut Vec<String>,
     next: &mut usize,
 ) -> Result<String, String> {
-    let clip = span.clip;
-    let shot = &clip.composition;
-    let mut stack = std::iter::once(None)
-        .chain(shot.layers.iter().map(Some))
-        .map(|layer| (layer, shot.resolved(layer)))
-        .collect::<Vec<_>>();
-    // Stable order on ties, matching the preview and the source document.
-    stack.sort_by_key(|(layer, p)| p.z.unwrap_or(i32::from(layer.is_some())));
     let duration = span.end_sec - span.start_sec;
     let mut background = format!("frame_{}", *next);
     filters.push(format!(
         "color=c=black:s=1920x1080:r=24,trim=end_frame={frames},format=yuv420p[{background}]"
     ));
-    for (layer, p) in stack {
+    for layer in span.clip.resolved_layers() {
         let idx = *next;
         *next += 1;
-        let rel = layer.map_or(&clip.asset_rel_path, |l| &l.asset_rel_path);
-        let source = crate::project::inside(root, rel)?;
+        let source = crate::project::inside(root, &layer.asset_rel_path)?;
         cmd.arg("-i").arg(&source);
         let timing = if classify_media(&source) == Some(MediaKind::Image) {
             "trim=end_frame=1,setpts=PTS-STARTPTS".into()
         } else {
-            let offset = span.in_sec() - layer.map_or(0.0, |l| l.anchor_sec);
+            let offset = span.in_sec() - layer.anchor_sec;
             let start = offset.max(0.0);
             let hold = (-offset).max(0.0);
             // Short overlays hold their last picture, including after a split.
             format!("setpts=PTS-STARTPTS,tpad=start_mode=clone:start_duration={hold:.3}:stop_mode=clone:stop=-1,trim=start={start:.3}:duration={duration:.3},setpts=PTS-STARTPTS,fps=24")
         };
-        let factor = p
-            .scale
-            .unwrap_or(if layer.is_some() { 35.0 } else { 100.0 })
-            / 100.0;
+        let factor = layer.scale / 100.0;
         let w = (960.0 * factor).round() as i32 * 2;
         let h = (540.0 * factor).round() as i32 * 2;
-        let x = (19.2 * p.x.unwrap_or(50.0)).round() as i32;
-        let y = (10.8 * p.y.unwrap_or(50.0)).round() as i32;
+        let x = (19.2 * layer.x).round() as i32;
+        let y = (10.8 * layer.y).round() as i32;
         filters.push(format!("[{idx}:v]{timing},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuva420p[fg_{idx}]"));
         let combined = format!("stack_{idx}");
         filters.push(format!("[{background}][fg_{idx}]overlay=x={x}-w/2:y={y}-h/2:eof_action=repeat:repeatlast=1:shortest=0[{combined}]"));

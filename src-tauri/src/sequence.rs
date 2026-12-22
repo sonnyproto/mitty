@@ -144,6 +144,21 @@ impl ProjectRuntime {
     }
 }
 
+// Only the read-only assembly has sections. Count objects while their act
+// is known, including empty acts that share the next section's start time.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActSection {
+    act: String,
+    index: usize,
+    start_sec: f64,
+    duration_sec: f64,
+    clip_count: usize,
+    cue_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_video_id: Option<String>,
+}
+
 fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
     let mut assembled = CutTimeline::default();
     let mut captions = subtitles::SubtitleTrack::default();
@@ -155,9 +170,9 @@ fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
         // An audio tail, a leading gap, and the clip's source in-point have
         // distinct meanings. Only shift the timeline positions.
         let duration = act.duration_sec();
-        sections.push(json!({"act":name,"startSec":start,"durationSec":duration}));
         let prefix = format!("{}:{name}:", name.len());
         let track = subtitles::effective(root, &act);
+        let cue_start = captions.cues.len();
         for mut cue in track.cues {
             // A shortened act may still own hidden cues. Never let one
             // spill into the next act or change the episode duration.
@@ -170,6 +185,20 @@ fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
             cue.style.get_or_insert_with(|| track.style.clone());
             captions.cues.push(cue);
         }
+        sections.push(ActSection {
+            act: name,
+            index: sections.len(),
+            start_sec: start,
+            duration_sec: duration,
+            clip_count: act.clips.len(),
+            cue_count: captions.cues.len() - cue_start,
+            first_video_id: act
+                .clips
+                .iter()
+                .filter(|clip| clip.track == "v1")
+                .min_by(|a, b| a.start_sec.total_cmp(&b.start_sec))
+                .map(|clip| clip.asset_id.clone()),
+        });
         for mut clip in act.clips {
             clip.id.insert_str(0, &prefix);
             if let Some(link) = &mut clip.link_id {
@@ -186,4 +215,61 @@ fn assemble(root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
         .insert("sections".to_owned(), json!(sections));
     edit::validate(&assembled)?;
     Ok(assembled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_follow_act_order_and_count_only_assembled_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let ep = EpisodeInfo {
+            id: "ep".into(),
+            label: "Example".into(),
+            acts: ["Opening", "Empty", "桥段", "Voice"]
+                .map(String::from)
+                .into(),
+            implicit_root: true,
+        };
+        let clip = |track: &str, id: &str, start: f64, duration: f64| {
+            json!({"track":track,"id":id,"assetId":id,"assetRelPath":format!("{id}.mp4"),
+                "startSec":start,"durationSec":duration,"inSec":0.5})
+        };
+        let opening = json!({
+            "sections":[{"act":"ignored","clipCount":42}],
+            "clips":[clip("v1","second",2.,1.), clip("v1","first",0.5,2.),
+                     clip("a1","sound",0.2,2.), clip("a2","tail",1.,3.)],
+            "subtitles":{"cues":[
+                {"id":"visible","text":"hello","startSec":0.25,"endSec":4.5},
+                {"id":"hidden","text":"bye","startSec":4.,"endSec":5.}
+            ]}
+        });
+        let bridge = json!({"clips":[clip("v1","bridge",0.,1.)]});
+        let voice = json!({"clips":[clip("a2","voice",0.7,5.3)]});
+        std::fs::write(
+            root.join("bridge.srt"),
+            "1\n00:00:00,500 --> 00:00:01,500\nnext",
+        )
+        .unwrap();
+        for (name, cut) in [("Opening", opening), ("桥段", bridge), ("Voice", voice)] {
+            Target::Act(name.into())
+                .save(root, &ep, &serde_json::from_value(cut).unwrap())
+                .unwrap();
+        }
+        let path = act_cut(root, &ep, "Opening").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let episode = Target::Episode.read(root, &ep).unwrap();
+        assert_eq!(
+            episode.extra["sections"],
+            json!([
+                {"act":"Opening","startSec":0.,"durationSec":4.,"index":0,"clipCount":4,"cueCount":1,"firstVideoId":"first"},
+                {"act":"Empty","startSec":4.,"durationSec":0.,"index":1,"clipCount":0,"cueCount":0},
+                {"act":"桥段","startSec":4.,"durationSec":1.,"index":2,"clipCount":1,"cueCount":1,"firstVideoId":"bridge"},
+                {"act":"Voice","startSec":5.,"durationSec":6.,"index":3,"clipCount":1,"cueCount":0},
+            ])
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }

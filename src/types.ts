@@ -90,6 +90,13 @@ export interface Composition {
   overrides?: Record<string, Placement>;
 }
 
+export interface ResolvedLayer extends Required<Placement> {
+  id: string;
+  assetId: string;
+  anchorSec: number;
+  manual?: Placement;
+}
+
 export interface TimelineClip {
   id: string;
   track: "v1" | "a1" | "a2";
@@ -106,6 +113,10 @@ export interface TimelineClip {
 
 export interface ActSection {
   act: string;
+  index: number;
+  clipCount: number;
+  cueCount: number;
+  firstVideoId?: string;
   startSec: number;
   durationSec: number;
 }
@@ -145,6 +156,15 @@ export interface SubtitleTrack {
   cues: SubtitleCue[];
 }
 
+export interface SubtitleCatalog {
+  defaultStyle: SubtitleStyle;
+  presets: { name: string; style: SubtitleStyle }[];
+  fadeSec: number;
+  highlightEpsilon: number;
+}
+
+export type SubtitleHighlights = [number, number][];
+
 export type SubtitleExport = "none" | "burn" | "srt";
 
 export interface CutTimeline {
@@ -156,10 +176,17 @@ export interface CutTimeline {
 
 export type CutHistoryDirection = "undo" | "redo";
 
+export type PlaybackSpan = [startSec: number, endSec: number, clipIndex: number];
+export type PlaybackPlan = Record<TimelineClip["track"], PlaybackSpan[]> & { durationSec: number };
+
 export interface CutState {
   cut: CutTimeline;
+  playback: PlaybackPlan;
+  // Resolved once per cut revision in the same order as the export compositor.
+  layers: Record<string, ResolvedLayer[]>;
   // Includes sidecar timings mapped to V1 until the first S1 edit.
   subtitles: SubtitleTrack;
+  highlights: Record<string, SubtitleHighlights>;
   canUndo: boolean;
   canRedo: boolean;
 }

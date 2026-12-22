@@ -2312,6 +2312,7 @@ dependencies = [
  "dunce",
  "http",
  "interprocess",
+ "mitty-timeline",
  "notify",
  "notify-debouncer-mini",
  "objc2-foundation",
@@ -2334,6 +2335,10 @@ dependencies = [
  "uuid",
  "walkdir",
 ]
+
+[[package]]
+name = "mitty-timeline"
+version = "0.1.0"
 
 [[package]]
 name = "muda"

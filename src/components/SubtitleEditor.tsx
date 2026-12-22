@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type PointerEventHandler, type RefObject } from "react";
 import { Captions, ChevronLeft, ChevronRight, CopyCheck, Plus, Trash2, X } from "lucide-react";
 import { useEditing, type Edit } from "../control";
-import { adjustCue, newCueTimes, presets, replaceCue, restyleTrack, type CueDrag } from "../subtitles";
+import { adjustCue, newCueTimes, replaceCue, restyleTrack, useSubtitleCatalog, type CueDrag } from "../subtitles";
 import type { SubtitleCue, SubtitleStyle, SubtitleTrack } from "../types";
 import { subtitleFont } from "./SubtitleOverlay";
 import "./SubtitleEditor.css";
@@ -144,6 +144,7 @@ export function SubtitleLane({ editor, scale, scroller, scrub, seek }: {
 export function SubtitleInspector({ editor, cue, onEditAct }: {
   editor: Editor; cue: SubtitleCue; onEditAct?: () => void;
 }) {
+  const { presets } = useSubtitleCatalog();
   const { track, duration, editable, preview, commit } = editor;
   const index = track.cues.indexOf(cue);
   const style = cue.style ?? track.style;
