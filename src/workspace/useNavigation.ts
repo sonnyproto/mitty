@@ -39,7 +39,7 @@ function pickInitialNav(s: ProjectStructure): NavSection {
 
 export type Navigation = ReturnType<typeof useNavigation>;
 
-export function useNavigation({ memory, assets, structure, created }: Project) {
+export function useNavigation({ memory, storyboards, assets, structure, created }: Project) {
   const first = structure.episodes[0];
   const [activeEpisodeId, setActiveEpisodeId] = useState(first?.id ?? "");
   const [nav, setNav] = useState<NavSection>(() => pickInitialNav(structure));
@@ -86,7 +86,7 @@ export function useNavigation({ memory, assets, structure, created }: Project) {
   const profilePath = libraryTab === "profile" ? ownerPath : undefined;
   const libraryCanvasPath = libraryTab === "all" ? ownerPath : undefined;
   const documentKey = nav.kind === "memory" ? nav.path : nav.kind === "description" ? descriptionKey(nav) : profilePath;
-  const isDocument = !!documentKey || (nav.kind === "act" && actTab === "draft");
+  const isDocument = !!documentKey || (nav.kind === "act" && (actTab === "draft" || actTab === "storyboard"));
   const showMediaTools = nav.kind !== "cut" && nav.kind !== "collection" && !isDocument;
 
   const handleNavigate = useCallback((next: NavSection, tab?: ActTab, entryTab: LibraryTab = "all") => {
@@ -113,21 +113,26 @@ export function useNavigation({ memory, assets, structure, created }: Project) {
   }, [handleExpand, memory]);
 
   // Before closing, return to the first document that still needs a decision.
-  const flushMemory = useCallback(async () => {
+  const flushDocuments = useCallback(async () => {
+    const board = await storyboards.flush();
+    if (board) {
+      handleNavigate({ kind: "act", episodeId: board.episodeId, act: board.actId }, "storyboard");
+      return false;
+    }
     if (!memory?.dirty) return true;
     const path = await memory.flush();
     if (!path) return true;
     handleNavigate({ kind: "memory", path });
     return false;
-  }, [memory, handleNavigate]);
+  }, [memory, storyboards, handleNavigate]);
 
   useEffect(() => {
     const unwatch = memory.watch();
     const stop = getCurrentWindow().onCloseRequested(async event => {
-      if (!(await flushMemory())) event.preventDefault();
+      if (!(await flushDocuments())) event.preventDefault();
     });
     return () => { unwatch(); void stop.then(unlisten => unlisten()); };
-  }, [memory, flushMemory]);
+  }, [memory, flushDocuments]);
 
   const switchEpisode = (episode: EpisodeInfo) => {
     libraryRef.current?.search("", null);
@@ -239,6 +244,6 @@ export function useNavigation({ memory, assets, structure, created }: Project) {
     activeEpisode, activeEpisodeId, setActiveEpisodeId, archiveTargetAct, setArchiveTargetAct,
     nav, actTab, libraryTab, setLibraryTab, section, expanded, entry, documentKey, libraryCanvasPath,
     showMediaTools, camera, setCamera, selectedId, setSelectedId, search, setSearch, libraryRef, transportRef,
-    handleExpand, handleNavigate, flushMemory, switchEpisode, openSection, reflectRename, reconcile, actAtPlayhead,
+    handleExpand, handleNavigate, flushDocuments, switchEpisode, openSection, reflectRename, reconcile, actAtPlayhead,
   };
 }

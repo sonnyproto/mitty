@@ -313,7 +313,9 @@ impl ProjectRuntime {
         if description.exists() && !description.is_file() {
             return Err(format!("not a regular file: {}", descriptions::ROOT_FILE));
         }
-        manifest::read_cut(&self.root, "ep-01", true)?;
+        // Once the destination exists, discovery no longer sees the implicit
+        // episode. Check all of its act documents before moving anything.
+        self.verify_documents()?;
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         let mut moved = Vec::new();
         let migrate = (|| {

@@ -13,6 +13,8 @@
 @import "./styles/assetActions.css";
 @import "./styles/srtEditor.css";
 @import "./styles/draftView.css";
+@import "./styles/storyboard.css";
+@import "./styles/motionInk.css";
 @import "./styles/memory.css";
 @import "./styles/libraryBoard.css";
 @import "./styles/cutView.css";

@@ -144,6 +144,31 @@ try {
   assert.equal(edit("draft", "get").content, "");
   edit("draft", "set", "--text", "车站 / Test");
   assert.equal(edit("draft", "get").content, "车站 / Test");
+  windowAction("go", "storyboard", "-e", "ep-01", "-a", "act-01");
+  const awaitStoryboard = async doc => {
+    for (let i = 0; i < 55 && state().storyboard?.revision !== doc.revision; i++) await delay(80);
+    const current = state();
+    assert.equal(current.actTab, "storyboard");
+    assert.deepEqual(current.nav, initialPage);
+    assert.equal(current.transport, null);
+    assert.deepEqual(current.storyboard, {
+      revision: doc.revision, shotCount: doc.shots.length, dirty: false, conflict: false, error: null,
+    });
+  };
+  const planPath = join(project, "episodes", "ep-01", "acts", "act-01", "storyboard.json");
+  const emptyPlan = edit("storyboard", "get", "-a", "act-01");
+  await awaitStoryboard(emptyPlan);
+  assert.equal(existsSync(planPath), false);
+  const shots = [{ id: "first", title: "Shot 1", durationMs: 1250 }];
+  await awaitStoryboard(edit("storyboard", "set", "-a", "act-01", "--text", JSON.stringify(shots),
+    "--expect", emptyPlan.revision));
+  writeFileSync(planPath, JSON.stringify({ version: 1, shots: [...shots, { id: "second", durationMs: 2400 }] }));
+  await awaitStoryboard(edit("storyboard", "get", "-a", "act-01"));
+  assert.throws(() => edit("storyboard", "set", "-a", "act-01", "--text", "[]", "--expect", emptyPlan.revision),
+    /revision conflict/);
+  windowAction("go", "draft");
+  assert.equal(state().storyboard, null);
+  assert.equal(edit("draft", "get").content, "车站 / Test");
   edit("character", "create", "甲");
   const generalNotes = edit("memory", "list").entries;
   assert.ok(generalNotes.every(entry => !entry.path.startsWith("profile:")));

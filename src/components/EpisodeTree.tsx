@@ -1,7 +1,7 @@
 import { InlineNameField, folderNameError } from "./InlineNameField";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlignLeft, ChevronRight, FileText, Folder, FolderOpen, Images, Pencil, Plus, Scissors, Star,
+  AlignLeft, ChevronRight, FileText, Folder, FolderOpen, Images, PanelsTopLeft, Pencil, Plus, Scissors, Star,
 } from "lucide-react";
 import { useEditing } from "../control";
 import { ActGrip } from "./CutScope";
@@ -26,6 +26,7 @@ export interface EpisodeTreeProps {
 
 const pages = [
   { tab: "draft", icon: FileText },
+  { tab: "storyboard", icon: PanelsTopLeft },
   { tab: "selects", icon: Star },
   { tab: "generations", icon: Images },
 ] as const;
@@ -168,7 +169,7 @@ export function EpisodeTree({
                 >
                   <Icon className="sb-item-icon" size={14} aria-hidden />
                   <span className="sb-item-label">{tabLabels[tab]}</span>
-                  {tab !== "draft" && !!count?.[tab] && <span className="sb-count">{count[tab]}</span>}
+                  {(tab === "generations" || tab === "selects") && !!count?.[tab] && <span className="sb-count">{count[tab]}</span>}
                 </button>
               );
             })}

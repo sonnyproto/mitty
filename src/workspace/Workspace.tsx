@@ -11,6 +11,7 @@ import { CutSwitcher } from "../components/CutScope";
 import { CutView } from "../components/CutView";
 import { TerminalPanel } from "../components/TerminalPanel";
 import { StatusHud } from "../components/StatusHud";
+import { StoryboardPage } from "./StoryboardPage";
 import { pageLabels } from "./pageLabels";
 import { useTerminalVisibility } from "./preferences";
 import { useDraft, useCut } from "./useEditors";
@@ -27,7 +28,7 @@ interface Props {
 }
 
 export function Workspace({ project, control, onClose }: Props) {
-  const { projectRoot, memory, stats, assets, structure } = project;
+  const { projectRoot, memory, storyboards, stats, assets, structure } = project;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const terminalRef = useRef<TerminalControl>(null);
   const { terminalVisible, changeTerminalVisibility } = useTerminalVisibility();
@@ -53,6 +54,8 @@ export function Workspace({ project, control, onClose }: Props) {
   const { draftPath, draft, handleSaveDraft } = draftEditor;
   const { cutKey, cutState, handleEdit, handleAddToCut } = cut;
   const { breadcrumb, emptyHint } = pageLabels(navigation);
+  const storyboard = nav.kind === "act" && actTab === "storyboard" && activeEpisode?.id === nav.episodeId
+    ? storyboards.forAct(nav.episodeId, nav.act) : null;
   const archiveLabel = nav.kind === "generations" ? folderLabel("act", archiveTargetAct) : null;
   const pickActionLabel = nav.kind === "act" && actTab === "generations" ? "Select" : null;
 
@@ -169,6 +172,9 @@ export function Workspace({ project, control, onClose }: Props) {
                 onEdit={handleEdit}
                 onTelemetryChange={handleTelemetry}
               />
+            ) : storyboard && activeEpisode ? (
+              <StoryboardPage key={storyboard.episodeId + "/" + storyboard.actId} session={storyboard}
+                project={project} episode={activeEpisode} />
             ) : nav.kind === "act" && actTab === "draft" && activeEpisode ? (
               draftPath && draft?.path === draftPath ? (
                 <DraftView
@@ -215,13 +221,13 @@ export function Workspace({ project, control, onClose }: Props) {
               />
             )}
 
-            <StatusHud
+            {!storyboard && <StatusHud
               stats={stats}
               visibleCount={visibleCount}
               activeDecoders={activeDecoders}
               zoom={showMediaTools ? camera.zoom : null}
               onResetCamera={() => setCamera(entry ? LIBRARY_CAMERA : INITIAL_CAMERA)}
-            />
+            />}
           </main>
 
           <TerminalPanel

@@ -12,8 +12,8 @@ function cleanName(name: string) {
 }
 
 export function useProjectActions(
-  { memory, applySnapshot, setStructure, isCurrent }: Project,
-  { libraryRef, handleNavigate, flushMemory, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
+  { memory, storyboards, applySnapshot, setStructure, isCurrent }: Project,
+  { libraryRef, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
   { cutWrites }: ReturnType<typeof useCut>,
   { draftWrites, failedDraft, draftPath }: ReturnType<typeof useDraft>,
   setErrorBanner: (message: string | null) => void,
@@ -37,7 +37,7 @@ export function useProjectActions(
   }, [setStructure, setErrorBanner]);
 
   async function prepare(action: string) {
-    if (!(await flushMemory())) return false;
+    if (!(await flushDocuments())) return false;
     // A blur triggered by the navigation button may still have a save in flight.
     await Promise.all([draftWrites.current, cutWrites.current]);
     if (!isCurrent()) return false;
@@ -79,6 +79,7 @@ export function useProjectActions(
         const snapshot = target ? await api.trashItem(memory.root, target) : await api.refreshProject(memory.root);
         if (!snapshot) return; // Cancelled.
         await memory.refresh();
+        storyboards.refresh();
         if (!isCurrent()) return;
         flushSync(() => {
           applySnapshot(snapshot);
@@ -129,6 +130,7 @@ export function useProjectActions(
         applySnapshot(snapshot);
         reflectRename({ kind, old: oldName, new: clean, episode: parent?.id });
       });
+      storyboards.refresh();
     } catch (err) {
       setErrorBanner(String(err));
     }

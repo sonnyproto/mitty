@@ -14,7 +14,7 @@ use tokio::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[allow(unused_mut)]
-fn quiet_cmd(program: &str) -> Command {
+pub(crate) fn quiet_cmd(program: &str) -> Command {
     // LaunchServices normally omits Homebrew's bin directory. Keep the
     // caller's explicit PATH first and cover both Apple Silicon and Intel.
     #[cfg(target_os = "macos")]

@@ -351,6 +351,10 @@ fn reveal(root: &Path, rel: &str) -> Result<(), String> {
     if !path.is_file() && !path.is_dir() {
         return Err("memory entry not found".into());
     }
+    reveal_in_file_manager(&path)
+}
+
+pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     let path = dunce::canonicalize(path).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let mut command = {

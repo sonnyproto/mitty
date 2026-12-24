@@ -137,7 +137,7 @@ impl Item {
             Self::Location { .. } | Self::Prop { .. } =>
                 "This includes the profile, all media and every subfolder.",
             Self::Episode { .. } | Self::Act { .. } =>
-                "This includes all descriptions, drafts, cuts, media and subfolders inside this folder.",
+                "This includes all descriptions, drafts, storyboards, cuts, media and subfolders inside this folder.",
             Self::Memory { folder: true, .. } =>
                 "This includes every note, attachment and subfolder inside this folder.",
             Self::Asset { .. } => "This moves the original media file. Separate subtitle files stay in place.",
@@ -148,8 +148,8 @@ impl Item {
 }
 
 impl Candidate {
-    // Cuts inside the folder move with it. A surviving cut must stay playable.
-    fn check_cuts(&self, rt: &ProjectRuntime) -> Result<(), String> {
+    // Documents inside the folder move with it. Surviving ones need their media.
+    fn check_references(&self, rt: &ProjectRuntime) -> Result<(), String> {
         let includes = |path: &str| {
             path == self.rel || (self.folder && Path::new(path).starts_with(&self.rel))
         };
@@ -164,6 +164,14 @@ impl Candidate {
                     Target::Act(name) => format!("{} / {name}", ep.id),
                     _ => format!("{} / Original", ep.id),
                 };
+                if let Target::Act(act) = &target {
+                    if crate::storyboard::Storyboard::read(&rt.root, &ep, act)?
+                        .images()
+                        .any(includes)
+                    {
+                        return Err(format!("This item is used in the {label} storyboard. Remove or replace that image first."));
+                    }
+                }
                 let cut = target.read(&rt.root, &ep)?;
                 for clip in cut.clips {
                     if includes(&clip.asset_rel_path)
@@ -259,7 +267,7 @@ impl ProjectRuntime {
         }
         let _guard = self.project_guard(expected)?;
         if !matches!(target, Item::Memory { .. }) {
-            before.check_cuts(self)?;
+            before.check_references(self)?;
         }
         if target.resolve(self)? != before {
             return Err(
@@ -482,6 +490,34 @@ mod tests {
             })
             .is_err());
         assert_eq!(fs::read_to_string(secret).unwrap(), "private");
+    }
+
+    #[test]
+    fn storyboard_references_protect_images_and_their_folders() {
+        let f = Fixture::new();
+        let image = "assets/characters/Kit/visuals/still.jpg";
+        f.write(image);
+        let asset = f.rt.rescan(&f.root).unwrap().assets.remove(0);
+        for field in ["imagePath", "endImagePath"] {
+            let shots = serde_json::from_value(serde_json::json!([
+                {"id":"a","durationMs":2500,(field):image}
+            ]))
+            .unwrap();
+            f.rt.storyboard(None, None, Some((shots, None))).unwrap();
+            for target in [
+                Item::Character { name: "Kit".into() },
+                Item::Asset {
+                    id: asset.id.clone(),
+                },
+            ] {
+                assert!(f
+                    .trash(&target)
+                    .unwrap_err()
+                    .contains("ep-01 / act-01 storyboard"));
+            }
+        }
+        f.rt.storyboard(None, None, Some((vec![], None))).unwrap();
+        assert!(f.trash(&Item::Character { name: "Kit".into() }).is_ok());
     }
 
     #[test]

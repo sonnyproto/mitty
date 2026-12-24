@@ -48,6 +48,39 @@ export interface MemoryNote {
   unlinked: string[];
 }
 
+export type StoryboardFrame = "start" | "end";
+export type InkPoint = [number, number];
+
+export interface StoryboardMark {
+  frame: StoryboardFrame;
+  tool: "pen" | "arrow";
+  color: string;
+  width?: number;
+  points: InkPoint[];
+}
+
+export interface StoryboardShot {
+  id: string;
+  title: string;
+  imagePath: string | null;
+  endImagePath?: string | null;
+  canvasX?: number;
+  canvasY?: number;
+  dialogue?: string;
+  scene?: string;
+  marks?: StoryboardMark[];
+  durationMs: number;
+  camera: string;
+  action: string;
+  sound: string;
+  notes: string;
+}
+
+export interface StoryboardView {
+  revision: string;
+  shots: StoryboardShot[];
+}
+
 export interface EpisodeInfo {
   id: string;
   label: string;
@@ -223,7 +256,7 @@ export interface Camera {
   zoom: number;
 }
 
-export type ActTab = "draft" | "selects" | "generations";
+export type ActTab = "draft" | "storyboard" | "selects" | "generations";
 
 export type LibraryTab = "all" | "visuals" | "voices" | "profile";
 

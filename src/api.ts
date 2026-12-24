@@ -16,6 +16,9 @@ import type {
   MemoryNote,
   LocationTags,
   ProjectStructure,
+  StoryboardFrame,
+  StoryboardShot,
+  StoryboardView,
   SubtitleCatalog,
   SubtitleExport,
   SubtitleHighlights,
@@ -158,6 +161,15 @@ export const api = {
   renameMemory(projectRoot: string, oldPath: string, newPath: string): Promise<MemoryIndex> {
     return invoke("project_memory", { projectRoot, request: { op: "rename", old: oldPath, new: newPath } });
   },
+  getStoryboard(episodeId: string, actId: string): Promise<StoryboardView> {
+    return invoke("get_storyboard", { episodeId, actId });
+  },
+  saveStoryboard(episodeId: string, actId: string, revision: string, shots: StoryboardShot[]): Promise<StoryboardView> {
+    return invoke("save_storyboard", { episodeId, actId, revision, shots });
+  },
+  prepareStoryboardReference(episodeId: string, actId: string, shotId: string, frame: StoryboardFrame, revision: string): Promise<string> {
+    return invoke("prepare_storyboard_reference", { episodeId, actId, shotId, frame, revision });
+  },
   getActDraft(
     episodeId: string,
     implicitRoot: boolean,
@@ -241,6 +253,9 @@ export const api = {
   },
   onMemoryChanged(cb: (root: string) => void): Promise<UnlistenFn> {
     return listen<string>("mitty:memory-changed", e => cb(e.payload));
+  },
+  onStoryboardChanged(cb: (root: string) => void): Promise<UnlistenFn> {
+    return listen<string>("mitty:storyboard-changed", e => cb(e.payload));
   },
   onDraftChanged(cb: () => void): Promise<UnlistenFn> {
     return listen("mitty:draft-changed", () => cb());

@@ -25,6 +25,7 @@ In **Episodes**, the sidebar shows just the current episode and its acts. Expand
 | **Episode Description** inside an episode | A short outline of the episode |
 | **Act Description** inside an act | What happens, who is involved and why it matters |
 | **Draft** inside an act | The full script for that act |
+| **Storyboard** inside an act | Ordered shots with stills, timing and directing notes |
 | **Profile** inside a character or location | Details specific to that character or place |
 
 **Memory** starts empty. You can create notes and nested folders, import attachments or open the folder in your file manager. Markdown and text notes save automatically. Attachments stay out of the media bin.
@@ -32,6 +33,26 @@ In **Episodes**, the sidebar shows just the current episode and its acts. Expand
 Mitty creates each `description.md` on first edit and moves it with its episode or act. If a description, profile or note changes on disk while you edit, compare the two versions before choosing which to keep.
 
 Codex and Claude Code can read [project memory](CLI.md#project-memory) with `mitty memory list` and `mitty memory get path/to/note.md`. [Description previews](CLI.md#episode-and-act-descriptions) let them read the outline without loading scripts. Mitty preserves existing notes and custom agent instructions.
+
+### Plan shots in Storyboard
+
+Open **Storyboard** just below **Draft** in an act. Start with **Choose frame** or use **Add shot** for a blank three-second panel. Write the scene, shot title, camera direction, action and dialogue beside the pictures. Click the duration or **Edit** to adjust seconds to millisecond precision and add sound directions or notes.
+
+- **Choose frame** and **Replace** search paths in this act and the Core library. Import new stills under this act’s **Generations** or in the shared library.
+- **End frame** adds a second picture to the same shot. **Play** shows the first picture for half the shot and the second picture for the remaining half. Playback is silent and includes each picture’s own marks.
+- **Pan** by dragging the background or scrolling. Pinch or hold Ctrl or ⌘ while scrolling to zoom around the pointer. **Fit** shows the whole canvas. Click a number in the strip to center that shot.
+- **Arrange** shots freely by dragging their headers. **Guides** draws arrows in playback order. **Move earlier** and **Move later** change that order. **Tidy** resets the layout to a single column in playback order.
+- **Insert after** adds a shot after the selection. **Remove shot** asks for confirmation. The media, script, cut and exports stay unchanged.
+
+### Draw motion and prepare a reference
+
+Select **Motion**, choose a color and line width, then draw directly on a start or end image with a pointer or stylus. An arrowhead follows the final direction of the path. Use **Pen** for lines without arrowheads. Hold Shift while dragging for a straight line. Choose the pointer tool to move panels again.
+
+Drag the eraser across strokes to remove them. The toolbar’s undo, redo and clear buttons affect the selected frame. Replacing or clearing a marked image asks for confirmation before removing its marks. To cancel an unfinished stroke, press Esc.
+
+Select a frame and click **Prepare reference** to save pending edits, create a temporary full-resolution PNG and reveal it in the file manager. Use **Copy path** to pass the file to a model. The PNG contains only that picture and its marks, with white behind transparent pixels. Mitty leaves the original untouched and uploads nothing. The file is temporary. Copy it elsewhere to keep it.
+
+Edits save automatically to the act’s `storyboard.json`. If another editor changes the file at the same time, compare the saved shots with your local edits. Choose **Save my version** to replace the saved list or **Discard unsaved edits** to load the latest file. A missing or later rejected frame stays linked until you change it.
 
 ## Build the reference library
 
@@ -215,6 +236,13 @@ To recover an item, move it back to its original path and refresh the project. O
 | Source subtitle editor | ⌘Enter or Ctrl+Enter | Apply automatic SRT timing |
 | S1 text editor | ⌘Enter or Ctrl+Enter | Save the caption |
 | S1 text editor | Esc | Discard the current text change |
+| Storyboard | ⌘S or Ctrl+S | Save pending shot edits immediately |
+| Storyboard canvas | Drag background or scroll | Pan |
+| Storyboard canvas | Ctrl or ⌘ + scroll, pinch | Zoom around the pointer |
+| Focused storyboard canvas | ← / →, + / −, 0 | Visit the previous or next shot, zoom, fit all |
+| Motion or Pen | Shift + drag, Esc | Draw a straight line, cancel an unfinished stroke |
+| Storyboard drawing | Ctrl+Z or ⌘Z, Ctrl+Shift+Z or ⌘⇧Z | Undo or redo a drawing edit on the selected frame |
+| Storyboard preview | Space, ← / →, Esc | Play or pause, step between shots, close the preview |
 | Focused act handle | ↑ / ↓ | Reorder the act |
 | Focused episode block | Enter | Seek to the start of the act |
 | Cut timeline | Space | Play or pause picture and audio |
@@ -252,6 +280,7 @@ my-film/
 │       │   └── act-01/           # Act 01 within this episode
 │       │       ├── description.md # Act summary, created on first edit
 │       │       ├── draft.md      # Plain-text script draft
+│       │       ├── storyboard.json # Shot plan, created on first edit
 │       │       ├── cut.yaml      # Act clips and any edited S1 track
 │       │       └── generations/  # Takes and sidecar .srt files
 │       └── cut.yaml              # Original episode cut

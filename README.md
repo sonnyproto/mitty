@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>AI native creative engine for AI filmmakers</strong><br>
-  Write scripts, compare takes, and cut episodes in one project folder.
+  Write scripts, storyboard scenes, compare takes, and cut episodes in one project folder.
 </p>
 
 <p align="center">
@@ -17,9 +17,9 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-[![Arnold Buckley delivers his televised address in Age of Cats. The Mitty editor shows the subtitled shot above the S1 caption track, picture and dialogue.](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
+[![Mitty’s storyboard canvas shows three linked night scenes in Meowtropolis. Red and cyan arrows trace movement across the frames, with camera and action notes beside each image.](docs/images/mitty-storyboard.png)](docs/images/mitty-storyboard.png)
 
-<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Act cut with subtitles</sub></p>
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Storyboard with motion paths</sub></p>
 
 ## Why Mitty?
 

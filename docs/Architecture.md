@@ -9,6 +9,7 @@
 | Where did the pointer land on a scrolled, zoomed track? | React translates pixels into timeline seconds and captures the gesture. |
 | How far can a clip move or trim? Which fades survive? | The [timeline crate](../src-tauri/crates/mitty-timeline/) owns timing constraints. The [edit module](../src-tauri/src/edit.rs) selects linked clips and applies the operation. |
 | Which object owns the result? | The [project](../src-tauri/src/project.rs) resolves the target. Each editable cut has its own [history](../src-tauri/src/cut_history.rs). |
+| Which stills and directions form a shot plan? | The [storyboard](../src-tauri/src/storyboard.rs) validates and saves each act’s ordered shots independently of its cut. |
 | Which shots and captions belong to an act? | [Episode assembly](../src-tauri/src/sequence.rs) reads each act in order and computes its contribution to the episode. |
 | Where does a layer appear? | The [composition](../src-tauri/src/layers.rs) resolves placement and order. The desktop maps the result onto its viewport. |
 | How should a caption look? | [Subtitle rules](../src-tauri/src/subtitles.rs) define the style. The desktop overlay and [export renderer](../src-tauri/src/media/subtitle_render.rs) each draw at their target resolution. |
@@ -53,6 +54,14 @@ When profiling, compare release builds using the same viewport, zoom, playback b
 An act owns its clips, links, layer placements and authored captions. An episode owns act order. Reordering acts must leave each act file intact. Compute offsets, visible caption intervals and block summaries together when reading the assembly. Include leading gaps and audio tails. Empty acts remain available for ordering.
 
 Keep derived data out of authored cuts, revision hashes for editable files and undo snapshots. For example, an absent subtitle track follows source sidecars. A saved empty track explicitly suppresses them. Opening the editor must preserve this distinction. Keep existing project layouts and unknown compatible fields readable.
+
+### Storyboards
+
+The [storyboard session](../src/workspace/storyboardSession.ts) binds queued edits to one episode and act within the open project. Each save uses the revision returned by its predecessor. A watcher read cannot overwrite newer local input. After a write conflict the user can compare both versions and choose which one to keep. A hidden session with unsaved changes survives until those edits have been resolved.
+
+Store the ordered shots in the act’s optional `storyboard.json`. Keep stable IDs across reorders and check new image assignments against the project index. The [silent preview](../src/storyboard/sequence.ts) computes shot starts and total duration from integer milliseconds. It does not create clips, enter cut history or start a media player.
+
+Array order determines playback and connecting arrows. Optional coordinates position panels independently on the canvas. A second frame appears at the midpoint of the same shot. Store drawing samples as normalized coordinates within the actual image. Keep the [SVG geometry](../src/storyboard/ink.ts) and [temporary reference renderer](../src-tauri/src/storyboard/reference.rs) aligned on width, caps and arrow direction. Rust checks the saved revision, source eligibility and source contents before returning a temporary PNG outside the project. Leave all model handoffs to the user.
 
 ### Reusing an editable cut
 

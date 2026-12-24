@@ -9,7 +9,7 @@ use crate::{
 pub(crate) use args::Ui;
 use args::{
     ActAction, AssetAction, AssetFolder, Bucket, CutAction, DescriptionAction, DocumentAction,
-    LibraryKind, SrtAction,
+    LibraryKind, SrtAction, StoryboardAction,
 };
 pub(crate) use args::{Action, Cli, MemoryAction};
 use clap::Parser;
@@ -148,6 +148,7 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
         | Action::Bible(DocumentAction::Set(input))
         | Action::Description(DescriptionAction::Document(DocumentAction::Set(input)))
         | Action::Draft(DocumentAction::Set(input))
+        | Action::Storyboard(StoryboardAction::Set(input))
         | Action::Srt(SrtAction::Set { input, .. }) => input.resolve()?,
         Action::Cut {
             command: CutAction::Export { output, .. },
@@ -224,6 +225,7 @@ impl Cli {
                         | DescriptionAction::Document(DocumentAction::Get)
                 )
                 | Action::Draft(DocumentAction::Get)
+                | Action::Storyboard(StoryboardAction::Get | StoryboardAction::Prepare { .. })
                 | Action::Srt(SrtAction::Get { .. })
                 | Action::Cut {
                     command: CutAction::Show | CutAction::Export { .. },
@@ -566,6 +568,7 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
     let needs_assets = matches!(
         cli.action,
         Action::Asset(_)
+            | Action::Storyboard(StoryboardAction::Set(_) | StoryboardAction::Prepare { .. })
             | Action::Srt(_)
             | Action::Status
             | Action::Index
@@ -652,6 +655,35 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
             };
             let content = rt.draft(&ep.id, ep.implicit_root, &act, text, expect)?;
             Ok(json!({"episode":ep.id,"act":act,"content":content,"revision":revision(&content)}))
+        }
+        Action::Storyboard(cmd) => {
+            let change = match cmd {
+                StoryboardAction::Prepare {
+                    shot_id,
+                    frame,
+                    expect,
+                } => {
+                    let path = rt.prepare_storyboard_reference(
+                        cli.episode.as_deref(),
+                        cli.act.as_deref(),
+                        shot_id,
+                        *frame,
+                        expect.as_deref(),
+                    )?;
+                    return Ok(Payload::Json(json!({"path": path})));
+                }
+                StoryboardAction::Get => None,
+                StoryboardAction::Set(input) => {
+                    let shots = serde_json::from_str(input.value()?)
+                        .map_err(|e| format!("Expected an ordered JSON array of shots: {e}"))?;
+                    Some((shots, input.expect.as_deref()))
+                }
+            };
+            Ok(json!(rt.storyboard(
+                cli.episode.as_deref(),
+                cli.act.as_deref(),
+                change
+            )?))
         }
         Action::Srt(cmd) => subtitles(rt, cmd).await,
         Action::Cut {

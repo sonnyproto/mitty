@@ -69,6 +69,56 @@ mitty ui go description -e ep-01 -a act-01
 - `get` and `set` target the episode unless you specify `-a ACT`, even when there is only one act. Read the full text and its `revision` before writing with `--expect`. Pass `--text TEXT`, `--file PATH` or `--file -` for standard input. The editor saves automatically and offers a choice of versions if another writer changes the file.
 - `source` is the project-relative file path. The first edit creates `description.md` in the episode or act folder. A project with `implicitRoot: true` keeps its episode description in `episode-description.md` at the project root and act descriptions under `acts/ACT/description.md`. Renaming the implicit episode or creating another episode moves both descriptions into the regular layout. Project memory notes and drafts remain untouched.
 
+## Storyboards
+
+Each act has a separate shot list. Read the act first and use its revision when replacing the list.
+
+```sh
+mitty storyboard get -e ep-01 -a act-01
+mitty storyboard set -e ep-01 -a act-01 --file shots.json --expect REVISION
+mitty ui go storyboard -e ep-01 -a act-01
+```
+
+Both project commands return `revision` and `shots`. Pass just the ordered `shots` array to `set` with `--file PATH`, `--file -` for stdin or `--text JSON`. The following example shows one shot in an input file.
+
+```json
+[
+  {
+    "id": "opening",
+    "title": "Platform",
+    "imagePath": "assets/locations/Station/platform.png",
+    "durationMs": 2500,
+    "scene": "Station",
+    "camera": "Wide shot",
+    "dialogue": "",
+    "marks": [
+      { "frame": "start", "tool": "arrow", "color": "#ff4138", "width": 4, "points": [[0.2, 0.5], [0.8, 0.4]] }
+    ],
+    "action": "",
+    "sound": "",
+    "notes": ""
+  }
+]
+```
+
+Keep IDs unique and stable as shots move. Each shot requires a nonblank `id` and a positive integer `durationMs`. Text fields default to empty strings. Omit `imagePath` or set it to `null` for a blank panel. For a new frame, supply an indexed project-relative image path in this act or a Core library path from `mitty asset list --references`. Previously assigned images may remain offline or rejected. To clear the board, pass `[]`.
+
+The first change creates `storyboard.json` beside the act’s draft. Shot numbers and start times follow array order. Edits leave the cut and its history intact. With the board open, `mitty ui state` reports `storyboard.revision`, `shotCount`, `dirty`, `conflict` and `error`. Use `storyboard get` for the saved shots.
+
+Optional fields on a shot control placement and drawing.
+
+- Supply `canvasX` and `canvasY` together for a custom position. Omit both for automatic layout. Moving a panel leaves playback order unchanged.
+- Add `endImagePath` for a second picture in the same shot. The silent preview switches at the midpoint of the shot. `scene` and `dialogue` hold the additional written directions.
+- Each mark targets a `start` or `end` frame. Use `pen` or `arrow`, a `#RRGGBB` color and a width from 1 to 16, default 4, measured at 640 pixels of image width. Each `[x, y]` point is normalized from 0 to 1 relative to the image. The origin is the top left. A mark accepts 1–4,096 points. The limits are 512 marks per shot and 250,000 points per act.
+
+Prepare one saved frame and its marks as a temporary, full-resolution PNG.
+
+```sh
+mitty storyboard prepare opening -e ep-01 -a act-01 --frame start --expect REVISION
+```
+
+Use the shot ID. The default frame is `start`. Choose `--frame end` for the second picture. The optional `--expect` checks the saved revision. Mitty verifies the source is still available and eligible, decodes it with FFmpeg, flattens transparency over white and returns the local path in `data.path` with `--json`. No file is uploaded. Temporary files live outside the project in a private user cache. Preparing a reference also removes cached reference PNGs at least 24 hours old.
+
 ## Find characters, locations and props
 
 All episodes and acts share **Characters** and **Locations**. Click **+** beside either collection to create an entry, then use **Import** to add images, video or audio. Click the pencil, double-click a name or press F2 to rename it. Keep a character's belongings in their profile and visuals. Existing standalone props stay in their original folders. Find them by name in **Search library** with **All types** selected, or open one with `mitty ui go prop NAME`.
@@ -199,6 +249,7 @@ If the destination exists, pass `--force`. Even with that flag, Mitty protects t
 | Project memory | `memory list [DIR]`, `memory mkdir`, `memory create`, `memory get`, `memory set`, `memory import`, `memory rename`, `memory reveal` |
 | Act order | `act order -e EP ACT...` |
 | Descriptions | `description list [-e EP]`, `description get -e EP [-a ACT]`, `description set -e EP [-a ACT] --file PATH --expect REVISION` |
+| Storyboards | `storyboard get -e EP -a ACT`, `storyboard set -e EP -a ACT --file PATH --expect REVISION`, `storyboard prepare SHOT_ID --frame start` |
 | Drafts | `draft get`, `draft set --text TEXT` or `draft set --file PATH`. Use `-` as the filename to read stdin. |
 | Imports | `import FILE...` with an optional `--character NAME`, `--location NAME`, `--prop NAME` or `--act NAME` |
 | Search, select takes and star voices | `asset list --search QUERY --kind audio --picked`, `asset show ID`, `asset pick ID`, `asset unpick ID` |
@@ -290,7 +341,7 @@ mitty ui pause
 | Expand or collapse episodes and acts | `ui expand -e EP [-a ACT]`, `ui collapse -e EP [-a ACT]`. The current page stays open. Expanding an act also expands its parent. Inspect `tree` in `ui state` for each level's state. |
 | Project-wide Unsorted takes | `ui go generations`, `ui target ACT -e EP` |
 | Episode or act description | `ui go description -e EP [-a ACT]`. Inspect `memory.document` in `ui state` for the current file and revision. |
-| Draft, Generations and Selects for an act | `ui go draft`, `ui go act`, `ui go selects`. Specify `-e EP -a ACT` to target an act. Navigation expands the tree automatically. |
+| Draft, Storyboard, Generations and Selects for an act | `ui go draft`, `ui go storyboard`, `ui go act`, `ui go selects`. Specify `-e EP -a ACT` to target an act. Navigation expands the tree automatically. |
 | Preview and edit | `ui go cut -e EP --scope episode`, `ui go cut -e EP -a ACT`, `ui go cut -e EP --scope original`. Inspect `transport` in `ui state` for the scope, current act, time and sections. |
 | Filter, select and focus | `ui search QUERY`, `ui search ""`, `ui select [ID]`. On the cut page, use a clip ID. |
 | Pan and zoom the canvas | `ui camera --x 20 --y 40 --zoom 1.2`. Omit all arguments to reset. |
@@ -302,7 +353,7 @@ mitty ui pause
 
 The sidebar shows one active episode. Use `ui go cut -e EP --scope episode` to switch directly to another episode’s assembly. In `ui state`, `episode` identifies the active episode and `tree` reports expansion for all episodes. The `transport.clips` list contains individual clip IDs in both episode views. Selecting a clip with `ui select ID` opens the detailed tracks automatically.
 
-Pass dialog choices directly as arguments. The app may report `busy` while someone edits a draft, subtitles, a tab name or layer values, or drags a clip or layer.
+Pass dialog choices directly as arguments. The app may report `busy` while someone edits a draft, a storyboard, subtitles, a tab name or layer values, or drags a clip or layer.
 
 During a source preview, `ui state` reports the open asset in `preview` and the player's clock, mute, pause, end and error state in `video`. Once the player loads the video, `video.videoWidth` and `video.videoHeight` give the intrinsic dimensions in pixels, independent of window size.
 
@@ -341,7 +392,7 @@ Use `ui terminal --tab ID --input TEXT` to send text to a background tab without
 
 ## Concurrent edits and compatibility
 
-The commands `memory get PATH`, `draft get`, `srt get` and `cut show` return a `revision`. When several people or agents work together, pass the revision you read to the next write command. If the revision has changed, the CLI refuses to overwrite the newer version.
+The commands `memory get PATH`, `draft get`, `storyboard get`, `srt get` and `cut show` return a `revision`. When several people or agents work together, pass the revision you read to the next write command. If the revision has changed, the CLI refuses to overwrite the newer version.
 
 For an editable cut, `revision` tracks the authored timeline. Editing a source SRT can change the effective `subtitles` returned by `cut show` while that revision stays the same. Use `srt get` and its own revision when editing a sidecar. Both connected and headless clients receive the full cut from `cut show` and successful timeline edits.
 

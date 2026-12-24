@@ -1747,3 +1747,358 @@ fn older_library_folders_create_profiles_only_on_edit_and_reject_links() {
         assert!(!outside.path().join("profile.md").exists());
     }
 }
+
+#[test]
+fn storyboard_edits_are_ordered_revisioned_and_independent_of_the_cut() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let act = root.join("episodes/ep-01/acts/act-01");
+    let board = act.join("storyboard.json");
+    let cut = act.join("cut.yaml");
+    fs::write(&cut, "# Keep this cut intact\nclips: []\n").unwrap();
+    let get = ["storyboard", "get"];
+    let empty = run(root, &get);
+    assert_eq!(empty["shots"], json!([]));
+    assert_eq!(run(root, &["storyboard", "set", "--text", "[]"]), empty);
+    assert!(!board.exists());
+    let set = [
+        "storyboard",
+        "set",
+        "--file",
+        "-",
+        "--expect",
+        empty["revision"].as_str().unwrap(),
+    ];
+    let shots = json!([
+        {"id":"b","durationMs":1750,"title":"開場","action":"Hold\nthen move","sound":"Wind","camera":"Wide","notes":"Review"},
+        {"id":"a","durationMs":2500,"imagePath":null}
+    ]);
+    let first = exec(root, &set, Some(&shots.to_string()), 0);
+    assert_eq!(first["shots"][0]["title"], "開場");
+    assert_eq!(first["shots"][1]["id"], "a");
+    assert_eq!(first["shots"][1]["camera"], "");
+    assert_eq!(run(root, &get), first);
+    exec(root, &set, Some("[]"), 3);
+    let mut document: Value = serde_json::from_slice(&fs::read(&board).unwrap()).unwrap();
+    document["custom"] = json!(true);
+    document["shots"][0]["future"] = json!(17);
+    fs::write(&board, document.to_string()).unwrap();
+    exec(
+        root,
+        &[
+            "storyboard",
+            "set",
+            "--text",
+            "[]",
+            "--expect",
+            first["revision"].as_str().unwrap(),
+        ],
+        None,
+        3,
+    );
+    let mut changed = shots.clone();
+    changed.as_array_mut().unwrap().reverse();
+    let saved = run(root, &["storyboard", "set", "--text", &changed.to_string()]);
+    assert_eq!(saved["shots"][1]["future"], 17);
+    let saved_doc: Value = serde_json::from_slice(&fs::read(&board).unwrap()).unwrap();
+    assert_eq!(saved_doc["custom"], true);
+    assert_eq!(
+        fs::read_to_string(&cut).unwrap(),
+        "# Keep this cut intact\nclips: []\n"
+    );
+    assert_eq!(fs::read_to_string(act.join("draft.md")).unwrap(), "");
+    run(root, &["act", "create", "B"]);
+    assert_eq!(
+        run(root, &["storyboard", "get", "-a", "B"])["shots"],
+        json!([])
+    );
+    exec(
+        root,
+        &["storyboard", "set", "--text", "[]", "-a", "Gone"],
+        None,
+        1,
+    );
+    assert!(!act.parent().unwrap().join("Gone").exists());
+}
+
+#[test]
+fn storyboard_stills_follow_legacy_migration_renames_and_archive() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let still = "acts/Old/generations/image.png";
+    let library = "assets/scenes/Studio/backdrop.jpg";
+    fs::create_dir(root.join(".mitty")).unwrap();
+    for file in [still, library] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "placeholder").unwrap();
+    }
+    let shots = json!([
+        {"id":"a","durationMs":1000,"imagePath":still,"endImagePath":library},
+        {"id":"b","durationMs":1000,"imagePath":library,"endImagePath":still}
+    ]);
+    run(root, &["storyboard", "set", "--text", &shots.to_string()]);
+    run(root, &["episode", "rename", "ep-01", "First"]);
+    run(root, &["act", "rename", "Old", "Start"]);
+    run(root, &["location", "rename", "Studio", "Stage"]);
+    run(root, &["episode", "rename", "First", "Pilot"]);
+    let view = run(root, &["storyboard", "get"]);
+    let new_still = "episodes/Pilot/acts/Start/generations/image.png";
+    let new_library = "assets/scenes/Stage/backdrop.jpg";
+    assert_eq!(view["shots"][0]["imagePath"], new_still);
+    assert_eq!(view["shots"][1]["imagePath"], new_library);
+    assert_eq!(view["shots"][0]["endImagePath"], new_library);
+    assert_eq!(view["shots"][1]["endImagePath"], new_still);
+    run(root, &["asset", "reject", new_library]);
+    fs::remove_file(root.join(new_still)).unwrap();
+    let mut updated = view["shots"].clone();
+    updated[0]["notes"] = json!("offline");
+    run(root, &["storyboard", "set", "--text", &updated.to_string()]);
+    let mut alternate = updated.clone();
+    alternate[1]["endImagePath"] = json!(new_library);
+    exec(
+        root,
+        &["storyboard", "set", "--text", &alternate.to_string()],
+        None,
+        1,
+    );
+    updated[0]["imagePath"] = json!(new_library);
+    exec(
+        root,
+        &["storyboard", "set", "--text", &updated.to_string()],
+        None,
+        1,
+    );
+    run(root, &["asset", "restore", new_library]);
+    run(root, &["asset", "archive", new_library, "-a", "Start"]);
+    assert_eq!(
+        run(root, &["storyboard", "get"])["shots"][0]["endImagePath"],
+        "episodes/Pilot/acts/Start/generations/backdrop.jpg"
+    );
+    assert_eq!(
+        run(root, &["storyboard", "get"])["shots"][1]["imagePath"],
+        "episodes/Pilot/acts/Start/generations/backdrop.jpg"
+    );
+}
+
+#[test]
+fn storyboard_rejects_invalid_inputs_and_preserves_broken_documents() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let board = root.join("episodes/ep-01/acts/act-01/storyboard.json");
+    run(root, &["act", "create", "Other"]);
+    let other = "episodes/ep-01/acts/Other/still.png";
+    fs::write(root.join(other), "placeholder").unwrap();
+    for invalid in [
+        json!([{"id":"","durationMs":1}]),
+        json!([{"id":"a","durationMs":1},{"id":"a","durationMs":2}]),
+        json!([{"id":"a","durationMs":0}]),
+        json!([{"id":"a","durationMs":1.5}]),
+        json!([{"id":"a","durationMs":1,"imagePath":"../escape.png"}]),
+        json!([{"id":"a","durationMs":1,"imagePath":"assets/characters/Kit/gone.jpg"}]),
+        json!([{"id":"a","durationMs":1,"imagePath":other}]),
+        json!([{"id":"a","durationMs":1,"endImagePath":other}]),
+        json!([{"id":"a","durationMs":1,"endImagePath":"../escape.png"}]),
+        json!([{"id":"a","durationMs":1,"canvasX":1}]),
+        json!([{"id":"a","durationMs":1,"canvasY":1}]),
+    ] {
+        exec(
+            root,
+            &[
+                "storyboard",
+                "set",
+                "-a",
+                "act-01",
+                "--text",
+                &invalid.to_string(),
+            ],
+            None,
+            1,
+        );
+        assert!(!board.exists());
+    }
+    let set = ["storyboard", "set", "-a", "act-01", "--text", "[]"];
+    for broken in ["", "{", r#"{"version":2,"shots":[]}"#] {
+        fs::write(&board, broken).unwrap();
+        exec(root, &set, None, 1);
+        assert_eq!(fs::read_to_string(&board).unwrap(), broken);
+    }
+    #[cfg(unix)]
+    {
+        let outside = tempdir().unwrap();
+        let file = outside.path().join("external.json");
+        fs::write(&file, r#"{"version":1,"shots":[]}"#).unwrap();
+        fs::remove_file(&board).unwrap();
+        std::os::unix::fs::symlink(&file, &board).unwrap();
+        exec(root, &set, None, 1);
+        exec(root, &["storyboard", "get", "-a", "act-01"], None, 1);
+        assert!(board.is_symlink());
+    }
+}
+
+#[test]
+fn storyboard_canvas_and_marks_are_additive_and_bounded() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let mark =
+        json!({"frame":"start","tool":"pen","color":"#12aB34","points":[[0.0, 0.0],[1.0, 1.0]]});
+    let mut shots = json!([
+        {"id":"first","durationMs":100,"canvasX":247.25,"canvasY":-18.25,"scene":"Scene 1","dialogue":"A\nB","marks":[mark]},
+        {"id":"next","durationMs":200,"canvasX":-780,"canvasY":-18.25},
+        {"id":"auto","durationMs":300,"marks":[]}
+    ]);
+    let saved = run(root, &["storyboard", "set", "--text", &shots.to_string()]);
+    assert_eq!(saved, run(root, &["storyboard", "get"]));
+    assert_eq!(saved["shots"][0]["id"], "first");
+    assert_eq!(saved["shots"][0]["canvasY"], -18.25);
+    assert_eq!(saved["shots"][0]["scene"], "Scene 1");
+    assert_eq!(saved["shots"][0]["dialogue"], "A\nB");
+    assert_eq!(saved["shots"][0]["marks"][0], mark);
+    assert!(saved["shots"][2].get("marks").is_none());
+    assert!(saved["shots"][2].get("canvasX").is_none());
+    let reject = |shots: &Value| {
+        exec(
+            root,
+            &["storyboard", "set", "--file", "-"],
+            Some(&shots.to_string()),
+            1,
+        );
+    };
+    for (field, v) in [
+        ("color", json!("#zz1122")),
+        ("width", json!(17)),
+        ("width", json!(0)),
+        ("frame", json!("any")),
+        ("tool", json!("curve")),
+        ("points", json!([])),
+        ("points", json!([[0.2, 1.1]])),
+        ("points", json!(vec![[0.25, 0.5]; 4097])),
+    ] {
+        let mut bad = shots.clone();
+        bad[0]["marks"][0][field] = v;
+        reject(&bad);
+    }
+    shots[0]["marks"] = json!(vec![mark; 513]);
+    reject(&shots);
+    assert_eq!(saved, run(root, &["storyboard", "get"]));
+
+    // A single coordinate rounded during a JSON reread used to invalidate the
+    // revision immediately after saving an otherwise ordinary long stroke.
+    let mut drawn = saved["shots"].clone();
+    let points: Vec<_> = (0..4000)
+        .map(|n| {
+            let (s, c) = f64::from(n).sin_cos();
+            [(1.0 + s) / 2.0, (1.0 + c) / 2.0]
+        })
+        .collect();
+    drawn[0]["marks"][0]["points"] = json!(points);
+    let committed = exec(
+        root,
+        &["storyboard", "set", "--file", "-"],
+        Some(&drawn.to_string()),
+        0,
+    );
+    assert_eq!(
+        committed["revision"],
+        run(root, &["storyboard", "get"])["revision"]
+    );
+}
+
+#[test]
+fn storyboard_prepare_uses_one_saved_frame_at_native_size_without_changing_sources() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let start = "episodes/ep-01/acts/act-01/generations/source.png";
+    let end = "assets/characters/Kit/visuals/end.png";
+    let mut source = vec![255; 640 * 320 * 4];
+    source[0..4].copy_from_slice(&[40, 70, 100, 255]);
+    source[4..8].copy_from_slice(&[42, 56, 80, 0]);
+    let mut original = vec![];
+    {
+        let mut encoder = png::Encoder::new(&mut original, 640, 320);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&source).unwrap();
+    }
+    fs::create_dir_all(root.join(end).parent().unwrap()).unwrap();
+    for path in [start, end] {
+        fs::write(root.join(path), &original).unwrap();
+    }
+    let shots = json!([{"id":"move","durationMs":1730,"imagePath":start,"endImagePath":end,"marks":[
+        {"frame":"start","tool":"pen","color":"#ff3300","points":[[0.25,0.25],[0.75,0.25]]},
+        {"frame":"end","tool":"arrow","color":"#0055ff","width":6,"points":[[0.25,0.75],[0.75,0.75]]}
+    ]}]);
+    let saved = run(root, &["storyboard", "set", "--text", &shots.to_string()]);
+    let rev = saved["revision"].as_str().unwrap();
+    let board = root.join("episodes/ep-01/acts/act-01/storyboard.json");
+    let before = fs::read(&board).unwrap();
+    let get = |frame| {
+        run(
+            root,
+            &[
+                "storyboard",
+                "prepare",
+                "move",
+                "--frame",
+                frame,
+                "--expect",
+                rev,
+            ],
+        )
+    };
+    let first = get("start");
+    let second = get("end");
+    assert_ne!(first["path"], second["path"]);
+    for (is_end, reply) in [(false, first), (true, second)] {
+        let path = Path::new(reply["path"].as_str().unwrap());
+        assert!(path.is_absolute());
+        assert!(!path.starts_with(dunce::canonicalize(root).unwrap()));
+        let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().size(), (640, 320));
+        let mut data = vec![0u8; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut data).unwrap();
+        let pixel = |x: usize, y: usize| &data[(y * 640 + x) * 4..][..4];
+        assert_eq!(pixel(0, 0), [40, 70, 100, 255]);
+        assert_eq!(pixel(1, 0), [255; 4]);
+        if is_end {
+            assert_eq!(pixel(320, 80), [255; 4]);
+            assert_eq!(pixel(320, 240), [0, 85, 255, 255]);
+            assert_eq!(pixel(460, 251), [0, 85, 255, 255]);
+        } else {
+            assert_eq!(pixel(320, 80), [255, 51, 0, 255]);
+            assert_eq!(pixel(320, 240), [255; 4]);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+    exec(
+        root,
+        &["storyboard", "prepare", "move", "--expect", "stale"],
+        None,
+        3,
+    );
+    exec(root, &["storyboard", "prepare", "missing"], None, 1);
+    run(root, &["asset", "reject", end]);
+    exec(
+        root,
+        &["storyboard", "prepare", "move", "--frame", "end"],
+        None,
+        1,
+    );
+    for path in [start, end] {
+        assert_eq!(fs::read(root.join(path)).unwrap(), original);
+    }
+    assert_eq!(fs::read(&board).unwrap(), before);
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join(start)).unwrap();
+        std::os::unix::fs::symlink(root.join(end), root.join(start)).unwrap();
+        exec(root, &["storyboard", "prepare", "move"], None, 1);
+    }
+}

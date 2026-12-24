@@ -40,6 +40,7 @@ impl ProjectRuntime {
                     WatchSignal::CutManifest => rt.emit("mitty:cut-changed", ()),
                     WatchSignal::Memory => rt.emit("mitty:memory-changed", &rt.root),
                     WatchSignal::Draft => rt.emit("mitty:draft-changed", ()),
+                    WatchSignal::Storyboard => rt.emit("mitty:storyboard-changed", &rt.root),
                     WatchSignal::Structure => {
                         if let Ok(structure) = rt.structure() {
                             rt.emit("mitty:structure-updated", structure);

@@ -14,12 +14,12 @@ export function homeState(error: string | null) {
     projectRoot: null, nav: null, tree: [], characterTab: "all", locationTab: "all", propTab: "all",
     actTab: "generations", target: "act-01", search: "", camera: INITIAL_CAMERA, selectedId: null,
     busy: editing(), assets: [], voices: [], preview: null, video: null, library: null, memory: null,
-    transport: null, terminal: { visible: false, activeTab: null, tabs: [] }, terminalReady: false, error,
+    storyboard: null, transport: null, terminal: { visible: false, activeTab: null, tabs: [] }, terminalReady: false, error,
   };
 }
 
 export function workspaceCommands(
-  { projectRoot, structure, memory, setStructure, isCurrent }: Project,
+  { projectRoot, structure, memory, storyboards, setStructure, isCurrent }: Project,
   { nav, actTab, libraryTab, activeEpisode, activeEpisodeId, setActiveEpisodeId, entry, expanded,
     archiveTargetAct, setArchiveTargetAct, selectedId, setSelectedId, search, setSearch, camera, setCamera,
     documentKey, libraryCanvasPath, section, libraryRef, transportRef, reflectRename, handleNavigate,
@@ -33,6 +33,8 @@ export function workspaceCommands(
   return (cmd: WindowAction) => {
     if (cmd.type === "state") {
       const terminal = terminalRef.current?.state();
+      const board = nav.kind === "act" && actTab === "storyboard"
+        ? storyboards.forAct(nav.episodeId, nav.act).snapshot() : null;
       const video = canvasRef.current?.videoState() ?? transportRef.current?.videoState() ?? null;
       return {
         projectRoot, nav, episode: activeEpisode?.id,
@@ -50,6 +52,10 @@ export function workspaceCommands(
         video,
         library: libraryRef.current?.state() ?? null,
         memory: memory.summary(documentKey ?? libraryCanvasPath) ?? null,
+        storyboard: board ? {
+          revision: board.view?.revision ?? null, shotCount: board.view?.shots.length ?? 0,
+          dirty: board.dirty, conflict: !!board.incoming, error: board.error,
+        } : null,
         transport: transportRef.current?.state() ?? null,
         terminal: terminal ?? { visible: false, activeTab: null, tabs: [] },
         terminalReady: terminal?.tabs.some(t => t.id === terminal.activeTab && t.status === "running") ?? false,
@@ -59,12 +65,13 @@ export function workspaceCommands(
     if (cmd.type === "dismiss") return setErrorBanner(null);
     if (cmd.type === "prepare" || cmd.type === "refresh") {
       if (cmd.root !== projectRoot) throw new Error("active project changed");
-      if (cmd.type === "prepare" && cmd.writes && memory.dirty) {
+      if (cmd.type === "prepare" && cmd.writes && (memory.dirty || storyboards.dirty)) {
         throw new Error("busy: resolve unsaved document edits first");
       }
       if (cmd.type === "refresh") {
         if (cmd.structure) setStructure(cmd.structure);
         if (cmd.rename) reflectRename(cmd.rename);
+        if (cmd.structure || cmd.rename) storyboards.refresh();
         if (cmd.memory || cmd.structure) return memory.refresh();
       }
       return;
@@ -155,7 +162,7 @@ export function workspaceCommands(
       if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown act");
       if (!("episodeId" in target)) setActiveEpisodeId(ep.id);
       if (cmd.act) setArchiveTargetAct(cmd.act);
-      handleNavigate(target, view === "draft" || view === "selects" ? view : undefined, cmd.tab ?? "all");
+      handleNavigate(target, view === "draft" || view === "storyboard" || view === "selects" ? view : undefined, cmd.tab ?? "all");
       return target;
     }
     if (cmd.type === "terminal") {

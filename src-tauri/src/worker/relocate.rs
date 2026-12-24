@@ -4,6 +4,8 @@ use crate::{
     manifest,
     models::{asset_id_for_rel_path, Asset, AssetStatus},
     project,
+    sequence::Target,
+    storyboard::Storyboard,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -59,9 +61,12 @@ impl ProjectRuntime {
     }
     /// Repoint every episode that uses a relocated media asset, including
     /// cross-episode references and archived generations already in the cut.
-    fn rewrite_cuts(&self, old: &str, new: &str, folder: bool) -> Result<(), String> {
+    fn rewrite_references(&self, old: &str, new: &str, folder: bool) -> Result<(), String> {
         for ep in self.structure()?.episodes {
-            for target in crate::sequence::Target::editable(&ep) {
+            for target in Target::editable(&ep) {
+                if let Target::Act(act) = &target {
+                    Storyboard::read(&self.root, &ep, act)?.relocate(old, new, folder)?;
+                }
                 let mut cut = target.read(&self.root, &ep)?;
                 let mut changed = false;
                 for c in &mut cut.clips {
@@ -89,7 +94,10 @@ impl ProjectRuntime {
     pub fn verify_documents(&self) -> Result<(), String> {
         for ep in self.structure()?.episodes {
             self.check_episode(&ep.id, ep.implicit_root)?;
-            for target in crate::sequence::Target::editable(&ep) {
+            for target in Target::editable(&ep) {
+                if let Target::Act(act) = &target {
+                    Storyboard::read(&self.root, &ep, act)?;
+                }
                 target.read(&self.root, &ep)?;
             }
         }
@@ -170,7 +178,7 @@ impl ProjectRuntime {
         let new_rel = self
             .normalize_rel_path(&dst_abs)
             .ok_or_else(|| "failed to compute archived rel path".to_string())?;
-        self.rewrite_cuts(&asset.rel_path, &new_rel, false)?;
+        self.rewrite_references(&asset.rel_path, &new_rel, false)?;
         (asset.canvas_x, asset.canvas_y) = self.board()?.archive(&asset.rel_path, &new_rel);
         self.persist_manifest()?;
         if let Some(name) = dst_abs.file_name() {
@@ -219,7 +227,7 @@ impl ProjectRuntime {
             }
         }
 
-        self.rewrite_cuts(&old_prefix, &new_prefix, true)?;
+        self.rewrite_references(&old_prefix, &new_prefix, true)?;
         let structure = self.structure()?;
         self.emit("mitty:structure-updated", &structure);
         Ok(())

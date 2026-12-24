@@ -321,6 +321,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
                 rt.emit("mitty:memory-changed", &rt.root)
             }
             Action::Draft(_) => rt.emit("mitty:draft-changed", ()),
+            Action::Storyboard(_) => rt.emit("mitty:storyboard-changed", &rt.root),
             _ => {
                 if let Ok(snapshot) = rt.snapshot() {
                     rt.emit("mitty:board-reloaded", snapshot.assets);

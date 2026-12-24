@@ -3,6 +3,7 @@ import type { ActTab, Asset, DescriptionNav, EpisodeInfo, NavSection } from "./t
 export type StoryKind = "episode" | "act";
 export const tabLabels: Record<ActTab, string> = {
   draft: "Draft",
+  storyboard: "Storyboard",
   selects: "Selects",
   generations: "Generations",
 };

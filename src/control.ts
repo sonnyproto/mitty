@@ -35,7 +35,7 @@ export type WindowAction = (
   | { type: "forget"; path: string }
   | { type: "expand" | "collapse"; memory?: string; library?: LibraryKind }
   | { type: "target"; name: string }
-  | { type: "go"; scope?: "act" | "episode" | "original"; view: "memory" | "bible" | LibraryKind | "generations" | "description" | "draft" | "act" | "selects" | "cut"; name?: string; tab?: LibraryTab }
+  | { type: "go"; scope?: "act" | "episode" | "original"; view: "memory" | "bible" | LibraryKind | "generations" | "description" | "draft" | "storyboard" | "act" | "selects" | "cut"; name?: string; tab?: LibraryTab }
   | { type: "search"; query: string; library?: boolean; kind?: LibraryKind }
   | { type: "camera"; x?: number; y?: number; zoom?: number }
   | { type: "preview"; asset: string }

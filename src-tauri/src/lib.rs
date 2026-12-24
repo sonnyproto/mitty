@@ -19,6 +19,7 @@ mod models;
 mod native_playback;
 mod pty;
 mod sequence;
+mod storyboard;
 mod subtitles;
 mod trash;
 mod watcher;
@@ -86,6 +87,9 @@ pub fn run() {
             desktop::documents::project_memory,
             desktop::documents::get_act_draft,
             desktop::documents::save_act_draft,
+            desktop::documents::get_storyboard,
+            desktop::documents::save_storyboard,
+            desktop::documents::prepare_storyboard_reference,
             desktop::assets::save_asset_srt,
             desktop::assets::archive_asset_to_act,
             desktop::assets::import_media_files,

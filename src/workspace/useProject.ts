@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { ProjectMemory } from "../memory";
-import type { WindowAction } from "../control";
+import { saving, type WindowAction } from "../control";
+import { ProjectStoryboards } from "./storyboardSession";
 import type { Asset, PipelineStats, ProjectSnapshot, ProjectStructure } from "../types";
 import { receiveAsset } from "./assets";
 
@@ -11,7 +12,7 @@ export interface WorkspaceControl {
   reloadDraft: () => void;
 }
 
-type Session = ProjectSnapshot & { memory: ProjectMemory; created: boolean };
+type Session = ProjectSnapshot & { memory: ProjectMemory; storyboards: ProjectStoryboards; created: boolean };
 export type Project = NonNullable<ReturnType<typeof useProject>["project"]>;
 
 // Keep one subscription across navigation. A fresh memory store identifies
@@ -20,6 +21,7 @@ export function useProject() {
   const workspace = useRef<WorkspaceControl>(null);
   const [session, setSession] = useState<Session | null>(null);
   const memory = session?.memory;
+  const storyboards = session?.storyboards;
   const current = useRef(memory);
   useLayoutEffect(() => { current.current = memory; }, [memory]);
   const isCurrent = useCallback(() => !!memory && current.current === memory, [memory]);
@@ -33,6 +35,19 @@ export function useProject() {
   const applySnapshot = useCallback((snapshot: ProjectSnapshot) => {
     if (snapshot.projectRoot === memory?.root) patch(memory, () => snapshot);
   }, [patch, memory]);
+
+  useEffect(() => {
+    if (!storyboards) return;
+    let active = true;
+    const changed = api.onStoryboardChanged(root => {
+      if (active && current.current?.root === root) storyboards.refresh();
+    });
+    void changed.then(() => { if (active) storyboards.refresh(); });
+    return () => {
+      active = false;
+      void changed.then(unlisten => unlisten());
+    };
+  }, [storyboards]);
 
   useEffect(() => {
     let active = true;
@@ -69,7 +84,13 @@ export function useProject() {
     workspace,
     project: session && { ...session, setAssets, setStructure, applySnapshot, isCurrent },
     open: (snapshot: ProjectSnapshot, created: boolean) =>
-      setSession({ ...snapshot, created, memory: new ProjectMemory(snapshot.projectRoot) }),
+      setSession({
+        ...snapshot, created, memory: new ProjectMemory(snapshot.projectRoot),
+        storyboards: new ProjectStoryboards({
+          getStoryboard: api.getStoryboard,
+          saveStoryboard: (...args) => saving(api.saveStoryboard(...args)),
+        }),
+      }),
     close: () => setSession(null),
   };
 }

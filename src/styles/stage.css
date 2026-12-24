@@ -16,3 +16,18 @@
   border-radius: var(--radius-sheet);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
+
+.storyboard-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.storyboard-page > .memory-issue {
+  max-height: 50%;
+  overflow: auto;
+}
+.storyboard-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}

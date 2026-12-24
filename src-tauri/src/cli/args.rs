@@ -87,6 +87,9 @@ pub enum Action {
     /// Read/write the act's draft.md as UTF-8.
     #[command(subcommand)]
     Draft(DocumentAction),
+    /// Read and edit ordered shots or prepare a temporary annotated reference.
+    #[command(subcommand)]
+    Storyboard(StoryboardAction),
     /// Read, save, auto-time or clear a clip's sidecar subtitles.
     #[command(subcommand)]
     Srt(SrtAction),
@@ -298,6 +301,23 @@ pub enum DocumentAction {
 }
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
+pub enum StoryboardAction {
+    /// Read the shot list and its revision.
+    Get,
+    /// Replace the ordered JSON shot array.
+    Set(TextInput),
+    /// Flatten a saved frame and its marks to a temporary full-resolution PNG.
+    Prepare {
+        shot_id: String,
+        #[arg(long, value_enum, default_value = "start")]
+        frame: crate::storyboard::Frame,
+        /// Require the revision returned by storyboard get.
+        #[arg(long)]
+        expect: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 pub enum DescriptionAction {
     /// Preview episodes, or acts in playback order with -e EP. Never reads drafts.
     List {
@@ -358,6 +378,7 @@ pub enum View {
     Bible,
     Description,
     Draft,
+    Storyboard,
     Selects,
     Act,
     Cut,
