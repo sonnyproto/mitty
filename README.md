@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#why-mitty">Why Mitty?</a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="docs/Desktop.md">Desktop guide</a> &nbsp;·&nbsp;
   <a href="docs/CLI.md">CLI guide</a> &nbsp;·&nbsp;
   <a href="#contributing">Contributing</a> &nbsp;·&nbsp;
@@ -29,13 +30,27 @@ Filmmaking takes that same devotion to craft. Sometimes it means moving a cut by
 
 *For everyone with the passion to dream up a film and the resilience to finish it.*
 
-## From takes to an episode
+## Features
 
-Bring footage from your preferred generator or camera. Each act has its own script and takes. Keep character artwork, voices, and location references together across episodes.
+### Plan each shot
 
-- **Compare takes.** Hover for a silent preview and collect the strongest versions in **Selects**. Keep alternate takes on disk for later.
-- **Edit the episode.** Trim picture and dialogue independently and add a voiceover on a second audio track.
-- **Render locally.** Mitty plays the original videos while you edit and exports the episode as a 1080p MP4 at 24 fps.
+Arrange frames on the **Storyboard** canvas, draw motion paths, and write camera directions beside each image. Set shot durations and play the sequence to check the pacing. Moving frames around the canvas leaves the playback order intact.
+
+### Compare takes
+
+Import footage from a camera or video generator. Hover for a silent preview and collect your picks in **Selects**. Share character artwork, voices, and location references across episodes.
+
+### Edit picture, sound, and subtitles
+
+In **Act cut**, trim picture and dialogue independently, layer a voiceover on the second audio track, and time subtitles against the waveform. Preview each line over the original footage as you edit.
+
+[![Arnold Buckley delivers a televised address in Age of Cats. Mitty’s Act cut shows the subtitled preview above the caption, video, and audio tracks.](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
+
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Act cut with subtitles</sub></p>
+
+### Assemble and export
+
+Arrange acts in **Episode cut** and render a 1080p MP4 at 24 fps locally. Burn subtitles into the picture or export them as a separate SRT file.
 
 ## Quick start
 
