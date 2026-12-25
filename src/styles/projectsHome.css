@@ -43,9 +43,10 @@
   margin-bottom: 8px;
 }
 
-.mitty-logo-svg {
+.mitty-logo {
   display: block;
   flex-shrink: 0;
+  margin: -3px;
 }
 
 .mitty-brand-word {

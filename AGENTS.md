@@ -1,6 +1,7 @@
 # Mitty working memory
 
 - Mitty is open source. Keep its UI copy, documentation and working memory in English. Creative project notes may use the project's own language.
+- The Projects header and README share `src-tauri/icons/icon.png`, the blue line drawing of a traveler stepping over a peak. The macOS and Windows bundles use the matching `icon.icns` and `icon.ico`. On macOS, launch the rebuilt `Mitty.app` to check the Dock icon. The standalone CLI can start a desktop process without the app bundle identity.
 - Read [Engine architecture](docs/Architecture.md) before changing editing, playback, project data or export. Rust owns persistent domain rules and derived editorial decisions. Keep an object's state, operations and invariants together. Share them across desktop, CLI, agent commands and export. Keep the timeline crate independent of Tauri, the filesystem and UI types.
 - React owns interaction, accessibility, layout and immediate visual feedback. Send edit intent in timeline units. Reuse the Rust rule for previews and commits. Bound outstanding preview work, discard stale replies and never write history on preview or cancellation. Keep IPC out of playback frame and audio sample loops.
 - Keep authored data separate from derived views. Recompute projections from the owning objects. Do not persist UI caches in project files. Test old projects, headless edits and desktop parity when changing domain behavior. Prefer measurable improvements to correctness or latency over language percentages.

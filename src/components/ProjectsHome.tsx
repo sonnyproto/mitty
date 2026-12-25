@@ -21,6 +21,7 @@ interface ProjectsHomeProps {
 }
 
 const LOCATION_KEY = "mitty:last-location";
+const appIconUrl = new URL("../../src-tauri/icons/icon.png", import.meta.url).href;
 
 function joinDir(base: string, child: string): string {
   const sep = base.includes("\\") ? "\\" : "/";
@@ -124,30 +125,15 @@ export function ProjectsHome({
           <div className="projects-header">
             <div>
               <div className="mitty-brand">
-                <svg
-                  className="mitty-logo-svg"
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
+                <img
+                  className="mitty-logo"
+                  src={appIconUrl}
+                  width="28"
+                  height="28"
+                  alt=""
                   aria-hidden="true"
-                >
-                  <rect
-                    x="1"
-                    y="1"
-                    width="22"
-                    height="22"
-                    rx="6"
-                    fill="#0B57D0"
-                  />
-                  <path
-                    d="M7 16.5V7.8L12 13L17 7.8V16.5"
-                    stroke="#FFFFFF"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                  draggable={false}
+                />
                 <span className="mitty-brand-word">Mitty</span>
               </div>
               <h1 className="projects-title">Projects</h1>
