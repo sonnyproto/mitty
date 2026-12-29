@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Check, ChevronDown, Clapperboard, Plus, X } from "lucide-react";
 import { useBackdropClose } from "../backdropClose";
 import { useEditing } from "../control";
+import { useProjectActive } from "../workspace/ProjectScope";
 import { folderLabel } from "../storyTree";
 import type { EpisodeInfo } from "../types";
 import { StoryNameField } from "./EpisodeTree";
@@ -17,15 +18,17 @@ interface Props {
 }
 
 export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose, create }: Props) {
+  const foreground = useProjectActive();
   const [mode, setMode] = useState<"switch" | "create" | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const open = mode !== null;
   const label = active ? folderLabel("episode", active.id) : "Choose episode";
   useEditing(open);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!foreground || !open) return;
     const panel = dialog.current!;
     const button = trigger.current;
     panel.showModal();
@@ -34,14 +37,12 @@ export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose
       panel.close();
       button?.focus({ preventScroll: true });
     };
-  }, [open]);
+  }, [foreground, open]);
 
   // Release the modal editing guard before the app flushes outstanding saves.
   const close = () => flushSync(() => setMode(null));
   const backdrop = useBackdropClose(close);
 
-  // Clips and groups are the whole structure until a second episode exists.
-  if (episodes.length < 2) return <div className="sb-current-project is-static" title={projectRoot}><strong>{project}</strong></div>;
   return <>
     <button type="button" className="sb-current-project" ref={trigger}
       title={`Switch episode · ${projectRoot}`} aria-label={`Switch episode · ${project} · ${label}`}
@@ -50,14 +51,14 @@ export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose
       <span>{label}</span>
       <ChevronDown size={17} aria-hidden />
     </button>
-    {open && <dialog className="episode-switcher" ref={dialog} aria-labelledby="episode-switch-title"
+    {open && <dialog className="episode-switcher" ref={dialog} aria-labelledby={titleId}
       onCancel={e => { e.preventDefault(); close(); }}
       {...backdrop}
       onKeyDown={e => e.stopPropagation()}>
       <div className="episode-switch-content">
         <header>
           <div>
-            <h2 id="episode-switch-title">{mode === "create" ? "New episode" : "Switch episode"}</h2>
+            <h2 id={titleId}>{mode === "create" ? "New episode" : "Switch episode"}</h2>
             <div className="episode-project" title={projectRoot}>{project}</div>
           </div>
           <button type="button" className="tb-btn tb-icon" aria-label="Close" title="Close (Esc)" onClick={close}>

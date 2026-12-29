@@ -13,13 +13,13 @@ async fn run<T: Send + 'static>(
     root: String,
     task: impl FnOnce(Arc<ProjectRuntime>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let rt = state.active_at(&root)?;
+    let rt = state.project(&root)?;
     let worker = rt.clone();
     let result = tauri::async_runtime::spawn_blocking(move || task(worker))
         .await
         .map_err(|e| e.to_string())??;
-    if !state.is_current(&rt) {
-        return Err("active project changed".into());
+    if !state.is_open(&rt) {
+        return Err("project session changed".into());
     }
     Ok(result)
 }

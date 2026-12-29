@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, Plus, Tags, X } from "lucide-react";
-import { useEditing } from "../control";
+import { useProjectDialog } from "./useProjectDialog";
 import { imageTagOptions, readTagRows, sameTags, type ImageTag } from "../imageTags";
 import type { Asset, AssetTags } from "../types";
 
@@ -61,7 +61,7 @@ export function ImageTagEditor({ image, assets, save, close, pool = false }: {
   close: () => void;
   pool?: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useProjectDialog();
   const id = useId();
   const suggestions = useMemo(() => imageTagOptions(assets, pool), [assets, pool]);
   const [rows, setRows] = useState(() => {
@@ -73,12 +73,6 @@ export function ImageTagEditor({ image, assets, save, close, pool = false }: {
   const [error, setError] = useState("");
   const draft = readTagRows(rows);
   const unchanged = draft.tags && sameTags(image.tags, draft.tags);
-  useEditing(true);
-  useLayoutEffect(() => {
-    const panel = dialog.current!;
-    panel.showModal();
-    return () => panel.close();
-  }, []);
 
   function update(index: number, field: "key" | "value", text: string) {
     setError("");

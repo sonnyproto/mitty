@@ -23,22 +23,25 @@ test("history shortcuts accept a single primary modifier and reserve Ctrl+Y for 
 
 test("leave shortcuts to editors, xterm, dialogs and IME, and skip key repeats", t => {
   globalThis.Element = class { closest() { return this.editor; } };
-  globalThis.document = { body: {}, querySelector: () => null };
-  t.after(() => { delete globalThis.document; delete globalThis.Element; });
+  t.after(() => { delete globalThis.Element; });
+  const workspace = { inert: false, querySelector: () => null };
+  const background = { inert: true, querySelector: () => ({}) };
   const target = new Element();
-  assert.equal(blocksPageShortcut({ target }), false);
+  assert.equal(blocksPageShortcut({ target }, background), true);
+  assert.equal(blocksPageShortcut({ target }, workspace), false);
   for (const flag of ["repeat", "defaultPrevented", "isComposing"]) {
-    assert.equal(blocksPageShortcut({ target, [flag]: true }), true);
+    assert.equal(blocksPageShortcut({ target, [flag]: true }, workspace), true);
   }
-  assert.equal(blocksPageShortcut({ target, keyCode: 229 }), true);
+  assert.equal(blocksPageShortcut({ target, repeat: true }, workspace, true), false);
+  assert.equal(blocksPageShortcut({ target, keyCode: 229 }, workspace), true);
   target.editor = true;
-  assert.equal(blocksPageShortcut({ target }), true);
+  assert.equal(blocksPageShortcut({ target }, workspace), true);
   target.editor = false;
-  document.body.inert = true;
-  assert.equal(blocksPageShortcut({ target }), true);
-  document.body.inert = false;
-  document.querySelector = () => ({});
-  assert.equal(blocksPageShortcut({ target }), true);
+  workspace.inert = true;
+  assert.equal(blocksPageShortcut({ target }, workspace), true);
+  workspace.inert = false;
+  workspace.querySelector = () => ({});
+  assert.equal(blocksPageShortcut({ target }, workspace), true);
 });
 
 test("coalesce contiguous typing, preserve selections, and invalidate redo on a new edit", () => {

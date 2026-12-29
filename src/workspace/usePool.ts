@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LIBRARY_CAMERA } from "./useNavigation";
-import { api } from "../api";
-import { inPool, poolLayout, type PoolFilter, type PoolPatch, type PoolRow, type PoolSort } from "../pool";
+import { useProjectScope } from "./ProjectScope";
+import { inPool, poolCounts, poolLayout, poolRowsFor, type PoolFilter, type PoolPatch, type PoolRow, type PoolSort } from "../pool";
 import type { Asset } from "../types";
 import type { Navigation } from "./useNavigation";
 import type { Project } from "./useProject";
@@ -9,44 +9,65 @@ import type { Project } from "./useProject";
 const EMPTY: PoolRow[] = [];
 
 export function usePool({ assets, isCurrent, projectRoot }: Project,
-    { nav, activeEpisode, search, imageTag, setSelectedId, setCamera }: Navigation,
+    { nav, activeEpisode: ep, search, imageTag, setSelectedId, setCamera }: Navigation,
     report: (error: string | null) => void) {
+  const { api } = useProjectScope();
   const open = nav.kind === "pool";
-  const enabled = open || nav.kind === "cut" || nav.kind === "act";
-  const ep = enabled ? activeEpisode : null;
   const id = ep?.id;
-  const poolAssets = useMemo(() => ep ? assets.filter(a => inPool(ep, a.relPath)) : [], [ep, assets]);
-  const members = useMemo(() => JSON.stringify(poolAssets.map(a => a.id)), [poolAssets]);
+  const clip = "act" in nav ? nav.act : undefined;
+  const episodeAssets = useMemo(() => ep ? assets.filter(a => inPool(ep, a.relPath)) : [], [ep, assets]);
+  const members = useMemo(() => JSON.stringify([ep?.acts, episodeAssets.map(a => a.id)]), [ep, episodeAssets]);
   const [snapshot, setSnapshot] = useState<{ id: string; rows: PoolRow[] }>();
-  const rows = snapshot?.id === id && snapshot ? snapshot.rows : EMPTY;
+  const episodeRows = snapshot && snapshot.id === id ? snapshot.rows : EMPTY;
+  const counts = useMemo(() => poolCounts(episodeRows), [episodeRows]);
+  const rows = useMemo(() => poolRowsFor(episodeRows, nav, id), [episodeRows, nav, id]);
   const byId = useMemo(() => new Map(rows.map(row => [row.assetId, row])), [rows]);
+  const poolAssets = useMemo(() => byId.size ? episodeAssets.filter(a => byId.has(a.id)) : [], [episodeAssets, byId]);
   const latest = useRef(0);
-  const read = useCallback(async () => {
-    if (!id || !isCurrent()) return;
-    const token = ++latest.current;
-    try {
-      const result = await api.poolList(id);
-      if (token === latest.current && isCurrent()) setSnapshot({ id, rows: result });
-    } catch (err) {
-      if (token === latest.current && isCurrent()) report(String(err));
-    }
-  }, [id, isCurrent, report]);
+  const activeId = useRef<string | undefined>(id);
+  useLayoutEffect(() => {
+    activeId.current = id;
+    return () => { activeId.current = undefined; latest.current++; };
+  }, [id]);
 
+  // Subscribe once per episode. Clip switches use the same snapshot, while
+  // imports and cut/storyboard edits can change both membership and usage.
+  const refresh = useRef<() => void>(() => {});
+  const read = useCallback(() => refresh.current(), []);
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    const refresh = () => { if (alive) void read(); };
-    const listeners = [api.onPoolChanged(changed => { if (changed === id) refresh(); })];
-    if (open) listeners.push(api.onCutChanged(refresh), api.onStoryboardChanged(root => {
-      if (root === projectRoot) refresh();
-    }));
-    void Promise.all(listeners).then(refresh);
+    let ready = false;
+    let timer = 0;
+    const load = async () => {
+      if (!alive || !isCurrent() || activeId.current !== id) return;
+      const token = ++latest.current;
+      try {
+        const result = await api.poolList(id);
+        if (alive && token === latest.current && isCurrent()) setSnapshot({ id, rows: result });
+      } catch (err) {
+        if (alive && token === latest.current && isCurrent()) report(String(err));
+      }
+    };
+    const schedule = () => {
+      if (!alive || !ready) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(load, 80);
+    };
+    refresh.current = schedule;
+    const listeners = [
+      api.onPoolChanged(changed => { if (changed === id) schedule(); }),
+      api.onCutChanged(schedule),
+      api.onStoryboardChanged(root => { if (root === projectRoot) schedule(); }),
+    ];
+    void Promise.all(listeners).then(() => { ready = true; void load(); });
     return () => {
       alive = false;
-      latest.current++;
+      window.clearTimeout(timer);
       for (const listener of listeners) void listener.then(stop => stop());
     };
-  }, [id, read, open, projectRoot, members, ep]);
+  }, [api, id, isCurrent, projectRoot, report]);
+  useEffect(read, [read, members]);
 
   const [active, setActive] = useState<Record<number, string>>({});
   const [filter, setFilter] = useState<PoolFilter>("all");
@@ -58,7 +79,7 @@ export function usePool({ assets, isCurrent, projectRoot }: Project,
     setFilter("all");
     setKind("all");
     setActive({});
-  }, [id]);
+  }, [id, clip]);
   useLayoutEffect(() => {
     const parent = controls.current?.parentElement;
     if (!open || !parent) return;
@@ -73,8 +94,8 @@ export function usePool({ assets, isCurrent, projectRoot }: Project,
     if (!open) return;
     setCamera(LIBRARY_CAMERA);
     setSelectedId(null);
-  }, [open, filter, sort, kind, imageTag, search, setCamera, setSelectedId]);
-  const layout = useMemo(() => poolLayout({ rows: open ? rows : EMPTY, assets: poolAssets, active },
+  }, [open, id, clip, filter, sort, kind, imageTag, search, setCamera, setSelectedId]);
+  const layout = useMemo(() => poolLayout({ rows: open ? rows : EMPTY, assets: open ? poolAssets : [], active },
     columns, filter, search, imageTag, kind, sort),
     [open, poolAssets, rows, active, columns, filter, search, imageTag, kind, sort]);
   const setVersion = useCallback((group: number, assetId: string) => {
@@ -82,13 +103,13 @@ export function usePool({ assets, isCurrent, projectRoot }: Project,
     setSelectedId(assetId);
   }, [setSelectedId]);
   const save = useCallback(async (assetId: string, patch: PoolPatch) => {
-    if (!id || !isCurrent()) throw new Error("The episode changed. Reopen the pool.");
-    const token = ++latest.current;
+    if (!id || !open || nav.episodeId !== id || !isCurrent()) throw new Error("The episode changed. Reopen the pool.");
+    const token = activeId.current === id ? ++latest.current : null;
     const result = await api.poolEdit(id, assetId, patch);
     if (isCurrent() && latest.current === token) setSnapshot({ id, rows: result });
-    return result;
-  }, [id, isCurrent]);
+    return poolRowsFor(result, nav, id);
+  }, [api, id, nav, open, isCurrent]);
   const filtered = !!(search.trim() || imageTag || filter !== "all" || kind !== "all");
   return { rows, byId, assets: poolAssets, open, active, setVersion, save, filter, setFilter, filtered,
-    kind, setKind, sort, setSort, controls, ...layout, read, loading: open && snapshot?.id !== id };
+    kind, setKind, sort, setSort, controls, ...layout, ...counts, read, loading: open && snapshot?.id !== id };
 }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
-import { saving } from "../control";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { useVideoPreview } from "../components/VideoPreview";
 import type { Asset, Camera } from "../types";
 import type { Project } from "../workspace/useProject";
@@ -25,6 +24,7 @@ interface Props {
 
 export default function IdeasPage({ project, board, navigation, browse, closeBrowser, cameras,
   busy, locked, setBusy, setGesture }: Props) {
+  const { api, saving } = useProjectScope();
   const { ideas, ideaAssets } = project;
   const stage = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Asset | null>(null);

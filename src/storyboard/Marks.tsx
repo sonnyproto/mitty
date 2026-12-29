@@ -4,8 +4,9 @@ import {
 } from "react";
 import { ArrowUpRight, Brush as Paintbrush, Check, Copy, Eraser, FileImage, LoaderCircle, MousePointer2,
   Redo2, Trash2, Undo2, X } from "lucide-react";
-import { api } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { useEditing } from "../control";
+import { useProjectDialog } from "../components/useProjectDialog";
 import type { EpisodeInfo, StoryboardFrame, StoryboardMark, StoryboardShot } from "../types";
 import type { StoryboardSession } from "../workspace/storyboardSession";
 import { appendPoint, DEFAULT_WIDTH, framePath, hitLine, imagePoint, INK_WIDTH, inkLines } from "./ink";
@@ -36,16 +37,10 @@ export function DrawingProvider({ session, children }: { session: StoryboardSess
 }
 
 function ReferenceNotice({ path, error, close }: Notice & { close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useProjectDialog();
   const input = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
   const [manual, setManual] = useState(false);
-  useEditing(true);
-  useLayoutEffect(() => {
-    const panel = ref.current!;
-    panel.showModal();
-    return () => panel.close();
-  }, []);
   async function copy() {
     if (!path) return;
     input.current?.select();
@@ -90,6 +85,7 @@ const tools = [
 ] as const;
 
 export function DrawingTools({ brush, onChange, shot, frame, episode, act }: ToolsProps) {
+  const { api } = useProjectScope();
   const ink = useContext(InkContext);
   const [preparing, setPreparing] = useState(false);
   useEditing(preparing);
@@ -181,6 +177,7 @@ interface Gesture {
 }
 
 export function DrawingLayer({ shot, frame, brush, aspect }: LayerProps) {
+  const foreground = useProjectActive();
   const ink = useContext(InkContext);
   const svg = useRef<SVGSVGElement>(null);
   const active = useRef<Gesture | null>(null);
@@ -214,6 +211,7 @@ export function DrawingLayer({ shot, frame, brush, aspect }: LayerProps) {
   useLayoutEffect(() => { cancel(); }, [marks, brush?.tool, shot.id, frame, shot.imagePath, shot.endImagePath]);
   useLayoutEffect(() => {
     if (!draft) return;
+    if (!foreground) { cancel(); return; }
     function escape(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -226,7 +224,7 @@ export function DrawingLayer({ shot, frame, brush, aspect }: LayerProps) {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
     };
-  }, [!!draft]);
+  }, [foreground, !!draft]);
 
   function sample(e: PointerEvent<SVGSVGElement>) {
     const g = active.current;

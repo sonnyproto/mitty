@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { blocksPageShortcut, historyShortcut, modalOpen, type HistoryDirection } from "./historyShortcuts";
 import { useNativeHistory } from "./useNativeHistory";
+import { useProjectActive, useProjectScope } from "./ProjectScope";
 
 export interface PageHistory {
   canUndo: boolean;
@@ -51,25 +52,29 @@ export function usePageHistory(history: Slot, embeddedProfile = false) {
 }
 
 export function useHistoryControls() {
+  const scope = useProjectScope();
+  const active = useProjectActive();
   const { page, profile } = useContext(ActiveHistory);
   const { native, composing } = useNativeHistory();
-  const documentFocused = !!document.activeElement?.matches("textarea[data-history-field]");
+  const documentFocused = active && !!document.activeElement?.matches("textarea[data-history-field]") &&
+    scope.element.contains(document.activeElement);
   const history = documentFocused ? profile ?? page : native ?? page;
 
   useLayoutEffect(() => {
+    if (!active) return;
     const keydown = (event: KeyboardEvent) => {
       const direction = historyShortcut(event);
       if (!direction || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
       const target = event.target instanceof Element ? event.target : document.activeElement;
       const field = target?.matches("textarea[data-history-field]");
       // Leave ordinary text controls, xterm and dialogs to their own key handlers.
-      if (field ? modalOpen() : blocksPageShortcut(event, true)) return;
+      if (field ? modalOpen(scope.element) : blocksPageShortcut(event, scope.element, true)) return;
       event.preventDefault();
       if (!event.repeat) (field ? profile ?? page : page)?.shortcut?.(direction);
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [page, profile, composing]);
+  }, [active, scope, page, profile, composing]);
 
   return composing ? null : history;
 }

@@ -33,7 +33,12 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(desktop::menu::build)
+        .on_menu_event(desktop::menu::handle);
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .manage(bridge::Replies::default())
@@ -57,13 +62,15 @@ pub fn run() {
         })
         .register_uri_scheme_protocol("mitty", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();
-            desktop::protocol::serve_media(state.current_runtime(), request)
+            desktop::protocol::serve_media(&state, request)
         })
         .invoke_handler(tauri::generate_handler![
             desktop::projects::get_default_location,
+            desktop::projects::canonical_project_root,
             desktop::projects::create_new_project,
             desktop::projects::open_project,
             desktop::projects::close_project,
+            desktop::terminal::project_activity,
             desktop::asset_files::asset_file_path,
             desktop::asset_files::reveal_asset,
             desktop::asset_files::open_asset_with,
@@ -80,6 +87,7 @@ pub fn run() {
             desktop::projects::location_tags,
             desktop::projects::order_acts,
             desktop::clips::clip_outline,
+            desktop::clips::set_clip_archived,
             desktop::clips::group_clips,
             desktop::clips::ungroup_clip,
             desktop::cuts::get_cut,
@@ -124,7 +132,7 @@ pub fn run() {
         .expect("error while building Mitty")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                let _ = app.state::<AppState>().close();
+                let _ = app.state::<AppState>().close_all();
                 bridge::cleanup(app);
             }
         });

@@ -38,7 +38,7 @@ Arrange frames on the **Storyboard** canvas, draw motion paths, and write camera
 
 ### Compare takes
 
-Collect footage in the **Generation Pool**. Give each take a title, stack versions and reuse a favorite across clips. Share character artwork, voices, and location references across episodes.
+Each clip has its own **Generation Pool**. Give each take a title, stack versions and mark favorites. Share character artwork, voices, and location references across episodes.
 
 ### Edit picture, sound, and subtitles
 
@@ -66,8 +66,8 @@ pnpm tauri dev
 ### Make your first cut
 
 1. Click **New Project**, enter a name and location, then click **Create**.
-2. Open **Generation Pool**, click **Import** and choose a video.
-3. Choose **Clip 01** under **Add to**, then click **+** on the take to append it to the timeline.
+2. Under **Clip 01**, open **Generation Pool**, click **Import** and choose a video.
+3. Click **+** on the take to append it to the clip’s timeline.
 4. Open **Timeline** under **Clip 01** and press <kbd>Space</kbd> to preview. Choose **Export clip** to save the MP4.
 
 [Desktop guide](docs/Desktop.md) · [Keyboard shortcuts](docs/Desktop.md#keyboard-shortcuts) · [Project folder layout](docs/Desktop.md#project-folder-layout)
@@ -87,8 +87,8 @@ Run `pnpm cli:install` in the repository and add `~/.local/bin` to your `PATH`. 
 ```sh
 mitty init first-cut
 cd first-cut
-mitty import ../take.mp4 -e ep-01
-mitty cut append episodes/ep-01/generations/take.mp4 -c act-01
+mitty import ../take.mp4 -c act-01
+mitty cut append episodes/ep-01/acts/act-01/generations/take.mp4 -c act-01
 mitty cut export ../clip.mp4 -c act-01
 ```
 

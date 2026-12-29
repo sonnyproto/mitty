@@ -7,11 +7,12 @@ import { Sparkles, ArrowLeft, RefreshCw } from "lucide-react";
 import { libraryCounts, type LibraryControl } from "../library";
 import type { ClipTree } from "../clipOutline";
 import { LibraryBrowser } from "./LibraryBrowser";
-import type { BucketKind, EpisodeInfo, ProjectSection, ProjectStructure } from "../types";
+import type { Asset, BucketKind, EpisodeInfo, ProjectSection, ProjectStructure } from "../types";
 
 interface SidebarProps extends Omit<EpisodeTreeProps, "episode" | "episodes" | "clips" | "onCreateBucket" | "onRenameBucket"> {
   activeEpisode: EpisodeInfo | null;
   clips: ClipTree | null;
+  assets: Asset[];
   onSwitchEpisode: (episode: EpisodeInfo) => void;
   projectRoot: string;
   section: ProjectSection | null;
@@ -27,9 +28,6 @@ interface SidebarProps extends Omit<EpisodeTreeProps, "episode" | "episodes" | "
   onRenameBucket: (kind: BucketKind, oldName: string, newName: string, parent?: EpisodeInfo) => void;
 }
 
-const isMac =
-  typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
-
 export function Sidebar({
   projectRoot,
   activeEpisode,
@@ -40,9 +38,10 @@ export function Sidebar({
   memory,
   onMemoryRename,
   structure,
-  clips,
+  clips, poolCounts, unassignedCount,
   onGroup,
   onUngroup,
+  onSetArchived,
   assets,
   actTab,
   expanded,
@@ -67,12 +66,6 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
-      {isMac ? (
-        <div className="sb-drag-spacer" data-tauri-drag-region />
-      ) : (
-        <div className="sb-win-spacer" />
-      )}
-
       <div className="sb-workspace-head">
         <div className="sb-project-line">
           <button type="button" className="sb-back-btn" onClick={onBackToProjects} title="Back to Projects">
@@ -83,8 +76,10 @@ export function Sidebar({
             <RefreshCw size={15} aria-hidden />
           </button>
         </div>
-        <EpisodeSwitcher project={folderName} projectRoot={projectRoot} active={activeEpisode}
-          episodes={structure.episodes} choose={onSwitchEpisode} create={name => onCreateBucket("episode", name)} />
+        {structure.episodes.length > 1 && (
+          <EpisodeSwitcher project={folderName} projectRoot={projectRoot} active={activeEpisode}
+            episodes={structure.episodes} choose={onSwitchEpisode} create={name => onCreateBucket("episode", name)} />
+        )}
       </div>
 
       {section === "ideas" ? ideasSidebar : <LibraryBrowser projectRoot={projectRoot} control={libraryRef} structure={structure} counts={counts} nav={nav}
@@ -96,7 +91,9 @@ export function Sidebar({
             clips={clips}
             onGroup={onGroup}
             onUngroup={onUngroup}
-            assets={assets}
+            onSetArchived={onSetArchived}
+            poolCounts={poolCounts}
+            unassignedCount={unassignedCount}
             nav={nav}
             actTab={actTab}
             expanded={expanded}

@@ -271,25 +271,26 @@ test("a new board branch drops global redo while an unrelated frame retains its 
 
 test("Delete and Backspace stay with fields, dialogs, the terminal and other panes", t => {
   globalThis.Element = class { closest(selector) { return this.match && selector.includes(this.match); } };
-  globalThis.document = { body: new Element(), querySelector: () => null };
+  globalThis.document = { body: new Element() };
+  const workspace = { querySelector: () => null };
   t.after(() => { delete globalThis.document; delete globalThis.Element; });
   const target = new Element();
   const board = { contains: el => el === target };
   for (const key of ["Delete", "Backspace"]) {
     const event = { key, target };
-    assert.equal(removeShotShortcut(event, board), true);
-    assert.equal(removeShotShortcut({ key, target: document.body }, board), true);
-    assert.equal(removeShotShortcut({ key, target: new Element() }, board), false);
+    assert.equal(removeShotShortcut(event, board, workspace), true);
+    assert.equal(removeShotShortcut({ key, target: document.body }, board, workspace), true);
+    assert.equal(removeShotShortcut({ key, target: new Element() }, board, workspace), false);
     for (const flag of ["altKey", "ctrlKey", "metaKey", "shiftKey", "isComposing", "repeat", "defaultPrevented"]) {
-      assert.equal(removeShotShortcut({ ...event, [flag]: true }, board), false);
+      assert.equal(removeShotShortcut({ ...event, [flag]: true }, board, workspace), false);
     }
     for (const match of ["textarea", "input", "[contenteditable]", ".terminal-panel", "dialog"]) {
       target.match = match;
-      assert.equal(removeShotShortcut(event, board), false);
+      assert.equal(removeShotShortcut(event, board, workspace), false);
     }
     target.match = null;
-    document.querySelector = () => ({});
-    assert.equal(removeShotShortcut(event, board), false);
-    document.querySelector = () => null;
+    workspace.querySelector = () => ({});
+    assert.equal(removeShotShortcut(event, board, workspace), false);
+    workspace.querySelector = () => null;
   }
 });

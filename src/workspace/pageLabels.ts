@@ -12,7 +12,9 @@ export function pageLabels({ nav, single, activeEpisode, actTab, libraryTab }: N
   }
   const epPrefix = "episodeId" in nav && !single
     ? `${folderLabel("episode", nav.episodeId)} / ` : "";
-  if (nav.kind === "pool") return { breadcrumb: epPrefix + "Generation Pool", emptyHint: "Import images, video or audio." };
+  if (nav.kind === "pool") return nav.act
+    ? { breadcrumb: epPrefix + folderLabel("act", nav.act) + " / Generation Pool", emptyHint: "Import images, video or audio." }
+    : { breadcrumb: epPrefix + "Unassigned", emptyHint: "All generations have a clip." };
   if (nav.kind === "description") {
     const act = nav.act ? `${folderLabel("act", nav.act)} / ` : "";
     return { breadcrumb: `${epPrefix}${act}Description`, emptyHint: "" };

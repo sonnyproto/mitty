@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import type { RefObject } from "react";
-import { editing, type TerminalControl, type WindowAction } from "../control";
+import { homeActivity, type TerminalControl, type WindowAction } from "../control";
 import { profileOwner } from "../library";
 import { LIBRARY_TAB_INSET } from "../libraryCanvas";
 import { folderKey } from "../storyTree";
@@ -13,20 +13,19 @@ export function homeState(error: string | null) {
   return {
     projectRoot: null, nav: null, tree: [], characterTab: "all", locationTab: "all", propTab: "all",
     actTab: "generations", target: "act-01", search: "", camera: INITIAL_CAMERA, selectedId: null,
-    busy: editing(), assets: [], voices: [], preview: null, video: null, library: null, memory: null,
+    busy: homeActivity.editing(), assets: [], voices: [], preview: null, video: null, library: null, memory: null,
     storyboard: null, transport: null, terminal: { visible: false, activeTab: null, tabs: [] }, terminalReady: false, error,
   };
 }
 
 export function workspaceCommands(
-  { projectRoot, structure, assets, stats, memory, ideas, storyboards, setStructure, isCurrent }: Project,
+  { projectRoot, structure, assets, editing, memory, ideas, storyboards, setStructure, isCurrent }: Project,
   { nav, reconcile, actTab, libraryTab, activeEpisode, activeEpisodeId, setActiveEpisodeId, entry, expanded,
     archiveTargetAct, setArchiveTargetAct, selectedId, setSelectedId, search, setSearch, camera, setCamera,
     documentKey, libraryCanvasPath, section, ideaBoardId, libraryRef, transportRef, reflectRename, handleNavigate,
     openSection, handleExpand, actAtPlayhead }: Navigation,
   { canvasRef, scopedAssets, boardVoices }: Media,
   terminalRef: RefObject<TerminalControl>,
-  handleBackToProjects: () => Promise<void>,
   errorBanner: string | null,
   setErrorBanner: (message: string | null) => void,
 ) {
@@ -78,13 +77,12 @@ export function workspaceCommands(
         if (cmd.structure) setStructure(cmd.structure);
         if (cmd.rename) reflectRename(cmd.rename);
         // The clip on screen can be ungrouped or deleted from the terminal.
-        else if (cmd.structure) reconcile({ projectRoot, structure: cmd.structure, assets, stats });
+        else if (cmd.structure) reconcile({ structure: cmd.structure, assets });
         if (cmd.structure || cmd.rename) storyboards.refresh();
         if (cmd.memory || cmd.structure) return memory.refresh();
       }
       return;
     }
-    if (cmd.type === "close") return handleBackToProjects();
     if (cmd.type === "search" && cmd.library) {
       return libraryRef.current?.search(cmd.query, cmd.kind ?? null);
     }
@@ -155,7 +153,13 @@ export function workspaceCommands(
         if (cmd.tab === "voices") throw new Error("voices are only available for characters");
         target = { kind: view, name };
       } else if (view === "pool") {
-        target = { kind: "pool", episodeId: ep.id };
+        if (name === "unassigned" && !cmd.act) {
+          target = { kind: "pool", episodeId: ep.id };
+        } else {
+          const act = cmd.act ?? name ?? (ep.id === activeEpisodeId ? actAtPlayhead(ep) : ep.acts[0]);
+          if (!ep.acts.includes(act)) throw new Error("unknown clip");
+          target = { kind: "pool", episodeId: ep.id, act };
+        }
       } else if (view === "generations") {
         target = { kind: "generations" };
       } else if (view === "description") {
@@ -189,6 +193,7 @@ export function workspaceCommands(
     if (cmd.type === "target") {
       const ep = cmd.episode ? structure.episodes.find(e => e.id === cmd.episode) : activeEpisode;
       if (!ep?.acts.includes(cmd.name)) throw new Error("unknown archive clip");
+      if (nav.kind === "pool" && nav.act) throw new Error("Use ui go pool -c CLIP to change the active clip.");
       if (ep.id !== activeEpisodeId && nav.kind !== "generations") {
         throw new Error("open Unsorted with 'ui go generations' before changing the target episode");
       }

@@ -150,11 +150,107 @@ fn usage_follows_saved_cuts_layers_and_both_frames_without_persisting_it() {
     assert_eq!(rows[1].used_in, ["Original", "act-01", "act-02"]);
     assert_eq!(rows[2].used_in, ["act-02"]);
     assert!(rows[3].used_in.is_empty());
+    assert_eq!(rows[0].clip_ids, ["act-01"]);
+    assert_eq!(rows[1].clip_ids, ["act-01", "act-02"]);
+    assert_eq!(rows[2].clip_ids, ["act-02"]);
+    assert!(rows[3].clip_ids.is_empty());
     let saved = manifest::hash_manifest_file(root);
+    let second = rt.pool_for_clip(None, Some("act-02"), None).unwrap();
+    assert_eq!(
+        second.iter().map(|row| row.number).collect::<Vec<_>>(),
+        [2, 3]
+    );
     fs::remove_file(storyboard).unwrap();
     fs::remove_file(dir.join("acts/act-01/cut.yaml")).unwrap();
     let rows = rt.pool(None, None).unwrap();
     assert_eq!(rows[1].used_in, ["Original"]);
     assert!(rows[2].used_in.is_empty());
+    assert!(rows.iter().all(|row| row.clip_ids.is_empty()));
+    assert!(rt
+        .pool_for_clip(None, Some("act-01"), None)
+        .unwrap()
+        .is_empty());
     assert_eq!(saved, manifest::hash_manifest_file(root));
+}
+
+#[test]
+fn shared_membership_uses_local_direct_targets_instead_of_usage_labels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root).unwrap();
+    let original = format!("{BASE}/only-original.png");
+    let local = format!("{BASE}/named-original.png");
+    let other = format!("{BASE}/only-elsewhere.png");
+    let owned = "episodes/ep-01/acts/act-01/generations/owned.png";
+    for file in [original.as_str(), &local, &other, owned] {
+        source(root, file);
+    }
+    let cut = |folder: &str, paths: &[&str]| {
+        let clips = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                json!({
+                    "id":i.to_string(), "track":"v1", "assetId":asset_id_for_rel_path(path),
+                    "assetRelPath":path, "startSec":i, "inSec":0, "durationSec":1
+                })
+            })
+            .collect::<Vec<_>>();
+        let dir = root.join("episodes").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("cut.yaml"), json!({"clips":clips}).to_string()).unwrap();
+    };
+    cut("ep-01", &[&original, &local]);
+    cut("ep-01/acts/Original", &[&local, owned]);
+    cut(
+        "ep-01/acts/Group",
+        &["episodes/ep-01/acts/Original/cut.yaml"],
+    );
+    cut("ep-02/acts/Original", &[&other]);
+    let rt = runtime(root);
+    let rows = rt.pool(Some("ep-01"), None).unwrap();
+    let row = |path: &str| {
+        rows.iter()
+            .find(|row| row.asset_id == asset_id_for_rel_path(path))
+            .unwrap()
+    };
+    assert_eq!(row(&original).used_in, ["Original"]);
+    assert!(row(&original).clip_ids.is_empty());
+    assert_eq!(row(&local).clip_ids, ["Original"]);
+    assert_eq!(row(&other).used_in, ["ep-02 / Original"]);
+    assert!(row(&other).clip_ids.is_empty());
+    assert_eq!(row(owned).used_in, ["Original"]);
+    assert_eq!(row(owned).clip_ids, ["act-01"]);
+    assert!(rt
+        .pool_for_clip(Some("ep-01"), Some("Group"), None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn legacy_root_clip_pools_preserve_numbers_and_cross_clip_stacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let first = "acts/one/generations/a.png";
+    let second = "acts/two/b.png";
+    let shared = "episode-generations/legacy.png";
+    for path in [first, second, shared] {
+        source(root, path);
+    }
+    project::init(root).unwrap();
+    let rt = runtime(root);
+    let patch = PoolPatch {
+        group: Some(1),
+        ..Default::default()
+    };
+    let all = rt.pool(None, Some((second, patch))).unwrap();
+    assert_eq!(all[0].clip_ids, ["one"]);
+    assert_eq!(all[1].clip_ids, ["two"]);
+    assert!(all[2].clip_ids.is_empty());
+    let saved = manifest::hash_manifest_file(root);
+    let rows = rt.pool_for_clip(None, Some("two"), None).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].number, rows[0].group, rows[0].version), (2, 1, 2));
+    assert_eq!(saved, manifest::hash_manifest_file(root));
+    assert!(rt.pool_for_clip(None, Some("missing"), None).is_err());
 }

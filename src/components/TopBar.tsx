@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { Clapperboard, Lightbulb, MapPin, Plus, Redo2, Search, Settings, Terminal, Undo2, UsersRound, X } from "lucide-react";
 import { folderLabel } from "../storyTree";
 import type { EpisodeInfo, ProjectSection } from "../types";
@@ -29,6 +29,7 @@ const sections = [
 ] as const;
 
 interface TopBarProps {
+  contentId: string;
   section: ProjectSection | null;
   episodes: boolean;
   onOpenSection: (section: ProjectSection) => void;
@@ -50,6 +51,7 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  contentId,
   section,
   episodes,
   onOpenSection,
@@ -65,13 +67,15 @@ export function TopBar({
   onTerminalVisibleChange,
 }: TopBarProps) {
   const settings = useRef<HTMLDialogElement>(null);
-  const showArchiveTarget = archiveTarget && archiveTarget.episodes.length > 1;
+  const settingsTitleId = useId();
+  const terminalHintId = useId();
+  const showArchiveTarget = archiveTarget && archiveTarget.episodes.some(ep => ep.acts.length);
   return (
     <header className={`topbar${cutControls || showArchiveTarget ? " has-context" : ""}`} data-tauri-drag-region>
       <div className="project-tabs" role="tablist" aria-label="Project sections">
         {sections.map(({ id, label, icon: Icon }, i) => (
-          <button key={id} type="button" id={`section-${id}`} role="tab"
-            aria-controls="project-content" aria-selected={section === id}
+          <button key={id} type="button" id={`${contentId}-${id}`} role="tab"
+            aria-controls={contentId} aria-selected={section === id}
             tabIndex={section === id || (!section && i === 0) ? 0 : -1}
             onClick={() => onOpenSection(id)}
             onKeyDown={event => {
@@ -82,7 +86,7 @@ export function TopBar({
               if (index === null) return;
               event.preventDefault();
               const next = sections[index].id;
-              document.getElementById(`section-${next}`)?.focus();
+              document.getElementById(`${contentId}-${next}`)?.focus();
               onOpenSection(next);
             }}>
             <Icon size={18} aria-hidden /> {id === "episode" && episodes ? "Episodes" : label}
@@ -97,18 +101,18 @@ export function TopBar({
         {cutControls}
         {showArchiveTarget && (
           <label className="archive-target-wrap">
-            <span>Archive to</span>
-            <select
-              className="archive-target-select"
-              value={archiveTarget.selectedEpisode}
+            <span>Move to</span>
+            <select className="archive-target-select" aria-label="Destination clip"
+              value={JSON.stringify([archiveTarget.selectedEpisode, archiveTarget.selectedAct])}
               onChange={event => {
-                const target = archiveTarget.episodes.find(e => e.id === event.target.value);
-                if (target) archiveTarget.onChange(target.id, target.acts[0] ?? "");
-              }}
-            >
-              {archiveTarget.episodes.map(ep => (
-                <option key={ep.id} value={ep.id}>{folderLabel("episode", ep.id)} pool</option>
-              ))}
+                const [episode, act] = JSON.parse(event.target.value);
+                archiveTarget.onChange(episode, act);
+              }}>
+              {archiveTarget.episodes.map(ep => <optgroup key={ep.id} label={folderLabel("episode", ep.id)}>
+                {ep.acts.map(act => <option key={act} value={JSON.stringify([ep.id, act])}>
+                  {episodes ? folderLabel("episode", ep.id) + " / " : ""}{folderLabel("act", act)}
+                </option>)}
+              </optgroup>)}
             </select>
           </label>
         )}
@@ -171,7 +175,7 @@ export function TopBar({
         </button>
       </div>
       <dialog
-        className="settings-dialog" ref={settings} aria-labelledby="settings-title"
+        className="settings-dialog" ref={settings} aria-labelledby={settingsTitleId}
         onKeyDown={event => event.stopPropagation()}
         onClick={event => {
           if (event.target === event.currentTarget) event.currentTarget.close();
@@ -179,7 +183,7 @@ export function TopBar({
       >
         <div className="settings-content">
           <div className="settings-header">
-            <h2 id="settings-title">Settings</h2>
+            <h2 id={settingsTitleId}>Settings</h2>
             <button type="button" className="tb-btn tb-icon" aria-label="Close settings"
               onClick={() => settings.current?.close()}>
               <X size={16} />
@@ -189,10 +193,10 @@ export function TopBar({
           <label className="settings-row">
             <span>
               Show terminal on the right
-              <small id="terminal-hint">Hiding the panel keeps your shells running.</small>
+              <small id={terminalHintId}>Hiding the panel keeps your shells running.</small>
             </span>
             <input type="checkbox" role="switch" checked={terminalVisible}
-              aria-label="Show terminal on the right" aria-describedby="terminal-hint"
+              aria-label="Show terminal on the right" aria-describedby={terminalHintId}
               onChange={event => onTerminalVisibleChange(event.currentTarget.checked)} />
           </label>
         </div>

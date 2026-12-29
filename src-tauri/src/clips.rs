@@ -14,13 +14,32 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    path::Path,
     sync::Arc,
 };
+
+// Lives with the clip so renames and episode migrations carry its sidebar state.
+const ARCHIVE_MARKER: &str = ".mitty-archived";
+
+fn is_archived(folder: &Path) -> Result<bool, String> {
+    let marker = folder.join(ARCHIVE_MARKER);
+    match marker.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+        Ok(_) => Err(format!(
+            "Expected an empty regular file at {}",
+            marker.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Cannot inspect {}: {e}", marker.display())),
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClipRow {
     pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub duration_sec: f64,
     pub clip_count: usize,
     /// Clips played directly by this one, in timeline order.
@@ -62,9 +81,11 @@ impl ProjectRuntime {
         for name in &ep.acts {
             let rel = nesting::source(&ep, name);
             // Discovery lists a first clip before its folder exists.
-            let folder = project::inside(&self.root, &project::act_dir(&ep, name))?.is_dir();
+            let folder = project::inside(&self.root, &project::act_dir(&ep, name))?;
             let mut row = ClipRow {
                 name: name.clone(),
+                // A malformed marker must never hide a clip or block the outline.
+                archived: is_archived(&folder).unwrap_or(false),
                 duration_sec: 0.,
                 clip_count: 0,
                 children: Vec::new(),
@@ -83,7 +104,7 @@ impl ProjectRuntime {
                         .collect();
                     row.first_video_id = resolver.first_video(&rel);
                 }
-                Err(problem) if folder => row.problem = Some(problem),
+                Err(problem) if folder.is_dir() => row.problem = Some(problem),
                 Err(_) => {}
             }
             children.insert(name.clone(), row.children.clone());
@@ -100,6 +121,35 @@ impl ProjectRuntime {
             clips,
             original,
         })
+    }
+
+    pub(crate) fn set_clip_archived(
+        &self,
+        ep: &EpisodeInfo,
+        name: &str,
+        archived: bool,
+    ) -> Result<(), String> {
+        let _guard = self.edit_lock()?;
+        if !self.root.is_dir() || self.root.is_symlink() {
+            return Err("The project folder has changed.".into());
+        }
+        let ep = self.resolve_episode(Some(&ep.id), Some(ep.implicit_root))?;
+        project::act(&ep, Some(name))?;
+        let folder = project::inside(&self.root, &project::act_dir(&ep, name))?;
+        if is_archived(&folder)? == archived {
+            return Ok(());
+        }
+        let marker = folder.join(ARCHIVE_MARKER);
+        if archived {
+            // A new project's first clip can still be virtual.
+            if ep.acts == ["act-01"] {
+                fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            }
+            fs::File::create_new(&marker).map(drop)
+        } else {
+            fs::remove_file(&marker)
+        }
+        .map_err(|e| format!("Cannot update {}: {e}", marker.display()))
     }
 
     /// A clip from this project offered to a cut as a source.

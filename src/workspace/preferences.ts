@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import type { RecentProject } from "../components/ProjectsHome";
 
 const RECENT_KEY = "mitty:recent-projects";
-const TERMINAL_VISIBLE_KEY = "mitty:terminal-visible";
-const SHOTS_VISIBLE_KEY = "mitty:shots-visible";
+const terminal = visibilityStore("mitty:terminal-visible");
+const shots = visibilityStore("mitty:shots-visible");
 
 function loadVisibility(key: string) {
   try {
@@ -32,28 +32,37 @@ function saveRecentProjects(list: RecentProject[]) {
   }
 }
 
-function useVisibility(key: string) {
-  const [visible, setVisible] = useState(() => loadVisibility(key));
-  const change = useCallback((next: boolean) => {
-    setVisible(next);
+// Storage events do not fire in the window that made the change. Notify
+// every mounted workspace, including ones behind the foreground tab.
+function visibilityStore(key: string) {
+  let visible = loadVisibility(key);
+  const listeners = new Set<() => void>();
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+  function change(next: boolean) {
+    if (visible === next) return;
+    visible = next;
     try {
       localStorage.setItem(key, String(next));
     } catch {
       // Keep the layout usable for this session if storage is unavailable.
     }
-  }, [key]);
-  return [visible, change] as const;
+    listeners.forEach(listener => listener());
+  }
+  return { subscribe, snapshot: () => visible, change };
 }
 
 export function useTerminalVisibility() {
-  const [terminalVisible, changeTerminalVisibility] = useVisibility(TERMINAL_VISIBLE_KEY);
-  return { terminalVisible, changeTerminalVisibility };
+  const terminalVisible = useSyncExternalStore(terminal.subscribe, terminal.snapshot);
+  return { terminalVisible, changeTerminalVisibility: terminal.change };
 }
 
 /** Whether the timeline shows the shots inside each video. */
 export function useShotVisibility() {
-  const [showShots, changeShowShots] = useVisibility(SHOTS_VISIBLE_KEY);
-  return { showShots, changeShowShots };
+  const showShots = useSyncExternalStore(shots.subscribe, shots.snapshot);
+  return { showShots, changeShowShots: shots.change };
 }
 
 export function useRecentProjects() {

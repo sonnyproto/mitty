@@ -1,13 +1,69 @@
 use super::*;
+use crate::desktop::Open;
 use crate::models::{AssetEditorial, AssetStatus, BoardManifest, ClipData, CutTimeline};
+use std::{path::Path, sync::Arc};
 use tokio::process::Command;
+
+fn open(path: &Path) -> (AppState, Arc<ProjectRuntime>) {
+    let state = AppState::default();
+    let snapshot = state.open(Open::Folder(path.to_owned()), None).unwrap();
+    let runtime = state.project(&snapshot.project_root).unwrap();
+    (state, runtime)
+}
+
+#[test]
+fn stale_media_urls_never_read_another_projects_matching_asset() {
+    let state = AppState::default();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let prepare = |path: &Path, bytes: &[u8]| {
+        let snapshot = state.open(Open::Folder(path.to_owned()), None).unwrap();
+        let rt = state.project(&snapshot.project_root).unwrap();
+        let mut file = File::create(path.join("take.mp4")).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+        file.set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000),
+        )
+        .unwrap();
+        drop(file);
+        rt.full_scan(false).unwrap();
+        let video = rt.db.get_by_rel_path("take.mp4").unwrap().unwrap();
+        std::fs::write(manifest::thumbs_dir(path).join("take.jpg"), bytes).unwrap();
+        std::fs::write(manifest::audio_cache_dir(path).join("take.m4a"), bytes).unwrap();
+        (
+            snapshot,
+            format!("video/{}_{}?size=1", video.id, video.mtime_ms),
+        )
+    };
+    let get = |url: &str| {
+        let request = http::Request::builder()
+            .uri(format!("mitty://localhost/{url}"))
+            .body(Vec::new())
+            .unwrap();
+        serve_media(&state, request)
+    };
+    let (first, video) = prepare(a.path(), b"A");
+    assert_eq!(get(&format!("{}/{video}", first.project_key)).body(), b"A");
+    let (second, other_video) = prepare(b.path(), b"B");
+    assert_eq!(video, other_video);
+    assert_ne!(first.project_key, second.project_key);
+    for path in [&video[..], "thumb/take.jpg", "audio/take.m4a"] {
+        assert_eq!(get(path).status(), 404);
+        assert_eq!(get(&format!("{}/{path}", first.project_key)).body(), b"A");
+        assert_eq!(get(&format!("{}/{path}", second.project_key)).body(), b"B");
+    }
+    state.close(&first.project_root).unwrap();
+    for path in [&video[..], "thumb/take.jpg", "audio/take.m4a"] {
+        assert_eq!(get(&format!("{}/{path}", first.project_key)).status(), 404);
+        assert_eq!(get(&format!("{}/{path}", second.project_key)).body(), b"B");
+    }
+}
 
 #[test]
 fn video_preview_reads_only_current_project_video_ranges() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
-    let lease = ProjectRuntime::try_lease(path).unwrap().unwrap();
-    let rt = ProjectRuntime::open(path.to_owned(), None, lease).unwrap();
+    let (state, rt) = open(path);
     let name = "test clip.mp4";
     std::fs::write(path.join(name), b"0123456789").unwrap();
     std::fs::write(path.join("image.png"), b"other").unwrap();
@@ -18,11 +74,11 @@ fn video_preview_reads_only_current_project_video_ranges() {
     };
     let get = |id: &str, range: &str| {
         let request = http::Request::builder()
-            .uri(format!("mitty://localhost/video/{id}"))
+            .uri(format!("mitty://localhost/{}/video/{id}", rt.project_key))
             .header("Range", range)
             .body(Vec::new())
             .unwrap();
-        serve_media(Some(rt.clone()), request)
+        serve_media(&state, request)
     };
     let video = key(name);
     let initial = get(&format!("{video}?size=10"), "bytes=0-1");
@@ -47,10 +103,10 @@ fn video_preview_reads_only_current_project_video_ranges() {
     rt.full_scan(false).unwrap();
     let mov = key("large.mov");
     let request = http::Request::builder()
-        .uri(format!("mitty://localhost/video/{mov}"))
+        .uri(format!("mitty://localhost/{}/video/{mov}", rt.project_key))
         .body(Vec::new())
         .unwrap();
-    let chunk = serve_media(Some(rt.clone()), request);
+    let chunk = serve_media(&state, request);
     assert_eq!(chunk.status(), 206);
     assert_eq!(chunk.headers()["content-type"], "video/quicktime");
     assert_eq!(chunk.body().len() as u64, MAX_CHUNK);
@@ -70,15 +126,11 @@ fn existing_index_ignores_legacy_proxy_and_rejects_stale_jobs() {
     let source = path.join("take.mp4");
     std::fs::write(&source, b"original").unwrap();
     let mtime = source.metadata().unwrap().modified().unwrap();
-    let open = || {
-        let lease = ProjectRuntime::try_lease(path).unwrap().unwrap();
-        ProjectRuntime::open(path.to_owned(), None, lease).unwrap()
-    };
-    let rt = open();
+    let (state, rt) = open(path);
     rt.full_scan(false).unwrap();
     let asset = rt.db.get_by_rel_path("take.mp4").unwrap().unwrap();
     let key = format!("{}_{}", asset.id, asset.mtime_ms);
-    drop(rt);
+    drop((state, rt));
 
     // Simulate the old schema and caches without encoding any video.
     let legacy = path.join(".mitty/cache/proxies");
@@ -101,13 +153,13 @@ fn existing_index_ignores_legacy_proxy_and_rejects_stale_jobs() {
     .unwrap();
     drop(conn);
 
-    let rt = open();
+    let (state, rt) = open(path);
     let request = |url: &str| {
         let req = http::Request::builder()
-            .uri(format!("mitty://localhost/{url}"))
+            .uri(format!("mitty://localhost/{}/{url}", rt.project_key))
             .body(Vec::new())
             .unwrap();
-        serve_media(Some(rt.clone()), req)
+        serve_media(&state, req)
     };
     let url = format!("video/{key}?size=8");
     assert!(rt.full_scan(true).unwrap().is_empty());
@@ -262,8 +314,7 @@ async fn end_to_end_pipeline_and_jcut_export() {
     manifest::save_manifest(&tmp, &board).unwrap();
 
     let original = std::fs::read(&shot1).unwrap();
-    let lease = ProjectRuntime::try_lease(&tmp).unwrap().unwrap();
-    let rt = ProjectRuntime::open(tmp.clone(), None, lease).unwrap();
+    let (state, rt) = open(&tmp);
     for job in rt.full_scan(true).unwrap() {
         job.await.unwrap();
     }
@@ -296,13 +347,13 @@ async fn end_to_end_pipeline_and_jcut_export() {
     while offset < original.len() {
         let request = http::Request::builder()
             .uri(format!(
-                "mitty://localhost/video/{}_{}?size={}",
-                video.id, video.mtime_ms, video.size_bytes
+                "mitty://localhost/{}/video/{}_{}?size={}",
+                rt.project_key, video.id, video.mtime_ms, video.size_bytes
             ))
             .header("Range", format!("bytes={offset}-"))
             .body(Vec::new())
             .unwrap();
-        let response = serve_media(Some(rt.clone()), request);
+        let response = serve_media(&state, request);
         assert_eq!(response.status(), 206);
         let end = (offset + MAX_CHUNK as usize).min(original.len());
         assert!(response.body() == &original[offset..end]);

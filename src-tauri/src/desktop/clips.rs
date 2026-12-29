@@ -26,7 +26,20 @@ pub(crate) async fn clip_outline(
     episode: EpisodeInfo,
     state: State<'_, AppState>,
 ) -> Result<Outline, String> {
-    state.active_at(&project_root)?.clip_outline(&episode)
+    state.project(&project_root)?.clip_outline(&episode)
+}
+
+#[tauri::command]
+pub(crate) async fn set_clip_archived(
+    project_root: String,
+    episode: EpisodeInfo,
+    name: String,
+    archived: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .project(&project_root)?
+        .set_clip_archived(&episode, &name, archived)
 }
 
 #[tauri::command]
@@ -36,7 +49,7 @@ pub(crate) async fn group_clips(
     names: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<Grouped, String> {
-    let rt = state.active_at(&project_root)?;
+    let rt = state.project(&project_root)?;
     let clip = rt.group_clips(&episode, &names, None)?;
     Ok(Grouped {
         clip,
@@ -51,7 +64,7 @@ pub(crate) async fn ungroup_clip(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<Released, String> {
-    let rt = state.active_at(&project_root)?;
+    let rt = state.project(&project_root)?;
     let result = rt.ungroup_clip(&episode, &name)?;
     Ok(Released {
         result,

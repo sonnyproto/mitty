@@ -1,0 +1,87 @@
+#root { display: flex; flex-direction: column; }
+.project-stage { flex: 1; min-height: 0; position: relative; }
+.project-view { position: absolute; inset: 0; }
+.project-view[aria-hidden=true] { visibility: hidden; pointer-events: none; }
+.project-view[aria-hidden=true] * { visibility: hidden !important; }
+.project-strip {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  flex: none;
+  gap: 5px;
+  padding: 4px 42px 0 10px;
+  background: var(--surface-container);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.project-strip[data-mac=true] { padding-left: 82px; }
+.project-strip-list {
+  display: flex;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 2px;
+}
+.project-strip-list::-webkit-scrollbar { display: none; }
+.project-strip button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 0;
+}
+.project-strip button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.project-strip-item {
+  position: relative;
+  flex: 0 0 auto;
+  max-width: 218px;
+  color: var(--on-surface-variant);
+  border-radius: 10px 10px 0 0;
+}
+.project-strip-item:hover { background: var(--surface-high); }
+.project-strip-item:has([aria-selected=true]) { background: var(--surface-canvas); color: var(--primary); }
+.project-strip-item:has([aria-selected=true])::after {
+  content: ""; position: absolute; inset: auto 10px 0; height: 2px;
+  border-radius: 2px; background: var(--primary); pointer-events: none;
+}
+.project-strip [role=tab] {
+  height: 100%;
+  min-width: 108px;
+  width: 100%;
+  padding: 0 34px 0 14px;
+  justify-content: flex-start;
+  font: 550 12.5px var(--font-sans);
+}
+.project-strip [role=tab] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-strip-close { position: absolute; top: 7px; right: 6px; width: 20px; height: 20px; }
+.project-strip-add { height: 26px; width: 26px; flex: none; margin-bottom: 3px; }
+.project-strip .project-strip-add[aria-pressed=true] { color: var(--primary); background: var(--primary-container); }
+.project-strip-close:hover, .project-strip-add:hover { background: #1f1f1f12; }
+.project-view .sidebar { padding-top: 9px; }
+
+.restore-warning {
+  position: absolute;
+  z-index: 100;
+  top: 46px;
+  right: 12px;
+  display: flex;
+  align-items: start;
+  gap: 16px;
+  max-width: min(540px, 90vw);
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--surface-high);
+  color: var(--on-surface);
+  box-shadow: 0 3px 16px #0002;
+  font: 13px/1.5 var(--font-sans);
+}
+.restore-warning button { color: var(--primary); background: transparent; border: 0; cursor: pointer; }

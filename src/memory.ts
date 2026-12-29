@@ -1,5 +1,4 @@
-import { api } from "./api";
-import { saving } from "./control";
+import type { Scope } from "./workspace/ProjectScope";
 import type { MemoryEntry, MemoryNote } from "./types";
 
 type EditorState = {
@@ -17,7 +16,7 @@ export class NoteSession {
   private pending?: Promise<boolean>;
   private readId = 0;
 
-  constructor(readonly root: string, readonly path: string) {}
+  constructor(private scope: Scope, readonly root: string, readonly path: string) {}
 
   get observed() { return this.listeners.size > 0; }
 
@@ -53,7 +52,7 @@ export class NoteSession {
   private async read() {
     const id = ++this.readId;
     try {
-      const next = await api.memoryNote(this.root, this.path);
+      const next = await this.scope.api.memoryNote(this.root, this.path);
       if (id !== this.readId) return;
       const { doc, text } = this.state;
       if (doc && text !== doc.content && (text !== next.content || !next.exists)) {
@@ -81,7 +80,7 @@ export class NoteSession {
     if (this.pending) return this.pending;
     if (this.state.incoming) return Promise.resolve(false);
     if (!this.dirty) return Promise.resolve(true);
-    this.pending = saving(this.write()).finally(() => { this.pending = undefined; });
+    this.pending = this.scope.saving(this.write()).finally(() => { this.pending = undefined; });
     return this.pending;
   }
 
@@ -91,7 +90,7 @@ export class NoteSession {
     try {
       // A second edit during the IPC round trip uses the new revision.
       while (this.state.doc && this.state.text !== this.state.doc.content) {
-        const next = await api.memoryNote(this.root, this.path, this.state.text, this.state.doc.revision);
+        const next = await this.scope.api.memoryNote(this.root, this.path, this.state.text, this.state.doc.revision);
         this.update({ doc: next });
       }
       return true;
@@ -150,7 +149,7 @@ export class ProjectMemory {
   private changes = new Set<() => void>();
   private notes = new Map<string, NoteSession>();
   private request = 0;
-  constructor(readonly root: string) {}
+  constructor(private scope: Scope, readonly root: string) {}
 
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -165,7 +164,7 @@ export class ProjectMemory {
 
   watch() {
     let active = true;
-    const listening = api.onMemoryChanged(root => {
+    const listening = this.scope.api.onMemoryChanged(root => {
       if (active && root === this.root) void this.refresh();
     });
     void listening.then(() => { if (active) void this.refresh(); });
@@ -179,7 +178,7 @@ export class ProjectMemory {
   async refresh() {
     const request = ++this.request;
     try {
-      const { entries } = await api.listMemory(this.root);
+      const { entries } = await this.scope.api.listMemory(this.root);
       if (request !== this.request) return;
       const expanded = new Set(this.state.expanded);
       const folders = new Set(entries.filter(item => item.kind === "folder").map(item => item.path));
@@ -215,7 +214,7 @@ export class ProjectMemory {
   note(path: string) {
     let note = this.notes.get(path);
     if (!note) {
-      note = new NoteSession(this.root, path);
+      note = new NoteSession(this.scope, this.root, path);
       this.notes.set(path, note);
     }
     return note;
@@ -240,7 +239,7 @@ export class ProjectMemory {
   }
 
   async create(path: string, folder: boolean) {
-    await saving(api.createMemory(this.root, path, folder));
+    await this.scope.saving(this.scope.api.createMemory(this.root, path, folder));
     await this.refresh();
     this.expand(folder ? path : parentFolder(path), true);
   }
@@ -251,7 +250,7 @@ export class ProjectMemory {
         throw new Error("Resolve unsaved changes in " + path + " before renaming.");
       }
     }
-    const index = await saving(api.renameMemory(this.root, oldPath, newPath));
+    const index = await this.scope.saving(this.scope.api.renameMemory(this.root, oldPath, newPath));
     this.request++;
     this.update({ entries: index.entries, error: null });
   }

@@ -1,7 +1,10 @@
 //! Local desktop control. A private user-cache file points at a random
 //! Unix-domain socket / Windows named pipe. No TCP server or project scripts.
+mod queues;
+
+use self::queues::Queues;
 use crate::{
-    cli::{self, Action, Cli, Output, Payload, Reply},
+    cli::{self, Action, Cli, Output, Payload, Reply, Ui},
     manifest, AppState,
 };
 use interprocess::local_socket::{prelude::*, ListenerOptions, Name, Stream};
@@ -12,7 +15,10 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::{mpsc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -147,13 +153,9 @@ fn descriptor(dir: &Path, root: Option<&Path>) -> PathBuf {
 /// Associate a running window with the project it actually owns. A stale
 /// descriptor never authorizes a different project and is ignored when unlocked.
 pub fn register(app: &AppHandle, root: &Path) {
-    if let (Some(session), Ok(dir), Ok(root)) = (
-        app.try_state::<Session>(),
-        directory(),
-        cli::canonical(root),
-    ) {
+    if let (Some(session), Ok(dir)) = (app.try_state::<Session>(), directory()) {
         if let Ok(bytes) = serde_json::to_vec(session.inner()) {
-            let _ = manifest::atomic_write(&descriptor(&dir, Some(&root)), &bytes);
+            let _ = manifest::atomic_write(&descriptor(&dir, Some(root)), &bytes);
         }
     }
 }
@@ -170,20 +172,14 @@ fn forget(dir: &Path, session: &Session, root: Option<&Path>) {
     }
 }
 
+// Use the original canonical key even if the directory has since disappeared.
 pub fn unregister(app: &AppHandle, root: &Path) {
-    if let (Some(session), Ok(dir), Ok(root)) = (
-        app.try_state::<Session>(),
-        directory(),
-        cli::canonical(root),
-    ) {
-        forget(&dir, &session, Some(&root));
+    if let (Some(session), Ok(dir)) = (app.try_state::<Session>(), directory()) {
+        forget(&dir, &session, Some(root));
     }
 }
 
 pub fn cleanup(app: &AppHandle) {
-    if let Some(rt) = app.state::<AppState>().current_runtime() {
-        rt.shutdown();
-    }
     if let (Some(session), Ok(dir)) = (app.try_state::<Session>(), directory()) {
         forget(&dir, &session, None);
         #[cfg(unix)]
@@ -256,55 +252,115 @@ pub fn call<'a, T: Deserialize<'a>>(cli: &Cli, frame: &'a mut Vec<u8>) -> Result
     read::<Result<T, String>>(&mut conn, MAX_BYTES * 8, frame)?
 }
 
-fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
+#[derive(Default)]
+struct Dispatcher {
+    queues: Queues,
+    quitting: AtomicBool,
+}
+
+fn foreground(app: &AppHandle) -> Result<Option<String>, String> {
+    // Home is a valid foreground for ui state, including during cold launch.
+    let reply = frontend(app, json!({"type":"activeProject"}))?;
+    match reply.get("projectRoot") {
+        Some(Value::String(root)) if !root.is_empty() => Ok(Some(root.clone())),
+        Some(Value::Null) => Ok(None),
+        _ => Err("invalid active project response".into()),
+    }
+}
+
+fn serve(app: &AppHandle, req: Request, token: &str, dispatcher: &Dispatcher) -> Reply {
     if req.protocol != 1 || req.token != token {
         return Err("invalid CLI session".into());
     }
     let cli = req.cli;
     let state = app.state::<AppState>();
-    let current = state.current_runtime();
-    if let Some(expected) = &cli.project {
-        let actual = current.as_ref().ok_or("no active project")?;
-        if cli::canonical(&actual.root)? != *expected {
-            return Err("active project changed".into());
-        }
+    let lifecycle = matches!(
+        &cli.action,
+        Action::Ui(Ui::Open { .. } | Ui::Close | Ui::Quit)
+    );
+    let global = matches!(
+        &cli.action,
+        Action::Ui(Ui::Launch { .. } | Ui::Open { .. } | Ui::Quit | Ui::Recent | Ui::Forget { .. })
+    );
+    if !cli.active && cli.project.is_none() && !matches!(&cli.action, Action::Ui(_)) {
+        return Err("missing project guard".into());
     }
+
+    // Pin an explicit target before waiting. For a bare close, resolve the
+    // foreground after preceding lifecycle commands have finished.
+    let mut runtime = cli
+        .project
+        .as_ref()
+        .map(|path| state.project(&path.to_string_lossy()))
+        .transpose()?;
+    let _lifecycle = lifecycle
+        .then(|| dispatcher.queues.lifecycle())
+        .transpose()?;
+    if dispatcher.quitting.load(Ordering::Acquire) {
+        return Err("desktop is quitting".into());
+    }
+    if runtime.is_none() && !global {
+        runtime = foreground(app)?
+            .map(|root| state.project(&root))
+            .transpose()?;
+    }
+    // Closing must reach the UI's confirmation even when a CLI export holds
+    // this project's queue. Never make one project await another's edits.
+    let _project = if lifecycle || global {
+        None
+    } else {
+        runtime
+            .as_ref()
+            .map(|rt| dispatcher.queues.project(rt))
+            .transpose()?
+    };
+    if runtime.as_ref().is_some_and(|rt| !state.is_open(rt)) {
+        return Err("project session changed".into());
+    }
+
     if let Action::Ui(ui) = &cli.action {
-        if matches!(ui, crate::cli::Ui::Quit) {
-            if current.is_some() {
+        if matches!(ui, Ui::Quit) {
+            if state.has_projects() {
                 return Err("close the project with ui close before quitting".into());
             }
             frontend(app, json!({"type":"quit"}))?;
+            dispatcher.quitting.store(true, Ordering::Release);
             return Ok(Payload::Json(json!({"quitting":true})));
         }
+        if matches!(ui, Ui::Close) && runtime.is_none() {
+            return Err("no active project".into());
+        }
         let terminal_input = std::env::var("MITTY_CLI_ALLOW_PTY").as_deref() == Ok("1");
-        if let crate::cli::Ui::Terminal { input: Some(_), .. } = ui {
+        if let Ui::Terminal { input: Some(_), .. } = ui {
             if !terminal_input {
                 return Err("terminal input is off; opt in when starting Mitty with ui launch --allow-terminal-input".into());
             }
         }
         let mut payload = serde_json::to_value(ui).map_err(|e| e.to_string())?;
+        payload["projectRoot"] = json!(runtime.as_ref().map(|rt| &rt.root));
         payload["episode"] = json!(cli.episode);
         payload["act"] = json!(cli.act);
         let mut result = frontend(app, payload)?;
-        if matches!(ui, crate::cli::Ui::State) {
+        if matches!(ui, Ui::State) {
             result["terminalInput"] = json!(terminal_input);
             result["desktopPid"] = json!(std::process::id());
         }
         return Ok(Payload::Json(result));
     }
-    if !cli.active && cli.project.is_none() {
-        return Err("missing project guard".into());
-    }
-    let rt = current.ok_or("no active project")?;
+    let rt = runtime.as_ref().ok_or("no active project")?;
     frontend(
         app,
-        json!({"type":"prepare","writes":cli.writes(),"root":rt.root}),
+        json!({"type":"prepare","writes":cli.writes(),"root":rt.root,"projectRoot":rt.root}),
     )?;
-    if !state.is_current(&rt) {
-        return Err("active project changed".into());
+    if !state.is_open(rt) {
+        return Err("project session changed".into());
     }
-    let result = tauri::async_runtime::block_on(cli::execute(&rt, &cli, true))?;
+    let result = tauri::async_runtime::block_on(cli::execute(rt, &cli, true))?;
+    if !state.is_open(rt) {
+        // An edit may already have committed. Return its receipt without
+        // publishing a stale refresh to a new session at the same path.
+        return Ok(result);
+    }
     if let Payload::Cut(cut) = &result {
         // Timeline edits have their own subscription. The generic refresh
         // command only applies tree, rename and memory changes.
@@ -312,7 +368,7 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
             rt.emit("mitty:cut-changed", ());
         }
     } else if cli.writes() {
-        let mut refresh = json!({"type":"refresh","rename":cli.rename_info(),"root":rt.root,
+        let mut refresh = json!({"type":"refresh","rename":cli.rename_info(),"root":rt.root,"projectRoot":rt.root,
             "memory":matches!(cli.action, Action::Memory(_) | Action::Bible(_) | Action::Description(_))});
         // Text and timeline edits don't invalidate the media board. Avoid
         // serializing every waveform and subtitle on each individual edit.
@@ -347,6 +403,24 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
     Ok(result)
 }
 
+fn connection(app: AppHandle, mut conn: Stream, token: &str, dispatcher: &Dispatcher) {
+    #[cfg(unix)]
+    {
+        let _ = conn.set_recv_timeout(Some(Duration::from_secs(5)));
+        let _ = conn.set_send_timeout(Some(Duration::from_secs(10)));
+    }
+    let request = read::<Request>(&mut conn, MAX_BYTES, &mut Vec::new());
+    let quit = request
+        .as_ref()
+        .is_ok_and(|r| matches!(&r.cli.action, Action::Ui(Ui::Quit)));
+    let result = request.and_then(|r| serve(&app, r, token, dispatcher));
+    let _ = cli::write_line(&mut conn, &result);
+    if quit && result.is_ok() {
+        drop(conn);
+        app.exit(0);
+    }
+}
+
 pub fn start(app: AppHandle) -> Result<(), String> {
     let dir = directory()?;
     let session = Session {
@@ -362,30 +436,19 @@ pub fn start(app: AppHandle) -> Result<(), String> {
     std::thread::Builder::new()
         .name("mitty-cli".into())
         .spawn(move || {
-            // Serialize requests, including UI acknowledgements. No background polling.
-            for mut conn in listener.incoming().flatten() {
-                #[cfg(unix)]
-                {
-                    let _ = conn.set_recv_timeout(Some(Duration::from_secs(5)));
-                    let _ = conn.set_send_timeout(Some(Duration::from_secs(10)));
-                }
-                let request = read::<Request>(&mut conn, MAX_BYTES, &mut Vec::new());
-                let quit = matches!(
-                    &request,
-                    Ok(Request {
-                        cli: Cli {
-                            action: Action::Ui(crate::cli::Ui::Quit),
-                            ..
-                        },
-                        ..
-                    })
-                );
-                let result = request.and_then(|r| serve(&app, r, &session.token));
-                let _ = cli::write_line(&mut conn, &result);
-                if quit && result.is_ok() {
-                    drop(conn);
-                    app.exit(0);
+            let dispatcher = Arc::new(Dispatcher::default());
+            for conn in listener.incoming().flatten() {
+                if dispatcher.quitting.load(Ordering::Acquire) {
                     break;
+                }
+                let app = app.clone();
+                let dispatcher = dispatcher.clone();
+                let token = session.token.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("mitty-cli-request".into())
+                    .spawn(move || connection(app, conn, &token, &dispatcher))
+                {
+                    eprintln!("Mitty could not start a CLI request: {error}");
                 }
             }
         })

@@ -424,6 +424,7 @@ pub struct PipelineStats {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSnapshot {
     pub project_root: String,
+    pub project_key: String,
     pub structure: ProjectStructure,
     pub assets: Vec<Asset>,
     pub stats: PipelineStats,

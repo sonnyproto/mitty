@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { useProjectActive, useProjectScope } from "./workspace/ProjectScope";
 import { listen } from "@tauri-apps/api/event";
 import { useLayoutEffect, useRef, useState } from "react";
 
@@ -21,7 +21,9 @@ type Intent = { time: number; playing: boolean; seek: number };
 function observeFrame(frame: HTMLElement, move: (rect: Rect) => void) {
   const layout = frame.closest<HTMLElement>(".cut-layout")!;
   let last: Rect | undefined;
+  let observing = true;
   const measure = () => {
+    if (!observing) return;
     const { x, y, width, height } = frame.getBoundingClientRect();
     for (const surface of [document.body, layout]) {
       const bounds = surface.getBoundingClientRect();
@@ -36,6 +38,7 @@ function observeFrame(frame: HTMLElement, move: (rect: Rect) => void) {
   for (let el: HTMLElement | null = frame; el; el = el.parentElement) observer.observe(el);
   measure();
   return () => {
+    observing = false;
     observer.disconnect();
     document.body.style.removeProperty("--monitor-inset");
     layout.style.removeProperty("--monitor-inset");
@@ -49,11 +52,15 @@ interface Player {
 
 export function useNativePlayback(token: string | undefined, audioOnly: boolean, time: number, playing: boolean, seek: number,
   duration: number, advance: (time: number) => void, rewind: () => void) {
+  const { api } = useProjectScope();
+  const foreground = useProjectActive();
   const frame = useRef<HTMLDivElement>(null);
   const current = useRef<Player | null>(null);
   const [failure, setFailure] = useState<{ plan: string; error: string }>();
   const [ready, setReady] = useState(false);
-  const plan = token && failure?.plan !== token ? token : undefined;
+  // Without a plan the old session and the transparent monitor opening are
+  // released in the layout cleanup, before another tab can acquire them.
+  const plan = foreground && token && failure?.plan !== token ? token : undefined;
 
   useLayoutEffect(() => {
     if (!plan) return;
@@ -80,7 +87,7 @@ export function useNativePlayback(token: string | undefined, audioOnly: boolean,
       timeout = window.setTimeout(() => fail("Native player did not respond"), 8000);
     }
     function send(command: object) {
-      void invoke("native_playback", { command: { session, ...command } }).catch(fail);
+      void api.invokeProject("native_playback", { command: { session, ...command } }).catch(fail);
     }
     const player: Player = {
       sample: null,
@@ -150,7 +157,7 @@ export function useNativePlayback(token: string | undefined, audioOnly: boolean,
       if (opened) send({ op: "close" });
     };
     // A plan owns one session across all playhead and transport updates.
-  }, [plan, audioOnly, duration, advance, rewind]);
+  }, [api, plan, audioOnly, duration, advance, rewind]);
 
   // Sample time only on a transport action. Normal playback must not issue
   // commands in response to the player's own clock.

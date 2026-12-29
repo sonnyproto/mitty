@@ -11,6 +11,7 @@ use tauri::{ipc::Response, State};
 
 #[tauri::command]
 pub(crate) async fn get_cut(
+    project_root: String,
     episode_id: String,
     implicit_root: bool,
     scope: Option<sequence::Scope>,
@@ -18,7 +19,7 @@ pub(crate) async fn get_cut(
     base: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let mut history = rt.edit_lock()?;
     let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
     rt.check_episode(&episode_id, implicit_root)?;
@@ -32,12 +33,13 @@ pub(crate) async fn get_cut(
 /// snapshot, history and native plan.
 #[tauri::command]
 pub(crate) async fn preview_cut(
+    project_root: String,
     episode_id: String,
     implicit_root: bool,
     act: String,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let cut = {
         let mut history = rt.edit_lock()?;
         let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
@@ -52,6 +54,7 @@ pub(crate) async fn preview_cut(
 
 #[tauri::command]
 pub(crate) async fn step_cut_history(
+    project_root: String,
     episode_id: String,
     scope: sequence::Scope,
     act: Option<String>,
@@ -60,7 +63,7 @@ pub(crate) async fn step_cut_history(
     base: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let mut history = rt.edit_lock()?;
     let ep = rt.resolve_episode(Some(&episode_id), None)?;
     let target = sequence::Target::new(&ep, Some(scope), act.as_deref())?;
@@ -77,12 +80,13 @@ pub(crate) async fn step_cut_history(
 
 #[tauri::command]
 pub(crate) fn save_cut(
+    project_root: String,
     episode_id: String,
     implicit_root: bool,
     cut: CutTimeline,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let mut history = rt.edit_lock()?;
     let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
     let path = sequence::Target::Original.editable_path(&rt.root, &ep)?;
@@ -127,12 +131,14 @@ pub(crate) fn preview_clip_drag(
 // Resolve against the open project's cut, using the same assets as commit.
 #[tauri::command]
 pub(crate) async fn resolve_trim_durations(
+    project_root: String,
     episode_id: String,
     scope: sequence::Scope,
     act: Option<String>,
     edit: edit::Edit,
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, u64>, String> {
+    let rt = state.project(&project_root)?;
     if !matches!(
         edit,
         edit::Edit::Trim {
@@ -142,12 +148,11 @@ pub(crate) async fn resolve_trim_durations(
     ) {
         return Err("expected a right trim".into());
     }
-    let rt = state.active()?;
     let ep = rt.resolve_episode(Some(&episode_id), None)?;
     let target = sequence::Target::new(&ep, Some(scope), act.as_deref())?;
     let assets = rt.edit_assets(&ep, &target, &edit).await?;
-    if !state.is_current(&rt) {
-        return Err("active project changed".into());
+    if !state.is_open(&rt) {
+        return Err("project session changed".into());
     }
     Ok(assets
         .into_iter()
@@ -157,6 +162,7 @@ pub(crate) async fn resolve_trim_durations(
 
 #[tauri::command]
 pub(crate) async fn edit_cut(
+    project_root: String,
     episode_id: String,
     scope: Option<sequence::Scope>,
     act: Option<String>,
@@ -165,12 +171,12 @@ pub(crate) async fn edit_cut(
     base: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Response, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let ep = rt.resolve_episode(Some(&episode_id), None)?;
     let target = sequence::Target::new(&ep, scope, act.as_deref())?;
     let assets = rt.edit_assets(&ep, &target, &edit).await?;
-    if !state.is_current(&rt) {
-        return Err("active project changed".into());
+    if !state.is_open(&rt) {
+        return Err("project session changed".into());
     }
     let state = if let edit::Edit::Split { at, .. } = &edit {
         rt.change_cut_shared(&ep, &target, expect.as_deref(), |cut| {
@@ -188,6 +194,7 @@ pub(crate) async fn edit_cut(
 
 #[tauri::command]
 pub(crate) async fn export_cut(
+    project_root: String,
     episode_id: String,
     scope: Option<sequence::Scope>,
     act: Option<String>,
@@ -196,7 +203,7 @@ pub(crate) async fn export_cut(
     subtitles: Option<media::SubtitleExport>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     rt.check_episode(&episode_id, implicit_root)?;
     let cut = {
         let mut history = rt.edit_lock()?;
@@ -206,7 +213,7 @@ pub(crate) async fn export_cut(
     };
     let out = PathBuf::from(&output_path);
     let mode = subtitles.unwrap_or_default();
-    media::export_state(&rt.root, &cut, &out, true, mode).await?;
+    rt.export_cut(&cut, &out, true, mode).await?;
     Ok(output_path)
 }
 

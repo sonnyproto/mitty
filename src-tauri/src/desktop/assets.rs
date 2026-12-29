@@ -10,56 +10,61 @@ use tauri::State;
 
 #[tauri::command]
 pub(crate) fn update_asset_position(
+    project_root: String,
     id: String,
     x: f64,
     y: f64,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.update_position(&id, x, y)
 }
 
 #[tauri::command]
 pub(crate) fn toggle_asset_pick(
+    project_root: String,
     id: String,
     picked: bool,
     state: State<'_, AppState>,
 ) -> Result<Asset, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.update_editorial(&id, Some(picked), None)
 }
 
 #[tauri::command]
 pub(crate) fn set_reference_rejected(
+    project_root: String,
     id: String,
     rejected: bool,
     state: State<'_, AppState>,
 ) -> Result<Asset, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.set_reference_rejected(&id, rejected)
 }
 
 #[tauri::command]
 pub(crate) fn set_asset_tags(
+    project_root: String,
     id: String,
     tags: AssetTags,
     expected_tags: AssetTags,
     state: State<'_, AppState>,
 ) -> Result<Asset, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.set_asset_tags(&id, tags, &expected_tags)
 }
 
 #[tauri::command]
 pub(crate) async fn layer_image(
+    project_root: String,
     rel_path: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let source = project::inside(&rt.root, &rel_path)?;
     let asset = rt
         .db
@@ -79,23 +84,28 @@ pub(crate) async fn layer_image(
 
 #[tauri::command]
 pub(crate) async fn asset_shots(
+    project_root: String,
     id: String,
     mtime_ms: i64,
     size_bytes: u64,
     state: State<'_, AppState>,
 ) -> Result<crate::media::Shots, String> {
-    state.active()?.shots(&id, mtime_ms, size_bytes).await
+    state
+        .project(&project_root)?
+        .shots(&id, mtime_ms, size_bytes)
+        .await
 }
 
 /// Raw bytes, kept out of cut snapshots. See `media::extract_levels`.
 #[tauri::command]
 pub(crate) async fn waveform_levels(
+    project_root: String,
     id: String,
     mtime_ms: i64,
     size_bytes: u64,
     state: State<'_, AppState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     rt.waveform_levels(&id, mtime_ms, size_bytes)
         .await
         .map(tauri::ipc::Response::new)
@@ -103,13 +113,14 @@ pub(crate) async fn waveform_levels(
 
 #[tauri::command]
 pub(crate) fn save_asset_srt(
+    project_root: String,
     id: String,
     srt_content: String,
     auto: Option<bool>,
     expected: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Asset, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     if let Some(expected) = expected {
         let asset = rt.db.get_asset(&id)?.ok_or("asset not found")?;
@@ -131,32 +142,35 @@ pub(crate) fn save_asset_srt(
 
 #[tauri::command]
 pub(crate) fn pool_list(
+    project_root: String,
     episode_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PoolRow>, String> {
-    state.active()?.pool(Some(&episode_id), None)
+    state.project(&project_root)?.pool(Some(&episode_id), None)
 }
 
 #[tauri::command]
 pub(crate) fn pool_edit(
+    project_root: String,
     episode_id: String,
     asset_id: String,
     patch: PoolPatch,
     state: State<'_, AppState>,
 ) -> Result<Vec<PoolRow>, String> {
     state
-        .active()?
+        .project(&project_root)?
         .pool(Some(&episode_id), Some((&asset_id, patch)))
 }
 
 #[tauri::command]
 pub(crate) fn archive_asset_to_pool(
+    project_root: String,
     id: String,
     episode_id: String,
     implicit_root: bool,
     state: State<'_, AppState>,
 ) -> Result<ProjectSnapshot, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.archive_to_pool(&id, &episode_id, implicit_root)?;
     rt.snapshot()
@@ -164,13 +178,14 @@ pub(crate) fn archive_asset_to_pool(
 
 #[tauri::command]
 pub(crate) fn archive_asset_to_act(
+    project_root: String,
     id: String,
     episode_id: String,
     implicit_root: bool,
     act: String,
     state: State<'_, AppState>,
 ) -> Result<ProjectSnapshot, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     rt.archive_to_act(&id, &episode_id, implicit_root, &act)?;
     rt.snapshot()
@@ -178,11 +193,12 @@ pub(crate) fn archive_asset_to_act(
 
 #[tauri::command]
 pub(crate) fn import_media_files(
+    project_root: String,
     target_rel_dir: String,
     source_paths: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     project::import(
         &rt.root,

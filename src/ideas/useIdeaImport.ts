@@ -1,11 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { saving } from "../control";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import type { Asset, Camera } from "../types";
 import { modalOpen } from "../workspace/historyShortcuts";
 import type { Project } from "../workspace/useProject";
-import { ideasApi } from "./api";
 import { toBoard, type Point } from "./geometry";
 import { appendIdeas } from "./placement";
 
@@ -24,11 +23,13 @@ interface Options {
 }
 
 export function useIdeaImport({ project, id, stage, cameras, locked, setBusy, report, resetSearch }: Options) {
+  const { ideasApi, saving, element } = useProjectScope();
+  const foreground = useProjectActive();
   const { projectRoot: root, ideas } = project;
   const [over, setOver] = useState(false);
   const inFlight = useRef(false);
   async function place(load: () => Promise<Asset[] | string | null>, drop?: Point) {
-    if (!stage.current || locked || inFlight.current) return;
+    if (!foreground || !stage.current || locked || inFlight.current) return;
     const at = drop ?? { x: stage.current.clientWidth / 2, y: stage.current.clientHeight / 2 };
     const point = toBoard(at, cameras.get(id) ?? { x: 0, y: 0, zoom: 1 });
     inFlight.current = true;
@@ -71,7 +72,7 @@ export function useIdeaImport({ project, id, stage, cameras, locked, setBusy, re
 
   function paste(event: ClipboardEvent) {
     const data = event.clipboardData;
-    if (locked || !data || event.defaultPrevented || modalOpen() ||
+    if (locked || !data || event.defaultPrevented || modalOpen(element) ||
         (event.target instanceof Element && event.target.closest(
           'textarea, input, select, [contenteditable], [role="textbox"], .terminal-panel, dialog'))) return;
     const files = [...data.files].filter(file => /^image\/(png|jpe?g|webp|bmp|tiff?)$/i.test(file.type));
@@ -91,27 +92,29 @@ export function useIdeaImport({ project, id, stage, cameras, locked, setBusy, re
 
   const latest = useRef({ locked, paste, place });
   useLayoutEffect(() => { latest.current = { locked, paste, place }; });
-  useEffect(() => {
-    let active = true;
+  useLayoutEffect(() => {
+    if (!foreground) { setOver(false); return; }
+    // Tauri can still deliver a queued event until asynchronous unlisten completes.
+    let listening = true;
     const onPaste = (event: ClipboardEvent) => latest.current.paste(event);
     window.addEventListener("paste", onPaste);
     const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (!active) return;
+      if (!listening) return;
       const rect = stage.current?.getBoundingClientRect();
-      if (!rect || payload.type === "leave" || latest.current.locked || modalOpen()) return setOver(false);
+      if (!rect || payload.type === "leave" || latest.current.locked || modalOpen(element)) return setOver(false);
       const x = payload.position.x / window.devicePixelRatio - rect.left;
       const y = payload.position.y / window.devicePixelRatio - rect.top;
       const inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
       setOver(inside && payload.type !== "drop");
       if (inside && payload.type === "drop" && payload.paths.length)
         void latest.current.place(() => ideasApi.importFiles(root, payload.paths), { x, y });
-    }).catch(err => { if (active) report(String(err)); });
+    }).catch(err => { if (listening) report(String(err)); });
     return () => {
-      active = false;
+      listening = false;
       window.removeEventListener("paste", onPaste);
       void unlisten.then(stop => stop?.());
     };
-  }, [root, stage, report]);
+  }, [foreground, element, ideasApi, root, stage, report]);
 
   function add(asset: Asset, fromProject: boolean) {
     void place(() => fromProject ? ideasApi.importFiles(root, [root + "/" + asset.relPath]) : Promise.resolve([asset]));

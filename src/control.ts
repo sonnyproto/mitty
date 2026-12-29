@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { createActivity } from "./workspace/activity";
+import { ProjectScope } from "./workspace/ProjectScope";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -32,7 +34,7 @@ export interface Renamed {
 }
 
 export type WindowAction = (
-  | { type: "state" | "recent" | "close" | "quit" | "dismiss" }
+  | { type: "activeProject" | "state" | "recent" | "close" | "quit" | "dismiss" }
   | { type: "prepare"; root: string; writes: boolean }
   | { type: "refresh"; root: string; rename?: Renamed; memory?: boolean; structure?: ProjectStructure }
   | { type: "open"; path: string; create: boolean }
@@ -48,7 +50,7 @@ export type WindowAction = (
   | { type: "seek"; at: number }
   | { type: "play" | "pause" | "stop" }
   | TerminalCommand
-) & { episode?: string; act?: string };
+) & { projectRoot?: string | null; episode?: string; act?: string };
 
 interface VideoPreviewState {
   asset: string;
@@ -126,21 +128,21 @@ export interface TransportControl {
 
 // Refuse to race editor gestures or deferred saves. The caller can refresh
 // and retry on an explicit 'busy' error; never replay a timed-out mutation.
-let pending = 0;
+export const homeActivity = createActivity();
+
 export function useEditing(active: boolean) {
+  const activity = useContext(ProjectScope) ?? homeActivity;
   useLayoutEffect(() => {
-    if (!active) return;
-    pending++;
-    return () => { pending--; };
-  }, [active]);
+    if (active) return activity.begin();
+  }, [active, activity]);
 }
 
-export async function saving<T>(work: Promise<T>) {
-  pending++;
-  try { return await work; } finally { pending--; }
+export function checkBusy(command: WindowAction, busy: boolean) {
+  const listing = command.type === "terminal" && command.mode === "list" && command.width == null;
+  if (busy && !listing && !["state", "recent", "refresh", "dismiss"].includes(command.type)) {
+    throw new Error("busy: finish the current edit or wait for the pending save");
+  }
 }
-
-export function editing() { return pending !== 0; }
 
 interface Envelope { id: string; command: WindowAction }
 
@@ -155,10 +157,6 @@ export function useDesktopControl(handle: (cmd: WindowAction) => unknown) {
       let result: unknown = null;
       let error: string | null = null;
       try {
-        const listingTabs = command.type === "terminal" && command.mode === "list" && command.width == null;
-        if (editing() && !listingTabs && !["state", "recent", "refresh", "dismiss"].includes(command.type)) {
-          throw new Error("busy: finish the current edit or wait for the pending save");
-        }
         // Commit synchronous selection/navigation before acknowledging it.
         result = await flushSync(() => latest.current(command)) ?? { applied: true };
       } catch (e) { error = e instanceof Error ? e.message : String(e); }

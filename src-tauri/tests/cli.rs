@@ -54,6 +54,38 @@ fn make(path: &Path, filter: &str) {
         .success());
 }
 
+// On Unix, both possible desktop descriptor directories can be isolated by
+// setting HOME and XDG_CACHE_HOME for just this child process.
+#[cfg(unix)]
+#[test]
+fn a_closed_terminal_project_cannot_fall_back_to_another_project_or_headless_mode() {
+    let temp = tempdir().unwrap();
+    let owner = temp.path().join("terminal owner");
+    let cwd = temp.path().join("working directory");
+    for project in [&owner, &cwd] {
+        fs::create_dir_all(project.join("acts")).unwrap();
+    }
+    for args in [["--active", "status"], ["ui", "state"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mitty-cli"))
+            .current_dir(&cwd)
+            .env("HOME", temp.path())
+            .env("XDG_CACHE_HOME", temp.path())
+            .env("MITTY_CLI_PROFILE", "closedtest")
+            .env("MITTY_PROJECT", &owner)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(
+            failure["error"].as_str().unwrap().contains("not open"),
+            "{failure}"
+        );
+        assert!(!owner.join(".mitty").exists());
+        assert!(!cwd.join(".mitty").exists());
+    }
+}
+
 #[test]
 fn projects_draft_conflicts_and_discovery() {
     let tmp = tempdir().unwrap();

@@ -1,5 +1,5 @@
 import { useEditing } from "../control";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Star,
   Play,
@@ -19,7 +19,8 @@ import { TrashButton } from "./TrashButton";
 import { ImageTagList } from "./ImageTags";
 import { PoolCaption, type PoolCard } from "./PoolCard";
 import { VideoPlayButton } from "./VideoPreview";
-import { formatDuration, thumbUrl, videoSourceUrl } from "../api";
+import { formatDuration } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { previewSrtSummary } from "../srt";
 import { VOICE_HEIGHT } from "../libraryCanvas";
 
@@ -55,7 +56,7 @@ interface AssetNodeProps {
   poolCard?: PoolCard;
   isSelected: boolean;
   isHoveringVideo: boolean;
-  voice?: { progress: number; error?: string };
+  voice?: { progress: number; paused?: boolean; error?: string };
   compactVoice?: boolean;
   archiveLabel?: string | null;
   pickActionLabel?: string | null;
@@ -73,6 +74,21 @@ interface AssetNodeProps {
   onAddToCut: (e: React.MouseEvent, asset: Asset) => void;
   onArchiveToAct?: (e: React.MouseEvent, asset: Asset) => void;
   onSaveSrt?: (asset: Asset, srtContent: string, auto: boolean) => void;
+}
+
+function HoverVideo({ src, failed }: { src: string; failed: (src: string) => void }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useLayoutEffect(() => {
+    const video = ref.current!;
+    video.src = src;
+    return () => {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [src]);
+  return <video ref={ref} aria-hidden className="block-hover-video"
+    onError={e => { if (e.currentTarget.error) failed(src); }} autoPlay muted loop playsInline preload="auto" />;
 }
 
 export const AssetNode = React.memo(function AssetNode({
@@ -99,6 +115,7 @@ export const AssetNode = React.memo(function AssetNode({
   onArchiveToAct,
   onSaveSrt,
 }: AssetNodeProps) {
+  const { thumbUrl, videoSourceUrl } = useProjectScope();
   const [editingSrt, setEditingSrt] = useState(false);
   useEditing(editingSrt);
   const [srtDraft, setSrtDraft] = useState(asset.srtText ?? "");
@@ -118,7 +135,7 @@ export const AssetNode = React.memo(function AssetNode({
   const canTag = !!poolCard || asset.mediaKind === "image";
   const tags = canTag ? Object.entries(asset.tags) : [];
   const favoriteLabel = asset.picked ? "Remove from favorites" : "Add to favorites";
-  const isPlayingAudio = !!voice && !voice.error;
+  const isPlayingAudio = !!voice && !voice.error && !voice.paused;
   const voiceError = voice?.error ?? (!asset.audioFile && asset.status === "error"
     ? "Preview unavailable. Check the source and refresh the project." : undefined);
   const bars = asset.waveform ?? Array.from({ length: 36 }, () => 0.18);
@@ -214,19 +231,7 @@ export const AssetNode = React.memo(function AssetNode({
             </div>
           )}
 
-          {hoverSrc && !hoverFailed && (
-            <video
-              aria-hidden
-              src={hoverSrc}
-              className="block-hover-video"
-              onError={() => setFailedHover(hoverSrc)}
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-            />
-          )}
+          {hoverSrc && !hoverFailed && <HoverVideo src={hoverSrc} failed={setFailedHover} />}
 
           {asset.mediaKind === "video" && <VideoPlayButton asset={asset} onPlay={onPlayVideo} />}
 
@@ -237,11 +242,11 @@ export const AssetNode = React.memo(function AssetNode({
               onPointerDown={e => e.stopPropagation()} onClick={() => onEditTags(asset)}>
               <Tags size={14} aria-hidden />
             </button>}
-            {!poolCard && archiveLabel && onArchiveToAct && (
+            {archiveLabel && onArchiveToAct && (
               <button
                 type="button"
                 className="block-pill-btn"
-                title={`Archive generation into ${archiveLabel}`}
+                title={`Move file to ${archiveLabel}’s Generation Pool`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => onArchiveToAct(e, asset)}
               >
@@ -266,7 +271,7 @@ export const AssetNode = React.memo(function AssetNode({
               </button>
             ) : (
               <>
-                {(asset.mediaKind === "video" ||
+                {!(poolCard && archiveLabel) && (asset.mediaKind === "video" ||
                   asset.mediaKind === "audio") && (
                   <button
                     type="button"

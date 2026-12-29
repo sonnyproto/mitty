@@ -1,6 +1,7 @@
 /* Keep shared rules before their component overrides. */
 @import "./styles/base.css";
 @import "./styles/sidebar.css";
+@import "./styles/projectStrip.css";
 @import "./styles/libraryBrowser.css";
 @import "./styles/episodeTree.css";
 @import "./styles/topBar.css";

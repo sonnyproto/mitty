@@ -2,7 +2,7 @@
 // An isolated webview and pipe registry keep the developer's project untouched.
 import { spawn, spawnSync } from "node:child_process";
 import { strict as assert } from "node:assert";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, rmdirSync } from "node:fs";
+import { mkdirSync, unlinkSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, rmdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -15,6 +15,7 @@ const env = {
   MITTY_CLI_PROFILE: randomBytes(5).toString("hex"),
   TAURI_CONFIG: JSON.stringify({"identifier":"com.sonnyproto.mitty.tests","app":{"windows":[{"label":"main","title":"Mitty CLI checks","width":1200,"height":850,"visible":false,"focus":false,"incognito":true,"backgroundThrottling":"disabled"}]}}),
 };
+delete env.MITTY_PROJECT;
 const bin = name => resolve(process.env.CARGO_TARGET_DIR || "src-tauri/target", "debug", name + (process.platform === "win32" ? ".exe" : ""));
 const buildArgs = ["build", "--locked", "--offline", "--manifest-path", "src-tauri/Cargo.toml", "--features", "tauri/custom-protocol", "--bins"];
 const build = spawnSync("cargo", buildArgs, { env, stdio: "inherit" });
@@ -26,7 +27,13 @@ const audio = join(tmp, "voice.wav");
 // Exercise the environment of a Finder-launched app when Homebrew is available.
 const hasHomebrewMedia = process.platform === "darwin" && ["/opt/homebrew/bin", "/usr/local/bin"]
   .some(dir => ["ffmpeg", "ffprobe"].every(tool => existsSync(join(dir, tool))));
-const desktopEnv = hasHomebrewMedia ? { ...env, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } : env;
+const desktopEnv = { ...env };
+if (hasHomebrewMedia) {
+  // Temporarily insert a gate in front of a single FFmpeg export. Keep the
+  // directory empty for the Finder PATH fallback and all other media tests.
+  desktopEnv.PATH = tmp + ":/usr/bin:/bin:/usr/sbin:/sbin";
+  desktopEnv.MITTY_TEST_GATE = tmp;
+}
 // Keep the existing WebView decoder checks on every platform. The second,
 // CLI-launched process below exercises automatic macOS backend selection.
 const app = spawn(bin("mitty"), [], {
@@ -45,6 +52,77 @@ function cli(...args) {
 const windowAction = (...args) => cli("ui", ...args);
 const edit = (...args) => cli("-p", project, ...args);
 const state = () => windowAction("state");
+
+async function checkPool(ids) {
+  // Two different clip pools can have the same number of visible cards.
+  const expected = [...ids].sort();
+  let current;
+  for (let i = 0; i < 65; i++) {
+    current = state();
+    const actual = current.assets.sort();
+    if (current.nav.kind === "pool" && actual.length === expected.length &&
+        actual.every((id, index) => id === expected[index])) return;
+    await delay(50);
+  }
+  assert.equal(current.nav.kind, "pool");
+  assert.deepEqual(current.assets, expected);
+}
+
+async function checkClipPools(image) {
+  const root = join(tmp, "Clip pools");
+  const run = (...args) => cli("-p", root, ...args);
+  const first = "act-01", second = "Outtakes", episode = "ep-01";
+  const list = clip => run("pool", "list", ...(clip ? ["-c", clip] : ["-e", episode]));
+  const ids = clip => list(clip).map(row => row.assetId).sort();
+  windowAction("open", root, "--create");
+  run("clip", "create", second);
+  const [one] = run("import", "-c", first, image);
+  const [two] = run("import", "-c", second, image);
+  const [shared] = run("import", "-e", episode, original);
+  assert.deepEqual(run("index").errors, []);
+  assert.notEqual(one.id, two.id);
+  assert.deepEqual(ids(), [one.id, two.id, shared.id].sort());
+  assert.deepEqual(ids(first), [one.id]);
+  assert.deepEqual(ids(second), [two.id]);
+  const owners = asset => list().find(row => row.assetId === asset.id).clipIds;
+  assert.deepEqual(owners(one), [first]);
+  assert.deepEqual(owners(two), [second]);
+  assert.deepEqual(owners(shared), []);
+  run("pool", "edit", two.id, "-c", second, "--title", "Second only");
+  assert.throws(() => run("pool", "edit", two.id, "-c", first, "--title", "Wrong clip"), /not in this Generation Pool/i);
+  assert.equal(list(second)[0].title, "Second only");
+  run("ui", "go", "pool", "-c", second);
+  await checkPool([two.id]);
+  run("ui", "go", "pool", "-e", episode, "unassigned");
+  await checkPool([shared.id]);
+  run("ui", "go", "pool", "-c", first);
+  await checkPool([one.id]);
+
+  // The open canvas must follow edits without navigating away or refreshing.
+  const [placed] = run("cut", "append", shared.id, "-c", first).cut.clips;
+  await checkPool([one.id, shared.id]);
+  assert.deepEqual(owners(shared), [first]);
+  assert.deepEqual(ids(first), [one.id, shared.id].sort());
+  assert.deepEqual(ids(second), [two.id]);
+  const [alsoPlaced] = run("cut", "append", shared.id, "-c", second).cut.clips;
+  assert.deepEqual(owners(shared).sort(), [first, second].sort());
+  run("cut", "delete", placed.id, "-c", first);
+  await checkPool([one.id]);
+  assert.deepEqual(owners(shared), [second]);
+  assert.deepEqual(ids(first), [one.id]);
+  run("ui", "go", "pool", "-c", second);
+  await checkPool([two.id, shared.id]);
+  run("cut", "delete", alsoPlaced.id, "-c", second);
+  await checkPool([two.id]);
+  assert.deepEqual(owners(shared), []);
+  assert.deepEqual(ids(second), [two.id]);
+  run("ui", "go", "pool", "-e", episode, "unassigned");
+  await checkPool([shared.id]);
+  run("ui", "close");
+  windowAction("forget", root);
+  console.log("PASS: separate clip pools, scoped edits and live assignment of shared media by cut references");
+}
+
 async function ready() {
   for (let i = 0; i < 80; i++) {
     assert.equal(app.exitCode, null, "desktop process exited");
@@ -64,6 +142,7 @@ try {
   console.log("Window acknowledged CLI. Testing media workflow.");
   windowAction("open", project, "--create");
   assert.equal(state().projectRoot, project);
+  assert.deepEqual(state().projects, [{ root: project, active: true, busy: false }]);
   const defaultTree = [{ id: "ep-01", expanded: true, acts: [{ name: "act-01", expanded: true }] }];
   assert.deepEqual(state().tree, defaultTree);
   assert.equal(state().actTab, "draft");
@@ -429,7 +508,67 @@ try {
   assert.notEqual(crossed.active.a1, mixed.active.a1);
   assert.equal(crossed.audio.a1.seeks, mixed.audio.a1.seeks);
   windowAction("stop");
-  edit("cut","export",join(tmp,"out.mp4"));
+  if (hasHomebrewMedia) {
+    const parallel = join(tmp, "Parallel");
+    windowAction("open", parallel, "--create");
+    const second = (...args) => cli("-p", parallel, ...args);
+    const [parallelVideo] = second("import", original);
+    second("index");
+    second("ui", "go", "cut");
+    windowAction("open", project);
+    const initial = state();
+    assert.deepEqual(initial.projects, [
+      { root: project, active: true, busy: false }, { root: parallel, active: false, busy: false },
+    ]);
+    assert.equal(second("ui", "state").projectRoot, parallel);
+    assert.throws(() => second("ui", "play"), /ui open/);
+    assert.throws(() => second("ui", "preview", parallelVideo.id), /ui open/);
+    const gate = join(tmp, "ffmpeg");
+    const ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].find(existsSync);
+    writeFileSync(gate, `#!/bin/sh
+for arg do
+  if [ "$arg" = "+faststart" ]; then
+    touch "$MITTY_TEST_GATE/exporting"
+    i=0
+    while [ ! -f "$MITTY_TEST_GATE/release" ] && [ "$i" -lt 100 ]; do
+      i=$((i + 1))
+      sleep 0.05
+    done
+    break
+  fi
+done
+exec "${ffmpeg}" "$@"
+`, { mode: 0o700 });
+    const exporter = spawn(bin("mitty-cli"), ["--json", "-p", project, "cut", "export", join(tmp, "out.mp4")],
+      { env, stdio: ["ignore", "ignore", "inherit"] });
+    const done = new Promise(resolve => exporter.once("exit", resolve));
+    try {
+      for (let i = 0; i < 160 && !existsSync(join(tmp, "exporting")); i++) await delay(30);
+      assert.ok(existsSync(join(tmp, "exporting")), "the controlled export did not start");
+      const start = performance.now();
+      second("cut", "append", parallelVideo.id);
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed < 2500, "B waited for the 5s export gate: " + elapsed);
+      assert.equal(exporter.exitCode, null);
+      console.log("PASS: B edited its cut during A's export in", Math.round(elapsed), "ms");
+    } finally {
+      writeFileSync(join(tmp, "release"), "");
+      await done;
+      unlinkSync(gate);
+    }
+    assert.equal(exporter.exitCode, 0);
+    const after = state();
+    assert.equal(after.projectRoot, project);
+    assert.deepEqual(after.nav, initial.nav);
+    assert.equal(after.transport.playhead, initial.transport.playhead);
+    assert.equal(after.transport.selectedClipId, initial.transport.selectedClipId);
+    const other = second("ui", "state");
+    assert.equal(other.transport.clips.length, 2);
+    assert.equal(other.transport.canUndo, true);
+    second("ui", "close");
+    windowAction("forget", parallel);
+    assert.equal(state().projectRoot, project);
+  } else edit("cut","export",join(tmp,"out.mp4"));
   assert.ok(existsSync(join(tmp,"out.mp4")));
   const terminal = (...args) => windowAction("terminal", ...args);
   const modes = cli("schema", "ui", "terminal").cli.arguments;
@@ -528,6 +667,20 @@ try {
   assert.equal(heldSource.preview, moved.id);
   assert.equal(heldSource.video.paused, true);
   assert.equal(heldSource.transport.playhead, 0.5);
+  const switchProject = join(tmp, "Switch test");
+  const heldTabs = terminal("list").tabs.map(t => t.id);
+  windowAction("open", switchProject, "--create");
+  assert.equal(state().actTab, "draft");
+  windowAction("open", project);
+  const restoredSource = await sourceAt(s => !s.playing && s.id === moved.id);
+  assert.equal(restoredSource.transport.playhead, 0.5);
+  assert.equal(restoredSource.transport.timeline.pixelsPerSecond, heldSource.transport.timeline.pixelsPerSecond);
+  assert.deepEqual(terminal("list").tabs.map(t => t.id), heldTabs);
+  assert.ok(Math.abs(restoredSource.transport.source.time - heldSource.transport.source.time) < 0.15);
+  windowAction("open", switchProject);
+  windowAction("close");
+  assert.equal(state().projectRoot, project);
+  console.log("PASS: tab switching retains the paused source, cut position, zoom and terminals");
   windowAction("preview", moved.id);
   await sourceAt(s => s.playing && s.time >= heldSource.transport.source.time);
   assert.throws(() => windowAction("preview", "missing"), /outside this cut/);
@@ -647,13 +800,8 @@ try {
   assert.deepEqual(state().assets, []);
   const poolInputs = edit("import", "-e", "ep-02", layerPng, layerPng);
   assert.ok(poolInputs.every(a => a.relPath.startsWith("episodes/ep-02/generations/")));
-  windowAction("go", "pool", "-e", "ep-02");
+  windowAction("go", "pool", "-e", "ep-02", "unassigned");
   const poolIds = poolInputs.map(a => a.id).sort();
-  const checkPool = async ids => {
-    for (let i = 0; i < 65 && state().assets.length !== ids.length; i++) await delay(50);
-    assert.deepEqual(state().assets.sort(), ids);
-    assert.equal(state().nav.kind, "pool");
-  };
   await checkPool(poolIds);
   const [v1, v2] = edit("pool", "list", "-e", "ep-02");
   edit("pool", "edit", v2.assetId, "-e", "ep-02", "--title", "Night city", "--model", "Example", "--group", String(v1.number));
@@ -666,7 +814,7 @@ try {
   const numbered = edit("pool", "list", "-e", "ep-02");
   assert.equal(numbered[1].number, v2.number);
   assert.equal(numbered[1].title, "Night city");
-  console.log("PASS: episode pool import, live version stacking, version search and stable numbers");
+  console.log("PASS: unassigned episode media, live version stacking, version search and stable numbers");
   windowAction("go", "cut", "-e", "ep-02");
   assert.deepEqual(state().transport.clips, []);
   windowAction("go", "generations");
@@ -788,6 +936,7 @@ try {
   assert.deepEqual(cli("--active", "memory", "list").entries, []);
   windowAction("close");
   windowAction("forget",otherProject);
+  await checkClipPools(layerPng);
   windowAction("open",project);
   windowAction("go", "ideas");
   assert.equal(state().ideas.revision, updatedIdeas.revision);
@@ -813,6 +962,7 @@ try {
   assert.equal(reopened[0].composition.layers[0].layout.x, 40);
   assert.equal(reopened[0].composition.layers[0].assetRelPath, reopened[0].assetRelPath);
   windowAction("close");
+  windowAction("forget",switchProject);
   windowAction("forget",project);
   assert.equal(windowAction("recent").length,0);
   windowAction("quit");
@@ -845,6 +995,31 @@ try {
       assert.fail(file + " did not contain " + value);
     };
     const windows = process.platform === "win32";
+    // Run the CLI from the real PTY while a different project is in front.
+    if (!windows) {
+      windowAction("open", switchProject);
+      await waitStatus(1, "running");
+      windowAction("open", project);
+      const inB = (...args) => cli("-p", switchProject, "ui", ...args);
+      const cliPath = "'" + bin("mitty-cli").replaceAll("'", "'\\''") + "'";
+      inB("terminal", "--input", cliPath + " --active status > owner.json && " +
+        cliPath + " ui state > ui-owner.json && touch done.txt", "--enter");
+      for (let i = 0; i < 100 && !existsSync(join(switchProject, "done.txt")); i++) await delay(80);
+      for (const output of ["owner.json", "ui-owner.json"]) {
+        assert.equal(JSON.parse(readFileSync(join(switchProject, output), "utf8")).data.projectRoot, switchProject);
+      }
+      assert.equal(state().projectRoot, project);
+      inB("close");
+      const stale = spawnSync(bin("mitty-cli"), ["--active", "status"], {
+        env: { ...env, MITTY_PROJECT: switchProject }, encoding: "utf8",
+      });
+      assert.notEqual(stale.status, 0, "a closed PTY owner must never fall back to the foreground");
+      const explicit = spawnSync(bin("mitty-cli"), ["-p", project, "status"], {
+        env: { ...env, MITTY_PROJECT: switchProject }, encoding: "utf8",
+      });
+      assert.equal(JSON.parse(explicit.stdout).data.projectRoot, project);
+      console.log("PASS: PTY --active and implicit UI routing, explicit override and closed-owner refusal");
+    }
     const print = file => windows
       ? "Set-Content -Encoding ascii -Path " + file + " -Value $mittyTab"
       : "printf '%s' \"$mittyTab\" > " + file;
@@ -899,6 +1074,22 @@ try {
         return t.native?.status === "ready" && condition(t, t.native);
       });
       await nativeAt((t, p) => !p.playing);
+      windowAction("play");
+      await nativeAt((t, p) => p.playing && t.playhead > 0.15);
+      windowAction("open", switchProject);
+      await delay(150);
+      windowAction("open", project);
+      const tabPaused = await nativeAt((t, p) => !t.playing && !p.playing);
+      assert.ok(tabPaused.playhead > 0);
+      await delay(120);
+      assert.equal(state().transport.playhead, tabPaused.playhead);
+      windowAction("play");
+      await nativeAt((t, p) => p.playing && t.playhead > tabPaused.playhead);
+      cli("-p", switchProject, "ui", "close");
+      await nativeAt((t, p) => t.playing && p.playing && t.playhead > tabPaused.playhead + 0.15);
+      windowAction("stop");
+      await nativeAt((t, p) => !p.playing && !t.playing);
+      console.log("PASS: switching pauses native playback and closing a background project leaves it running");
       // The WebView reads each waveform through the real command, not the indexed bars.
       const sounds = edit("cut", "show", ...scope).cut.clips.filter(c => c.track !== "v1").length;
       await nativeAt(t => t.timeline.detailedWaveforms === sounds);

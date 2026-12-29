@@ -162,13 +162,14 @@ export interface ActSection {
   durationSec: number;
 }
 
-/** One clip and the clips its timeline plays. Derived, never stored. */
+/** One clip's timeline summary and sidebar visibility. */
 export interface ClipRow {
   name: string;
   durationSec: number;
   clipCount: number;
   children: string[];
   topLevel: boolean;
+  archived?: boolean;
   firstVideoId?: string;
   problem?: string;
 }
@@ -281,6 +282,7 @@ export interface PipelineStats {
 }
 
 export interface ProjectSnapshot {
+  projectKey: string;
   projectRoot: string;
   structure: ProjectStructure;
   assets: Asset[];
@@ -316,7 +318,7 @@ export type NavSection =
   | { kind: "memory"; path: string }
   | { kind: LibraryKind; name: string }
   | { kind: "generations" }
-  | { kind: "pool"; episodeId: string; act?: never }
+  | { kind: "pool"; episodeId: string; act?: string }
   | { kind: "act"; episodeId: string; act: string }
   | DescriptionNav
   | CutNav;

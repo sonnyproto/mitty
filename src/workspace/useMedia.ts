@@ -1,12 +1,12 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api } from "../api";
-import { saving, type PreviewControl } from "../control";
+import { useProjectScope } from "./ProjectScope";
+import { type PreviewControl } from "../control";
 import { filterMedia, imageTagOptions } from "../imageTags";
 import { folderOf, isUnsorted } from "../library";
 import { boardOrigin, libraryLayout } from "../libraryCanvas";
 import { usePool } from "./usePool";
-import { poolFolder, type PoolPatch, type PoolCards } from "../pool";
+import { type PoolPatch, type PoolCards } from "../pool";
 import { actPath } from "../storyTree";
 import type { Asset, AssetTags } from "../types";
 import { changeAsset } from "./assets";
@@ -22,6 +22,7 @@ export type Media = ReturnType<typeof useMedia>;
 export function useMedia(
   project: Project, navigation: Navigation, setErrorBanner: ReportError,
 ) {
+  const { api, saving } = useProjectScope();
   const { assets, structure, memory, applySnapshot, setAssets, isCurrent } = project;
   const { activeEpisode, nav, actTab, entry, libraryTab, libraryCanvasPath, search, imageTag, showMediaTools } = navigation;
   const pool = usePool(project, navigation, setErrorBanner);
@@ -87,21 +88,22 @@ export function useMedia(
   const boardVoices = useMemo(() => board && character ? scopedAssets.filter(a => a.mediaKind === "audio") : [],
     [board, character, scopedAssets]);
 
+  const target = navigation.archiveTargetAct;
   const handleArchiveToAct = useCallback(
     async (asset: Asset) => {
-      if (!activeEpisode) return;
+      if (!activeEpisode?.acts.includes(target)) return;
       try {
         setErrorBanner(null);
-        const snapshot = await saving(api.archiveAssetToPool(asset.id, activeEpisode.id, activeEpisode.implicitRoot));
+        const snapshot = await saving(api.archiveAssetToAct(asset.id, activeEpisode.id, activeEpisode.implicitRoot, target));
         applySnapshot(snapshot);
       } catch (err) {
         setErrorBanner(String(err));
       }
     },
-    [activeEpisode, applySnapshot, setErrorBanner]
+    [activeEpisode, target, api, saving, applySnapshot, setErrorBanner]
   );
 
-  const scope = nav.kind === "pool" ? "pool/" + nav.episodeId : nav.kind === "act" ? "act/" + nav.episodeId + "/" + nav.act
+  const scope = nav.kind === "pool" ? "pool/" + nav.episodeId + "/" + (nav.act ?? "") : nav.kind === "act" ? "act/" + nav.episodeId + "/" + nav.act
     : entry ? entry.kind + "/" + entry.name : "generations";
   const history = useMemo(() => new MediaHistory(), [memory]);
   const [drag, setDrag] = useState<{ id: string; canvasX: number; canvasY: number } | null>(null);
@@ -215,7 +217,8 @@ export function useMedia(
       } else if (nav.kind === "location" || nav.kind === "prop") {
         targetRelDir = `assets/${nav.kind === "location" ? "locations" : "props"}/${nav.name}`;
       } else if ((nav.kind === "pool" || nav.kind === "act") && activeEpisode) {
-        targetRelDir = poolFolder(activeEpisode);
+        if (!nav.act || !activeEpisode.acts.includes(nav.act)) return;
+        targetRelDir = actPath(activeEpisode, nav.act) + "generations";
       }
 
       try {

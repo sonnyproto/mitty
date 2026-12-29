@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, ImagePlus, Play, Plus, Trash2, X } from "lucide-react";
 import type { PoolRow } from "../pool";
@@ -6,7 +6,9 @@ import { folderLabel } from "../storyTree";
 import { useEditing } from "../control";
 import type { StoryboardSession } from "../workspace/storyboardSession";
 import { usePageHistory } from "../workspace/pageHistory";
-import { FramePicker, useBoardDialog } from "../storyboard/Frames";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
+import { FramePicker } from "../storyboard/Frames";
+import { useProjectDialog } from "./useProjectDialog";
 import { Preview } from "../storyboard/Preview";
 import { removeShotShortcut } from "../storyboard/shortcuts";
 import { insertShot, preserveLayout, removeShot } from "../storyboard/geometry";
@@ -35,7 +37,7 @@ const fields = [
 function Details({ shot, label, change, close }: {
   shot: StoryboardShot; label: string; change: (patch: Partial<StoryboardShot>) => void; close: () => void;
 }) {
-  const dialog = useBoardDialog();
+  const dialog = useProjectDialog();
   const [draft, setDraft] = useState<string | null>(null);
   return <dialog ref={dialog} className="board-details" aria-label={label + " details"}
     onCancel={e => { e.preventDefault(); close(); }}>
@@ -65,6 +67,8 @@ function Details({ shot, label, change, close }: {
 }
 
 export function Storyboard({ episode, session, assets, poolRows, shots, saving, error }: Props) {
+  const scope = useProjectScope();
+  const active = useProjectActive();
   const { actId: act, selectedId, select, edit: onChange, patch: change } = session;
   const board = useRef<HTMLElement>(null);
   const [gesture, setGesture] = useState(false);
@@ -88,6 +92,7 @@ export function Storyboard({ episode, session, assets, poolRows, shots, saving, 
 
   useLayoutEffect(() => {
     if (!gesture) return;
+    if (!active) { setGesture(false); return; }
     const finish = () => setGesture(false);
     window.addEventListener("pointerup", finish, true);
     window.addEventListener("pointercancel", finish, true);
@@ -97,16 +102,16 @@ export function Storyboard({ episode, session, assets, poolRows, shots, saving, 
       window.removeEventListener("pointercancel", finish, true);
       window.removeEventListener("blur", finish);
     };
-  }, [gesture]);
+  }, [active, gesture]);
   const blocked = !!(gesture || confirming || picker || details || preview);
   usePageHistory({
     canUndo: !blocked && session.canUndo, canRedo: !blocked && session.canRedo,
     undo: session.undo, redo: session.redo,
   });
-  useEffect(() => {
-    if (blocked || !shot) return;
+  useLayoutEffect(() => {
+    if (!active || blocked || !shot) return;
     function key(event: KeyboardEvent) {
-      if (!removeShotShortcut(event, board.current)) return;
+      if (!removeShotShortcut(event, board.current, scope.element)) return;
       event.preventDefault();
       void remove();
     }

@@ -1,13 +1,12 @@
-use super::{AppState, Open};
+use super::{canonical_folder, AppState, Open};
 use crate::{
     cut_history::OrderChange,
     location_tags,
-    memory::current_process_rss_mb,
     models::{EpisodeInfo, PipelineStats, ProjectSnapshot, ProjectStructure},
-    project, trash,
+    trash,
 };
 use std::path::PathBuf;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 pub(crate) fn get_default_location() -> String {
@@ -36,28 +35,39 @@ pub(crate) fn get_default_location() -> String {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-pub(crate) fn create_new_project(
-    path: String,
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> Result<ProjectSnapshot, String> {
-    project::init(std::path::Path::new(&path))?;
-    open_project(path, state, app)
+async fn open(request: Open, app: AppHandle) -> Result<ProjectSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().open(request, Some(app.clone()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn close_project(state: State<'_, AppState>) {
-    let _ = state.close();
+pub(crate) async fn canonical_project_root(path: PathBuf) -> Result<PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || canonical_folder(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn open_project(
-    path: String,
-    state: State<'_, AppState>,
+pub(crate) async fn create_new_project(
+    path: PathBuf,
     app: AppHandle,
 ) -> Result<ProjectSnapshot, String> {
-    state.open(Open::Folder(path.into()), app)
+    open(Open::Create(path), app).await
+}
+
+#[tauri::command]
+pub(crate) async fn close_project(project_root: String, app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().close(&project_root))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn open_project(path: PathBuf, app: AppHandle) -> Result<ProjectSnapshot, String> {
+    open(Open::Folder(path), app).await
 }
 
 #[tauri::command]
@@ -65,7 +75,7 @@ pub(crate) async fn refresh_project(
     project_root: String,
     state: State<'_, AppState>,
 ) -> Result<ProjectSnapshot, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     tauri::async_runtime::spawn_blocking(move || rt.rescan(&project_root))
         .await
         .map_err(|e| e.to_string())?
@@ -79,7 +89,7 @@ pub(crate) async fn trash_item(
     app: AppHandle,
 ) -> Result<Option<ProjectSnapshot>, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     tauri::async_runtime::spawn_blocking(move || {
         rt.trash(&project_root, &target, |message| {
             app.dialog()
@@ -98,29 +108,22 @@ pub(crate) async fn trash_item(
 }
 
 #[tauri::command]
-pub(crate) fn rebuild_index(
-    state: State<'_, AppState>,
+pub(crate) async fn rebuild_index(
+    project_root: String,
     app: AppHandle,
 ) -> Result<ProjectSnapshot, String> {
-    state.open(Open::RebuildIndex, app)
+    open(Open::RebuildIndex(project_root), app).await
 }
 
 #[tauri::command]
-pub(crate) fn get_stats(state: State<'_, AppState>) -> PipelineStats {
-    if let Some(rt) = state.current_runtime() {
-        rt.stats()
-    } else {
-        PipelineStats {
-            total: 0,
-            ready: 0,
-            thumb_ready: 0,
-            pending: 0,
-            errored: 0,
-            rss_mb: current_process_rss_mb(),
-            project_root: None,
-            watching: false,
-        }
-    }
+pub(crate) async fn get_stats(
+    project_root: String,
+    state: State<'_, AppState>,
+) -> Result<PipelineStats, String> {
+    let rt = state.project(&project_root)?;
+    tauri::async_runtime::spawn_blocking(move || rt.stats())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -129,7 +132,7 @@ pub(crate) async fn location_tags(
     change: Option<location_tags::Change>,
     state: State<'_, AppState>,
 ) -> Result<location_tags::LocationTags, String> {
-    let rt = state.active_at(&project_root)?;
+    let rt = state.project(&project_root)?;
     tauri::async_runtime::spawn_blocking(move || rt.location_tags(change))
         .await
         .map_err(|e| e.to_string())?
@@ -142,18 +145,19 @@ pub(crate) fn order_acts(
     change: OrderChange,
     state: State<'_, AppState>,
 ) -> Result<ProjectStructure, String> {
-    state.active_at(&project_root)?.order_acts(&episode, change)
+    state.project(&project_root)?.order_acts(&episode, change)
 }
 
 #[tauri::command]
 pub(crate) fn create_bucket(
+    project_root: String,
     kind: String,
     name: String,
     episode_id: Option<String>,
     implicit_root: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<ProjectStructure, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     let ep = rt.bucket_episode(&kind, episode_id.as_deref(), implicit_root)?;
     rt.create(&kind, &name, ep.as_ref())
@@ -161,6 +165,7 @@ pub(crate) fn create_bucket(
 
 #[tauri::command]
 pub(crate) fn rename_bucket(
+    project_root: String,
     kind: String,
     old_name: String,
     new_name: String,
@@ -168,7 +173,7 @@ pub(crate) fn rename_bucket(
     implicit_root: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<ProjectSnapshot, String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let _guard = rt.edit_lock()?;
     let ep = rt.bucket_episode(&kind, episode_id.as_deref(), implicit_root)?;
     rt.rename(&kind, &old_name, &new_name, ep.as_ref())?;

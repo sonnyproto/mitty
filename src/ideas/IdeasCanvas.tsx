@@ -4,6 +4,7 @@ import { confirm } from "@tauri-apps/plugin-dialog";
 import type { Asset, Camera } from "../types";
 import { useEditing } from "../control";
 import { blocksPageShortcut } from "../workspace/historyShortcuts";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { bringForward, cardAt, connector, resizeCard, toBoard, withoutItem } from "./geometry";
 import type { Point, Selection } from "./geometry";
 import { EmptyIdeas, IdeaTools, SelectionTools, type Tool } from "./IdeaTools";
@@ -40,6 +41,8 @@ function position(event: { clientX: number; clientY: number }, stage: HTMLElemen
 
 export function IdeasCanvas({ board, assets, onChange, onImport, onPreview, onPromote, onCamera,
   onGesture, initialCamera, query, busy }: Props) {
+  const foreground = useProjectActive();
+  const { element } = useProjectScope();
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState("#315fc0");
   const [selected, setSelected] = useState<Selection | null>(null);
@@ -110,11 +113,12 @@ export function IdeasCanvas({ board, assets, onChange, onImport, onPreview, onPr
   useEffect(() => {
     if (gesture && (locked || board !== gesture.base)) cancel();
   }, [gesture, locked, board]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
+    if (!foreground) { cancel(); return; }
     window.addEventListener("blur", cancel);
     return () => window.removeEventListener("blur", cancel);
-  }, [active]);
+  }, [foreground, active]);
 
   function selectTool(next: Tool) {
     cancel();
@@ -167,9 +171,10 @@ export function IdeasCanvas({ board, assets, onChange, onImport, onPreview, onPr
     } else edit(item);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) return;
     function keydown(e: KeyboardEvent) {
-      if (locked || blocksPageShortcut(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (locked || blocksPageShortcut(e, element) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.activeElement !== document.body && !stage.current?.contains(document.activeElement)) return;
       const key = e.key.toLowerCase();
       if (key === "escape") selectTool("select");

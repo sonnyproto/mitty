@@ -1,10 +1,12 @@
 import { memo } from "react";
 import { AudioLines, FileWarning, GripHorizontal, Image, Play } from "lucide-react";
-import { formatDuration, thumbUrl } from "../api";
+import { formatDuration } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import type { Asset } from "../types";
 import type { IdeaCard } from "./types";
 
 function Media({ asset }: { asset?: Asset }) {
+  const { thumbUrl } = useProjectScope();
   if (!asset || asset.status === "error") {
     return <div className="idea-missing" title={asset?.error ?? undefined}>
       <FileWarning size={23} />{asset ? "Preview unavailable" : "Media offline"}

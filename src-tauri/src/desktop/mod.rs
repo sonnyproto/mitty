@@ -1,4 +1,4 @@
-//! Desktop session and command adapters. The CLI bridge shares the same active runtime.
+//! Desktop project sessions. Only the UI decides which workspace is visible.
 pub(crate) mod asset_files;
 pub(crate) mod assets;
 pub(crate) mod clips;
@@ -6,120 +6,154 @@ pub(crate) mod cut_sync;
 pub(crate) mod cuts;
 pub(crate) mod documents;
 pub(crate) mod ideas;
+#[cfg(target_os = "macos")]
+pub(crate) mod menu;
 pub(crate) mod projects;
 pub(crate) mod protocol;
 pub(crate) mod terminal;
 
-use crate::{bridge, models::ProjectSnapshot, worker::ProjectRuntime};
+use crate::{bridge, cli, models::ProjectSnapshot, project, worker::ProjectRuntime};
 use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tauri::AppHandle;
 
+struct OpenProject {
+    runtime: Arc<ProjectRuntime>,
+    shells: terminal::Shells,
+}
+
 #[derive(Default)]
 pub(crate) struct AppState {
-    // Serialize transitions without blocking readers during the initial scan.
+    // Serialize lifecycle changes without holding the lookup lock during I/O.
     transition: Mutex<()>,
-    runtime: Mutex<Option<Arc<ProjectRuntime>>>,
-    shells: terminal::Shells,
+    projects: Mutex<HashMap<PathBuf, OpenProject>>,
 }
 
 enum Open {
     Folder(PathBuf),
-    RebuildIndex,
+    Create(PathBuf),
+    RebuildIndex(String),
+}
+
+fn canonical_folder(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_dir() {
+        return Err(format!("directory does not exist: {}", path.display()));
+    }
+    cli::canonical(path)
 }
 
 impl AppState {
-    pub(crate) fn current_runtime(&self) -> Option<Arc<ProjectRuntime>> {
-        self.runtime.lock().ok()?.clone()
+    fn projects(&self) -> Result<MutexGuard<'_, HashMap<PathBuf, OpenProject>>, String> {
+        self.projects.lock().map_err(|e| e.to_string())
     }
 
-    fn active(&self) -> Result<Arc<ProjectRuntime>, String> {
-        self.current_runtime()
-            .ok_or_else(|| "no active project".into())
+    pub(crate) fn has_projects(&self) -> bool {
+        self.projects()
+            .map_or(true, |projects| !projects.is_empty())
     }
 
-    fn active_at(&self, root: &str) -> Result<Arc<ProjectRuntime>, String> {
-        let rt = self.active()?;
-        rt.require_root(root.as_ref())?;
-        Ok(rt)
+    pub(crate) fn project(&self, root: &str) -> Result<Arc<ProjectRuntime>, String> {
+        self.projects()?
+            .get(Path::new(root))
+            .map(|project| project.runtime.clone())
+            .ok_or_else(|| "project is not open".into())
     }
 
-    // A close followed by reopening the same folder still invalidates a reply.
-    pub(crate) fn is_current(&self, rt: &Arc<ProjectRuntime>) -> bool {
-        self.current_runtime()
-            .is_some_and(|current| Arc::ptr_eq(&current, rt))
+    fn media_project(&self, key: &str) -> Option<Arc<ProjectRuntime>> {
+        self.projects()
+            .ok()?
+            .values()
+            .find(|project| project.runtime.project_key == key)
+            .map(|project| project.runtime.clone())
     }
 
-    fn stop(&self, close_shells: bool) -> Result<Option<PathBuf>, String> {
-        let mut current = self.runtime.lock().map_err(|e| e.to_string())?;
-        if close_shells {
-            self.shells.close_all();
-        }
-        Ok(current.take().map(|rt| {
-            rt.shutdown();
-            rt.root.clone()
-        }))
+    // Closing and reopening the same folder must invalidate outstanding replies.
+    pub(crate) fn is_open(&self, rt: &Arc<ProjectRuntime>) -> bool {
+        self.projects().is_ok_and(|projects| {
+            projects
+                .get(&rt.root)
+                .is_some_and(|project| Arc::ptr_eq(&project.runtime, rt))
+        })
     }
 
-    pub(crate) fn close(&self) -> Result<(), String> {
-        let _transition = self.transition.lock().map_err(|e| e.to_string())?;
-        self.stop(true)?;
+    fn remove(&self, root: &str) -> Result<OpenProject, String> {
+        self.projects()?
+            .remove(Path::new(root))
+            .ok_or_else(|| "project is not open".into())
+    }
+
+    fn close(&self, root: &str) -> Result<(), String> {
+        let project = {
+            let _transition = self.transition.lock().map_err(|e| e.to_string())?;
+            let project = self.remove(root)?;
+            project.runtime.shutdown();
+            project
+        };
+        // Dropping shells can wait for children. Neither lock is held here.
+        drop(project);
         Ok(())
     }
 
-    fn open(&self, request: Open, app: AppHandle) -> Result<ProjectSnapshot, String> {
+    pub(crate) fn close_all(&self) -> Result<(), String> {
         let _transition = self.transition.lock().map_err(|e| e.to_string())?;
-        let root = match &request {
-            Open::Folder(path) => {
-                if !path.is_dir() {
-                    return Err(format!("directory does not exist: {}", path.display()));
+        let projects = std::mem::take(&mut *self.projects()?);
+        for project in projects.values() {
+            project.runtime.shutdown();
+        }
+        drop(_transition);
+        drop(projects);
+        Ok(())
+    }
+
+    fn open(&self, request: Open, app: Option<AppHandle>) -> Result<ProjectSnapshot, String> {
+        let transition = self.transition.lock().map_err(|e| e.to_string())?;
+        let (root, shells) = match &request {
+            Open::Folder(path) | Open::Create(path) => {
+                if matches!(request, Open::Create(_)) {
+                    std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
                 }
-                self.stop(true)?;
-                path.clone()
+                let root = canonical_folder(path)?;
+                // Normal tab selection never calls open. A repeated open after
+                // a WebView reload needs new channels, but keeps the edit history.
+                let existing = self
+                    .projects()?
+                    .get_mut(&root)
+                    .map(|project| (project.runtime.clone(), std::mem::take(&mut project.shells)));
+                if let Some((rt, old_shells)) = existing {
+                    let snapshot = rt.snapshot();
+                    drop(transition);
+                    drop(old_shells);
+                    return snapshot;
+                }
+                (root, terminal::Shells::default())
             }
-            Open::RebuildIndex => self.stop(false)?.ok_or("no active project")?,
+            Open::RebuildIndex(expected) => {
+                let project = self.remove(expected)?;
+                let root = project.runtime.root.clone();
+                project.runtime.shutdown();
+                (root, project.shells)
+            }
         };
-        // Acquire ownership before removing any cached index files.
         let lease =
             ProjectRuntime::try_lease(&root)?.ok_or("project is already open in another editor")?;
-        if matches!(request, Open::RebuildIndex) {
-            ProjectRuntime::discard_index(&root);
+        match request {
+            Open::Create(_) => project::init(&root)?,
+            Open::RebuildIndex(_) => ProjectRuntime::discard_index(&root),
+            Open::Folder(_) => (),
         }
-        let rt = ProjectRuntime::open(root, Some(app.clone()), lease)?;
-        let snapshot = rt.snapshot().inspect_err(|_| rt.shutdown())?;
-        let mut current = self.runtime.lock().map_err(|e| e.to_string())?;
-        bridge::register(&app, &rt.root);
-        *current = Some(rt);
+        let runtime = ProjectRuntime::open(root.clone(), app.clone(), lease)?;
+        let snapshot = runtime.snapshot().inspect_err(|_| runtime.shutdown())?;
+        self.projects()?
+            .insert(root.clone(), OpenProject { runtime, shells });
+        if let Some(app) = app {
+            bridge::register(&app, &root);
+        }
         Ok(snapshot)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reopening_the_same_folder_invalidates_in_flight_commands() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AppState::default();
-        let open = || {
-            let root = dir.path();
-            let lease = ProjectRuntime::try_lease(root).unwrap().unwrap();
-            let rt = ProjectRuntime::open(root.to_owned(), None, lease).unwrap();
-            *state.runtime.lock().unwrap() = Some(rt);
-            state.active_at(root.to_str().unwrap()).unwrap()
-        };
-        assert!(state.active().is_err());
-        let first = open();
-        assert!(state.is_current(&first));
-        assert!(state.active_at("another-project").is_err());
-        state.close().unwrap();
-        assert!(first.edit_lock().is_err());
-        let next = open();
-        assert!(!state.is_current(&first));
-        assert!(state.is_current(&next));
-        assert!(next.edit_lock().is_ok());
-    }
-}
+mod tests;

@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Clapperboard, Tags } from "lucide-react";
-import { api } from "../api";
-import { saving, useEditing } from "../control";
+import { useProjectScope } from "../workspace/ProjectScope";
+import { useProjectDialog } from "./useProjectDialog";
 import { assignedEpisodes, UNTAGGED } from "../library";
 import { folderLabel } from "../storyTree";
 import type { EpisodeInfo, LocationTags, ProjectStructure } from "../types";
@@ -10,6 +10,7 @@ import "./LocationEpisodes.css";
 // The sidebar is keyed by project root. Refresh and external folder changes
 // replace structure, while the open dialog keeps a copy of its original tags.
 export function useLocationTags(root: string, structure: ProjectStructure, enabled: boolean) {
+  const { api, saving } = useProjectScope();
   const [data, setData] = useState<LocationTags>();
   const [error, setError] = useState("");
   const [version, refresh] = useState(0);
@@ -27,7 +28,7 @@ export function useLocationTags(root: string, structure: ProjectStructure, enabl
       setData(undefined);
     });
     return () => { request.current++; };
-  }, [root, structure, enabled, version]);
+  }, [api, root, structure, enabled, version]);
 
   async function save(name: string, episodes: string[], previous: string[]) {
     const tags = await saving(api.locationTags(root, { name, episodes, previous }));
@@ -73,17 +74,12 @@ export function LocationEpisodes({ tags, name, episodes, filter, change }: {
 function TagDialog({ name, previous, episodes, tags, close }: {
   name: string; previous: string[]; episodes: EpisodeInfo[]; tags: TagsState; close: () => void;
 }) {
-  const panel = useRef<HTMLDialogElement>(null);
+  const panel = useProjectDialog();
+  const titleId = useId();
   const [chosen, setChosen] = useState(previous);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const changed = previous.length !== chosen.length || previous.some(id => !chosen.includes(id));
-  useEditing(true);
-  useLayoutEffect(() => {
-    const dialog = panel.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
 
   async function submit() {
     if (!changed || pending) return;
@@ -98,10 +94,10 @@ function TagDialog({ name, previous, episodes, tags, close }: {
     }
   }
 
-  return <dialog className="location-tag-dialog" aria-labelledby="episode-tags-title" ref={panel}
+  return <dialog className="location-tag-dialog" aria-labelledby={titleId} ref={panel}
     onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); if (!pending) close(); }}>
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-      <h2 id="episode-tags-title">Episode tags</h2>
+      <h2 id={titleId}>Episode tags</h2>
       <strong>{name}</strong>
       <p>Choose every episode that uses this location.</p>
       <div className="location-tag-list">

@@ -1,4 +1,5 @@
 //! The mitty:// protocol exposes bounded original video ranges and derived media.
+use super::AppState;
 use crate::{
     manifest, media,
     models::{self, Asset},
@@ -9,7 +10,6 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
-    sync::Arc,
 };
 
 // Serve only the indexed original from this project. The view supplies
@@ -58,7 +58,7 @@ fn media_range(range: &str, total: u64) -> Option<(u64, u64)> {
 }
 
 pub(crate) fn serve_media(
-    runtime: Option<Arc<ProjectRuntime>>,
+    state: &AppState,
     request: http::Request<Vec<u8>>,
 ) -> http::Response<Vec<u8>> {
     let not_found = || {
@@ -79,13 +79,13 @@ pub(crate) fn serve_media(
             .unwrap();
     }
 
-    let Some(rt) = runtime else {
+    // mitty://localhost/<project key>/(thumb|audio|video)/<cache filename or video key>
+    let path_str = request.uri().path().trim_start_matches('/');
+    let mut parts = path_str.split('/');
+    let Some(rt) = parts.next().and_then(|key| state.media_project(key)) else {
         return not_found();
     };
 
-    // URL shape: mitty://localhost/(thumb|audio|video)/<cache filename or video key>
-    let path_str = request.uri().path().trim_start_matches('/');
-    let mut parts = path_str.split('/');
     let Some(bucket) = parts.next() else {
         return not_found();
     };

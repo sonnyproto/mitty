@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   ArrowRight, Expand, GripVertical, ImagePlus, ListOrdered,
   Minus, PencilLine, Plus, Replace, Spline, Trash2,
@@ -31,12 +31,13 @@ interface Props {
 }
 
 function Guides({ boxes }: { boxes: Box[] }) {
+  const marker = useId().replaceAll(":", "");
   return <svg className="director-links" aria-hidden width="1" height="1">
-    <defs><marker id="director-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+    <defs><marker id={marker} markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
       <path d="M1 1 L6 4 L1 7" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
     </marker></defs>
     {boxes.slice(1).map((box, i) =>
-      <path key={i} d={guidePath(boxes[i], box)} markerEnd="url(#director-arrow)" />)}
+      <path key={i} d={guidePath(boxes[i], box)} markerEnd={`url(#${marker})`} />)}
   </svg>;
 }
 

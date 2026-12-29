@@ -143,7 +143,7 @@ pub fn pool_dir(ep: &EpisodeInfo) -> String {
     }
 }
 
-/// A pool is a view over the episode's own media and its old act folders.
+/// The episode catalog spans shared media and all clip folders.
 /// Never move or rename existing takes just because a project was opened.
 pub fn in_pool(ep: &EpisodeInfo, rel: &str) -> bool {
     let (path, pool) = if ep.implicit_root {
@@ -182,7 +182,7 @@ pub(crate) fn episode_media(rel: &str) -> bool {
 pub(crate) fn check_source_episode(ep: &EpisodeInfo, rel: &str) -> Result<(), String> {
     if episode_media(rel) && !in_pool(ep, rel) {
         return Err(format!(
-            "Choose media from this episode's Generation Pool: {rel}"
+            "Choose media from a Generation Pool in this episode: {rel}"
         ));
     }
     Ok(())
@@ -347,13 +347,6 @@ pub fn import(root: &Path, target: &str, sources: &[PathBuf]) -> Result<Vec<Stri
 }
 
 impl ProjectRuntime {
-    pub(crate) fn require_root(&self, expected: &Path) -> Result<(), String> {
-        if self.root != expected {
-            return Err("active project changed".into());
-        }
-        Ok(())
-    }
-
     /// Resolve against current folders, including legacy episodes that may have migrated.
     pub(crate) fn resolve_episode(
         &self,

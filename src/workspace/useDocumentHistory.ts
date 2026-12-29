@@ -2,18 +2,20 @@ import { useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
 import { DocumentHistory, type Caret } from "./documentHistory";
 import { modalOpen, type HistoryDirection } from "./historyShortcuts";
 import { usePageHistory } from "./pageHistory";
+import { useProjectScope } from "./ProjectScope";
 
 function caret(field: HTMLTextAreaElement): Caret {
   return { field: field.dataset.historyField!, start: field.selectionStart, end: field.selectionEnd };
 }
 
 export function useDocumentHistory(text: string, change: (text: string) => void, embedded = false) {
+  const scope = useProjectScope();
   const [history] = useState(() => new DocumentHistory(text));
   const sheet = useRef<HTMLDivElement>(null);
   const before = useRef<Caret>();
   const restore = useRef<Caret>();
   const step = (direction: HistoryDirection) => {
-    if (history.text !== text || modalOpen()) return;
+    if (history.text !== text || modalOpen(scope.element)) return;
     const next = history.step(direction);
     if (!next) return;
     restore.current = next.caret;

@@ -40,8 +40,8 @@ export function useCutAudio(ref: AudioRef, clip: TimelineClip | null, url: strin
   // out of the alignment effect so a ramp never restarts or seeks the audio.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el) setGain(el, gain);
-  }, [ref, gain]);
+    if (el && url) setGain(el, gain);
+  }, [ref, gain, url]);
 
   useLayoutEffect(() => {
     const el = ref.current;

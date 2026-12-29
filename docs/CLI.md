@@ -22,11 +22,13 @@ During development, you can run `pnpm --silent cli --project /path/to/project st
 ## Point Codex at the right project
 
 - Run `mitty -p /path/to/film status` and check `projectRoot` and `structure` first. From a project subdirectory, Mitty can find the root automatically. Use `-c` to select a clip when there are several and `-e` to select an episode in a project that has more than one. `-a` and `--act` still work as older names for `-c`. Quote names that contain spaces. Names can include Chinese characters.
-- If a compatible version of Mitty has the project open, `-p` sends commands to the window that holds the project lock. With the window closed, commands run directly against the local engine. Mitty never replays a timed-out edit automatically.
-- Use `--active` to target the most recently registered desktop session. When working across projects, specify `-p` even for UI commands such as `mitty -p /path/to/film ui state`. For independent windows, assign each one a different `MITTY_CLI_PROFILE` of 1 to 12 ASCII letters or digits. Use the same profile to launch a window and to send it commands.
+- Use `-p PATH` to pin a command to a specific project. If a compatible desktop holds its editor lock, the command goes to that window, even for a background tab. Otherwise file commands can run locally. Project-specific `ui` commands require the project to be open. Mitty never replays a timed-out edit automatically.
+- Outside an embedded terminal, `--active` and unqualified project UI commands target the foreground project. The **Projects** screen has no foreground project. Ordinary file commands without `-p` or `--active` still find the project from the working directory.
+- In an embedded terminal, `MITTY_PROJECT` holds the owning project's absolute path. Both `mitty --active status` and `mitty ui state` stay with that project across directory and tab changes. If the project closes, those commands fail. Use `-p PATH` to override the environment. The CLI rejects combining `-p` with `--active`.
+- The window commands `ui launch`, `ui open PATH`, `ui recent`, `ui forget PATH` and `ui quit` ignore `MITTY_PROJECT`. For independent windows, give each a different `MITTY_CLI_PROFILE` of 1 to 12 ASCII letters or digits. Use the same profile to launch a window and send it commands.
 - The CLI normally writes one line of JSON to stdout. On success, read `ok` and `data`. Pass `--json` to get JSON even for argument errors. On failure, check `error` on stderr and the exit code. Code 1 means the operation failed, 2 means invalid arguments and 3 means a busy editor or revision conflict. Read the current state again before deciding whether to retry.
 - Run `mitty schema` for the full command tree or request a branch such as `mitty schema ui go`. Use `--help` for usage instructions.
-- Identify assets by ID or project-relative path. For timeline edits, use the clip IDs from `cut show`. Archiving or renaming changes asset paths and IDs, so use the returned values or look them up again.
+- Identify assets by ID or project-relative path. For timeline edits, use the clip IDs from `cut show`. Moving a file with `asset archive` or renaming its folder changes its path and ID, so use the returned values or look them up again. Archiving a clip in the sidebar leaves its media in place.
 
 ## Project memory
 
@@ -53,7 +55,7 @@ mitty memory reveal "Research/Locations"
 
 ## Episode and clip descriptions
 
-Use the project or episode **Description** for the whole story and each clip’s **Description** for a brief account of what happens, who is there and why it matters. **Draft** holds the script. Keep shared worldbuilding, visual style and the overall story arc in **Memory**.
+The sidebar no longer lists episode or clip descriptions. Existing files remain available through `description` commands and `ui go description` opens the desktop editor. Use the episode description for the whole story and a clip description for a brief account of what happens. **Draft** holds the script. Keep shared worldbuilding, visual style and the overall story arc in **Memory**.
 
 ```sh
 mitty description list
@@ -130,7 +132,7 @@ Both project commands return `revision` and `shots`. Pass just the ordered `shot
 ]
 ```
 
-Keep IDs unique and stable as shots move. Each shot requires a nonblank `id` and a positive integer `durationMs`. Text fields default to empty strings. Omit `imagePath` or set it to `null` for a blank panel. For a new frame, supply an indexed project-relative image path in this episode’s pool or a Core library path from `mitty asset list --references`. Previously assigned images may remain offline or rejected. To clear the board, pass `[]`.
+Keep IDs unique and stable as shots move. Each shot requires a nonblank `id` and a positive integer `durationMs`. Text fields default to empty strings. Omit `imagePath` or set it to `null` for a blank panel. For a new frame, supply an indexed project-relative image path from this episode’s takes or a Core library path from `mitty asset list --references`. The desktop picker shows this clip’s pool and Core images. Previously assigned images may remain offline or rejected. To clear the board, pass `[]`.
 
 The first change creates `storyboard.json` beside the clip’s draft. Shot numbers and start times follow array order. Edits leave the cut and its history intact. With the board open, `mitty ui state` reports `storyboard.revision`, `shotCount`, `dirty`, `conflict` and `error`. Use `storyboard get` for the saved shots.
 
@@ -205,17 +207,28 @@ Use `mitty asset reject ID` to exclude an image and `mitty asset restore ID` to 
 
 ### Generation Pool
 
+Each clip has its own Generation Pool. Use `-c CLIP` to import into that clip’s `acts/CLIP/generations/` folder, list its takes, edit a take or open its pool in the desktop app.
+
 ```sh
-mitty import ../take.mp4 -e ep-01
+mitty import ../take.mp4 -e ep-01 -c act-01
+mitty pool list -e ep-01 -c act-01
+mitty pool edit ASSET_ID -e ep-01 -c act-01 --title "Station exit" --model "Camera A"
+mitty pool edit ANOTHER_ASSET_ID -e ep-01 -c act-01 --group 1
+mitty ui go pool -e ep-01 -c act-01
 mitty pool list -e ep-01
-mitty pool edit ASSET_ID -e ep-01 --title "Station exit" --model "Camera A"
-mitty pool edit ANOTHER_ASSET_ID -e ep-01 --group 1
-mitty ui go pool -e ep-01
+mitty ui go pool unassigned -e ep-01
 ```
 
-Join the returned `assetId` to `mitty asset list -e ep-01` for the path, duration, tags and `picked` flag. Numbers are permanent within an episode. They are allocated in path order for each new batch on first access. A blank title restores the file stem. Use an existing number for `--group` to join its stack or the source’s own number to detach. Each version keeps its number. An empty `usedIn` means no saved storyboard, clip or layer references the source.
+`pool edit -c CLIP` rejects a source or stack target outside the selected pool. Omit `-c` from `pool list` or `pool edit` to work across the entire episode. In the desktop app, `ui go pool` defaults to the current clip or the first clip when switching episodes. The **+** button appends to the open pool’s clip.
 
-New episode imports go to `episodes/EP/generations/`, or `episode-generations/` for an implicit episode. Older per-clip media folders stay indexed in the same pool. An explicit `-c CLIP` retains the legacy per-clip destination. Omitting both options imports into project-wide Unsorted.
+Join each row’s `assetId` to `mitty asset list -e ep-01` for the path, duration, tags and `picked` flag. The row has two separate lists.
+
+- `clipIds` lists the clip folders whose pools show the take. A file stored under a clip belongs only to that clip. A shared episode file appears in every clip in the same episode that directly references it in a saved timeline, layer or storyboard. Mitty keeps one file at its existing path. Removing the last such reference returns it to **Unassigned** (`clipIds: []`).
+- `usedIn` tracks saved references, including Original cuts and uses in other episodes. Those uses alone do not assign a take to a clip. An empty `usedIn` means the take is unused.
+
+Numbers are permanent within an episode. They are allocated in path order for each new batch on first access. A blank title restores the file stem. Use an existing number for `--group` to join its stack or the source’s own number to detach. Each version keeps its number.
+
+`mitty import FILE -e EP` still imports a shared take into `episodes/EP/generations/`, or `episode-generations/` for an implicit episode. Omitting both options imports into project-wide **Unsorted**. To move a file into a clip, run `mitty asset archive ID -e EP -c CLIP`. In **Unassigned** or **Unsorted**, choose a clip under **Move to** and click the arrow on the card for the same operation.
 
 ### Tag and filter images
 
@@ -244,7 +257,7 @@ mitty cut export ../opening.mp4 -c "Opening"
 mitty clip ungroup "Opening"
 ```
 
-- `clip list` returns `clips` with each `name`, `durationSec`, the `children` it plays and any `problem` that blocks export.
+- `clip list` returns `clips` with each `name`, `durationSec`, the `children` it plays and any `problem` that blocks export. A clip in the sidebar’s **Archive** has `archived: true`. Treat a missing flag as false. The empty `acts/CLIP/.mitty-archived` file records sidebar visibility. Playback, ordering and export still include archived clips.
 - `clip group` makes a clip that plays the named ones back to back in project order and returns its folder name in `clip`. Without `--as` it takes the next free number. Grouping never copies or moves the originals.
 - `clip insert NAME --into CLIP` plays one clip inside another. Add `--at SEC` to choose the start. The command fails if the clip would end up containing itself.
 - `clip ungroup NAME` replaces the group with its `children` wherever it was used. `removed` is true when the group only held a timeline, in which case its folder moves to `.mitty/trash/`. Otherwise it stays with an empty timeline.
@@ -260,7 +273,7 @@ mitty cut ungroup CLIP_ID -c "Opening"
 
 ### Episodes and the original timeline
 
-A project with one episode needs neither `-e` nor `--scope`. Use `mitty episode list` to find episode IDs and pass `-e EP` when there are several. In the desktop editor, [switch episodes](Desktop.md#switch-or-create-an-episode) by clicking the project name, then open **Episode cut** in the sidebar.
+A project with one episode needs neither `-e` nor `--scope`. Use `mitty episode list` to find episode IDs and pass `-e EP` when there are several. In the desktop editor, [switch episodes](Desktop.md#projects-with-several-episodes) by clicking the project name in the sidebar, then open **Episode cut**.
 
 | Button | What it plays | How to edit |
 | --- | --- | --- |
@@ -268,7 +281,7 @@ A project with one episode needs neither `-e` nor `--scope`. Use `mitty episode 
 | **Clip** | A single clip's timeline, saved in its `cut.yaml`. | Switching from **Episode** opens the clip at the playhead. Use the menu to change clips. Edit shots, audio and layers here. |
 | **Original** | An independent timeline saved in the episode’s `cut.yaml`. | Edit and export it independently. Reordering clips leaves this timeline intact. |
 
-This example assumes the first episode has two clips. The final two exports require subtitles within the episode. Pass every clip in the episode to `clip order` exactly once. Mitty saves the order in the episode's `acts/order.json` and keeps folder names and asset paths unchanged. New clips go at the end.
+This example assumes the first episode has two clips. The final two exports require subtitles within the episode. Pass every clip in the episode, including archived clips, to `clip order` exactly once. Mitty saves the order in the episode's `acts/order.json` and keeps folder names and asset paths unchanged. New clips go at the end.
 
 ```sh
 mitty clip list -e ep-01
@@ -308,10 +321,10 @@ mitty import --prop "Ticket" ../ticket.png
 mitty import ../take.mp4
 mitty index
 mitty asset list --generations --kind video
-mitty asset archive generations/take.mp4 -e ep-01
-mitty asset pick episodes/ep-01/generations/take.mp4
-mitty srt set episodes/ep-01/generations/take.mp4 --auto --file ../lines.txt
-mitty cut append episodes/ep-01/generations/take.mp4 -c act-01
+mitty asset archive generations/take.mp4 -e ep-01 -c act-01
+mitty asset pick episodes/ep-01/acts/act-01/generations/take.mp4
+mitty srt set episodes/ep-01/acts/act-01/generations/take.mp4 --auto --file ../lines.txt
+mitty cut append episodes/ep-01/acts/act-01/generations/take.mp4 -c act-01
 mitty cut append "assets/characters/Partner/voices/voice.wav" --at 0.4 -c act-01
 mitty cut show -c act-01
 mitty cut export ../preview.mp4 -c act-01
@@ -336,10 +349,11 @@ If the destination exists, pass `--force`. Even with that flag, Mitty protects t
 | Descriptions | `description list [-e EP]`, `description get -e EP [-c CLIP]`, `description set -e EP [-c CLIP] --file PATH --expect REVISION` |
 | Storyboards | `storyboard get -e EP -c CLIP`, `storyboard set -e EP -c CLIP --file PATH --expect REVISION`, `storyboard prepare SHOT_ID --frame start` |
 | Drafts | `draft get`, `draft set --text TEXT` or `draft set --file PATH`. Use `-` as the filename to read stdin. |
-| Imports | `import FILE...` with an optional `--character NAME`, `--location NAME`, `--prop NAME` or `--clip NAME` |
+| Imports | `import FILE... [-e EP] [-c CLIP]` or use a library destination such as `--character NAME`, `--location NAME` or `--prop NAME` |
+| Generation Pools | `pool list [-e EP] [-c CLIP]`, `pool edit ID [-e EP] [-c CLIP] [--title TEXT] [--model TEXT] [--group NUMBER]` |
 | Search, select takes and star voices | `asset list --search QUERY --kind audio --picked`, `asset show ID`, `asset pick ID`, `asset unpick ID` |
 | Manage reference images | `asset list --references`, `asset reject ID`, `asset list --include-rejected`, `asset restore ID` |
-| Move canvas cards, add notes and archive takes | `asset move ID X Y`, `asset note ID TEXT`, `asset archive ID -e EP` |
+| Move canvas cards, add notes and move takes | `asset move ID X Y`, `asset note ID TEXT`, `asset archive ID -e EP [-c CLIP]` |
 | Source subtitles | `srt get ID`, `srt set ID --file FILE`, `srt set ID --auto --text TEXT`, `srt clear ID` |
 | S1 subtitle track | `cut show -c CLIP`, `cut subtitles TRACK_JSON -c CLIP`. Use `--scope original` for the original cut. |
 | Rough cuts and voiceovers | `cut show`, `cut append ASSET [--at SEC] [--in SEC] [--duration SEC]`. Video creates linked V1 and A1 clips. Standalone audio goes to A2. `--in` and `--duration` place only part of the source. |
@@ -420,6 +434,23 @@ When updating the default layout, agents can use `set` without `--manual`. Use `
 
 ## Control the desktop app
 
+Use `ui open PATH` to add a project tab or bring its existing tab forward. For example, from an external shell you can open two projects, navigate the first in the background and leave the second in view.
+
+```sh
+mitty ui launch
+mitty ui open /films/first
+mitty ui open /films/second
+mitty -p /films/first ui go ideas
+mitty -p /films/first ui state
+mitty ui state
+```
+
+Both state replies include `data.projects` in tab order. Each entry has the canonical `root`, an `active` flag and a project-specific `busy` flag. Read `data.projectRoot` for the project described by the rest of the reply. A targeted reply can describe a background project. On the **Projects** screen, every `active` flag is false and an untargeted state request from an external shell returns `projectRoot: null`.
+
+To play or preview media, first bring that project forward with `ui open PATH`. Background tabs reject `ui play` and `ui preview`. Edits and exports can run in the background. A long export in one project leaves other projects available.
+
+To inspect a cut in the current directory, open the project and navigate to the episode.
+
 ```sh
 mitty ui launch
 mitty ui open .
@@ -434,7 +465,8 @@ mitty ui pause
 
 | Task | Command |
 | --- | --- |
-| Launch, open, create, return to the project picker or quit | `ui launch`, `ui open PATH`, `ui open PATH --create`, `ui close`, `ui quit`. Return to the project picker before quitting. |
+| Launch, open or create | `ui launch`, `ui open PATH`, `ui open PATH --create` |
+| Close one project or quit | `mitty -p PATH ui close` closes just that tab. `ui close` uses the foreground or terminal project. `ui quit` requires every project tab to be closed. |
 | Project ideas | `ui go ideas`, `ui search QUERY`. Inspect `ideas` in `ui state` for the active idea bank ID, counts, revision and save status. |
 | Project memory | `ui go memory [PATH]`, `ui expand --memory DIR`, `ui collapse --memory DIR` |
 | Recent projects | `ui recent`, `ui forget PATH`. Forgetting a project removes only the shortcut. |
@@ -443,7 +475,8 @@ mitty ui pause
 | Expand or collapse episodes and clips | `ui expand -e EP [-c CLIP]`, `ui collapse -e EP [-c CLIP]`. The current page stays open. Expanding a clip also expands its episode. Inspect `tree` in `ui state` for each level's state. |
 | Project-wide Unsorted takes | `ui go generations`, `ui target CLIP -e EP` |
 | Episode or clip description | `ui go description -e EP [-c CLIP]`. Inspect `memory.document` in `ui state` for the current file and revision. |
-| Episode Generation Pool | `ui go pool -e EP` |
+| Clip Generation Pool | `ui go pool -c CLIP [-e EP]` |
+| Unassigned episode takes | `ui go pool unassigned [-e EP]`, `ui target CLIP -e EP` |
 | Draft, Storyboard and legacy clip views | `ui go draft`, `ui go storyboard`, `ui go act`, `ui go selects`. Specify `-e EP -c CLIP` to target a clip. Navigation expands the tree automatically. |
 | Preview and edit | `ui go cut -e EP --scope episode`, `ui go cut -e EP -c CLIP`, `ui go cut -e EP --scope original`. Inspect `transport` in `ui state` for the scope, current clip in `act`, time and sections. |
 | Filter, select and focus | `ui search QUERY`, `ui search ""`, `ui select [ID]`. On the cut page, use a clip ID. |
@@ -456,7 +489,7 @@ mitty ui pause
 
 The sidebar shows one active episode. Use `ui go cut -e EP --scope episode` to switch directly to another episode’s assembly. In `ui state`, `episode` identifies the active episode and `tree` reports expansion for all episodes. The `transport.clips` list contains individual clip IDs in both episode views. When a nested clip is on screen, `transport.picture` gives the ID of the media playing inside the block in `transport.active.v1`. Selecting a clip with `ui select ID` opens the detailed tracks automatically.
 
-Pass dialog choices directly as arguments. The app may report `busy` while someone edits a draft, a storyboard, subtitles, a tab name or layer values, or drags a clip or layer.
+Pass dialog choices directly as arguments. The targeted project may report `busy` while someone edits a draft, a storyboard, subtitles, a tab name or layer values, or drags a clip or layer. A failed save keeps the project open and brings it forward. Closing a project with a running export or terminal program requires confirmation in the window. Inspect `ui state` after a timeout before retrying.
 
 During a source preview, `ui state` reports the open asset in `preview` and the player's clock, mute, pause, end and error state in `video`. Once the player loads the video, `video.videoWidth` and `video.videoHeight` give the intrinsic dimensions in pixels, independent of window size. In a cut, `transport.source` gives the `kind` (`video`, `audio` or `clip`), `id`, `time` and `playing` state of the source player. It is null while the monitor shows the cut.
 
@@ -487,7 +520,7 @@ mitty ui terminal rename --tab 1 --name "Editing"
 
 The `list` command returns the active tab ID in `activeTab` and each tab's `id`, `name` and `status`. The response omits terminal contents. Possible states are `starting`, `running`, `exited` and `failed`. Names are display labels. Renaming a tab never starts a program. IDs are stable for the current project session. Look them up again after reopening the project.
 
-Click **×** or run `mitty ui terminal close --tab ID` to end that tab's shell. After closing the last tab, click **+** to start another. Closing the project ends every shell. Avoid closing the terminal that runs your current agent.
+Click **×** or run `mitty ui terminal close --tab ID` to end that tab's shell. After closing the last terminal tab, click **+** inside the terminal panel to start another. Closing a project ends all shells belonging to it. The panel visibility preference is shared across projects. Avoid closing the terminal that runs your current agent.
 
 Terminal input forwarding is off by default. To enable it, start a new session with `mitty ui launch --allow-terminal-input` or set `MITTY_CLI_ALLOW_PTY=1` before launching the app. Check `terminalInput` in `ui state` and confirm that the target tab is `running`. The `terminalReady` field refers only to the active tab.
 
@@ -507,7 +540,9 @@ mitty cut --expect REVISION split CLIP --at 1.2
 
 Mitty still reads `acts/`, `.mitty/cut.yaml` and `assets/scenes/` at the root of older projects. Adding a second episode moves the legacy clips and cut into the first episode. Canvas data, drafts, cuts and sidecar subtitles remain plain text for review. After closing the project, you can rebuild the SQLite index, thumbnail and audio caches and session locks.
 
-Local control uses Unix domain sockets or Windows named pipes. Mitty stores session descriptors in the user's cache directory and keeps control tokens out of project files. Update both the CLI and desktop app to versions that support the protocol. Close older windows before the first upgrade.
+Local control uses Unix domain sockets or Windows named pipes. Mitty stores session descriptors in the user's cache directory and keeps control tokens out of project files. Update both the CLI and desktop app to versions that support the protocol.
+
+Before an agent closes or restarts a running editor, ask the user for permission. Record the ordered roots and foreground flag from `mitty ui state` first. A restart ends terminal processes and clears undo histories. After launch, check the restored tabs, reopen any missing folders in the recorded order with `mitty ui open PATH` and select the original foreground project last. If no project was active, return to **Projects** with **All projects**. Verify the result with `mitty ui state`.
 
 ## Run local tests
 
@@ -517,4 +552,4 @@ node --test scripts/*.test.mjs
 pnpm test:desktop
 ```
 
-The desktop tests use an isolated session, a hidden private window and temporary generated media. They verify responses from the live UI, memory folders, external edit synchronization, previews, take selection, act order, all three cut scopes, export, closing and reopening.
+The desktop tests use an isolated session, a hidden private window and temporary generated media. They clear inherited `MITTY_PROJECT` and verify project targeting, background edits, concurrent export, terminal routing and independent tab closure alongside the editing and playback workflows.

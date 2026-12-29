@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api } from "../api";
+import { useProjectScope, type Scope } from "../workspace/ProjectScope";
 import type { Asset, TimelineClip } from "../types";
 import { clipLevel } from "../volume";
 import { rampGain, readLevels, roughLevels, waveColumns, type Levels } from "../waveform";
@@ -13,24 +13,27 @@ const CLIPPED = "#d93025";
 // WebKit and Chromium both draw a canvas this wide.
 const MAX_CANVAS = 8192;
 
-// Detail is about 19 KB a minute. Keep the sources last seen and let the rest
-// come back from the project's cache.
+// Detail is about 19 KB a minute. Share the memory budget across projects
+// and evict the oldest buffers first.
 const MAX_BYTES = 16 * 1024 * 1024;
 const kept = new Map<string, Levels>();
 const loading = new Map<string, Promise<Levels>>();
+let bytes = 0;
 
 function keep(key: string, levels: Levels) {
+  bytes -= kept.get(key)?.data.buffer.byteLength ?? 0;
   kept.delete(key);
   kept.set(key, levels);
-  let bytes = 0;
-  for (const [old, { data }] of [...kept].reverse()) {
-    bytes += data.byteLength;
-    if (bytes > MAX_BYTES && old !== key) kept.delete(old);
+  bytes += levels.data.buffer.byteLength;
+  for (const [old, { data }] of kept) {
+    if (bytes <= MAX_BYTES) break;
+    bytes -= data.buffer.byteLength;
+    kept.delete(old);
   }
   return levels;
 }
 
-function load(key: string, asset: Asset) {
+function load(api: Scope["api"], key: string, asset: Asset) {
   let request = loading.get(key);
   if (!request) {
     request = api.waveformLevels(asset).then(buffer => keep(key, readLevels(buffer)))
@@ -41,17 +44,18 @@ function load(key: string, asset: Asset) {
 }
 
 function useLevels(asset: Asset | undefined): { levels: Levels | null; detailed: boolean } {
-  const key = asset && `${asset.id}_${asset.mtimeMs}_${asset.sizeBytes}`;
+  const { api, key: project } = useProjectScope();
+  const key = asset && `${project}/${asset.id}_${asset.mtimeMs}_${asset.sizeBytes}`;
   const [loaded, setLoaded] = useState<{ key: string; levels: Levels } | null>(null);
   const ready = key ? loaded?.key === key ? loaded.levels : kept.get(key) : undefined;
   useEffect(() => {
     if (!asset || !key || ready) return;
     let live = true;
     // Without detail the indexed bars stay. A new revision asks again.
-    load(key, asset).then(levels => { if (live) setLoaded({ key, levels }); }, () => {});
+    load(api, key, asset).then(levels => { if (live) setLoaded({ key, levels }); }, () => {});
     return () => { live = false; };
     // Tags, picks and positions replace the asset object too. The key does not change.
-  }, [key, !ready]);
+  }, [api, key, !ready]);
   const rough = useMemo(() => roughLevels(asset?.waveform, asset?.durationMs), [asset?.waveform, asset?.durationMs]);
   return { levels: ready ?? rough, detailed: !!ready };
 }

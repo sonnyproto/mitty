@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { api } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
+import { tabShortcut } from "../workspace/projectTabs";
 import type { TerminalTab } from "../control";
 
 const LIGHT_THEME: ITheme = {
@@ -37,6 +38,8 @@ export interface Shell {
 
 interface Props {
   id: number;
+  tabId: string;
+  panelId: string;
   projectRoot: string;
   active: boolean;
   shells: Map<number, Shell>;
@@ -44,7 +47,8 @@ interface Props {
 
 // Mount once per tab. Hiding a terminal must preserve both the PTY and xterm's
 // scrollback, selection and partially typed command.
-export function TerminalSession({ id, projectRoot, active, shells }: Props) {
+export function TerminalSession({ id, tabId, panelId, projectRoot, active, shells }: Props) {
+  const { api } = useProjectScope();
   const hostRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const host = hostRef.current!;
@@ -59,6 +63,7 @@ export function TerminalSession({ id, projectRoot, active, shells }: Props) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    term.attachCustomKeyEventHandler(event => !tabShortcut(event));
     term.open(host);
     const shell: Shell = { status: "starting", focus: () => term.focus() };
     shells.set(id, shell);
@@ -119,10 +124,10 @@ export function TerminalSession({ id, projectRoot, active, shells }: Props) {
       release();
       term.dispose();
     };
-  }, [id, projectRoot, shells]);
+  }, [api, id, projectRoot, shells]);
 
   return (
-    <div className="terminal-body" id={`term-panel-${id}`} role="tabpanel"
-      aria-labelledby={`term-tab-${id}`} hidden={!active} ref={hostRef} />
+    <div className="terminal-body" id={panelId} role="tabpanel"
+      aria-labelledby={tabId} hidden={!active} ref={hostRef} />
   );
 }

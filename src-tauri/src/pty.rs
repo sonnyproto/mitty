@@ -28,6 +28,9 @@ impl PtySession {
             .map_err(|e| format!("failed to open pty: {e}"))?;
 
         let mut cmd = build_shell_command();
+        // Keep desktop commands bound to this shell's project across tab
+        // switches and directory changes, even if Mitty inherited another root.
+        cmd.env("MITTY_PROJECT", &cwd);
         cmd.cwd(cwd);
         // A child editor started by an embedded shell must never inherit a
         // parent's optional permission to feed keystrokes into its terminal.
@@ -97,6 +100,10 @@ impl PtySession {
         Ok(session)
     }
 
+    pub(crate) fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn write(&self, data: &str) -> Result<(), String> {
         let mut w = self.writer.lock().map_err(|e| e.to_string())?;
         w.write_all(data.as_bytes())
@@ -126,6 +133,25 @@ impl Drop for PtySession {
     }
 }
 
+#[cfg(test)]
+fn build_shell_command() -> CommandBuilder {
+    // PTY lifetime tests must never load the user's interactive profile.
+    #[cfg(windows)]
+    {
+        let mut cmd = CommandBuilder::new("powershell.exe");
+        cmd.arg("-NoProfile");
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.env_remove("ENV");
+        cmd.env_remove("BASH_ENV");
+        cmd
+    }
+}
+
+#[cfg(not(test))]
 fn build_shell_command() -> CommandBuilder {
     #[cfg(windows)]
     {

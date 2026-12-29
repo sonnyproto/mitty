@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { api } from "../api";
-import { editing, saving } from "../control";
+import { useProjectScope } from "./ProjectScope";
 import type { BucketKind, EpisodeInfo, TrashItem } from "../types";
 import type { useCut, useDraft } from "./useEditors";
 import type { Navigation } from "./useNavigation";
@@ -12,13 +11,14 @@ function cleanName(name: string) {
 }
 
 export function useProjectActions(
-  { projectRoot, assets, stats, memory, ideas, storyboards, applySnapshot, setStructure, isCurrent }: Project,
+  { projectRoot, assets, memory, ideas, storyboards, applySnapshot, setStructure, isCurrent }: Project,
   { nav, activeEpisode, libraryRef, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
   { cutWrites, orderWrites, handleReorder }: ReturnType<typeof useCut>,
   { draftWrites, failedDraft, draftPath }: ReturnType<typeof useDraft>,
   setErrorBanner: (message: string | null) => void,
-  onClose: () => void,
 ) {
+  const scope = useProjectScope();
+  const { api, saving, editing, element } = scope;
   const [refreshing, setRefreshing] = useState(false);
 
   async function prepare(action: string) {
@@ -37,16 +37,6 @@ export function useProjectActions(
     return true;
   }
 
-  async function handleBackToProjects() {
-    if (!(await prepare("closing the project"))) return;
-    try {
-      await saving(api.closeProject());
-      if (isCurrent()) flushSync(onClose);
-    } catch (err) {
-      setErrorBanner(String(err));
-    }
-  }
-
   async function switchEpisode(episode: EpisodeInfo) {
     if (await prepare("switching episodes")) navigateEpisode(episode);
   }
@@ -56,7 +46,7 @@ export function useProjectActions(
     // A full scan can outlive the native confirmation. Keep the selection and
     // editor stable until the new snapshot is committed, including CLI writes.
     const focused = document.activeElement;
-    document.body.inert = true;
+    scope.refreshing = element.inert = true;
     setRefreshing(true);
     setErrorBanner(null);
     try {
@@ -75,8 +65,9 @@ export function useProjectActions(
     } catch (err) {
       setErrorBanner(String(err));
     } finally {
-      document.body.inert = false;
-      if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
+      scope.refreshing = false;
+      element.inert = element.getAttribute("aria-hidden") === "true";
+      if (!element.inert && focused instanceof HTMLElement && element.contains(focused)) focused.focus({ preventScroll: true });
       setRefreshing(false);
     }
   }
@@ -147,7 +138,7 @@ export function useProjectActions(
         if (!removed) return;
         const open = "episodeId" in nav && nav.act === name;
         if (open && children[0]) handleNavigate({ kind: "cut", episodeId: activeEpisode.id, scope: "act", act: children[0] });
-        else reconcile({ projectRoot, structure, assets, stats });
+        else reconcile({ structure, assets });
       });
     } catch (err) {
       setErrorBanner(String(err));
@@ -155,5 +146,5 @@ export function useProjectActions(
   }
 
   return { refreshing, refreshProject, handleGroupClips, handleUngroupClip,
-    handleBackToProjects, handleCreateBucket, handleRenameBucket, handleReorder, switchEpisode };
+    prepare, handleCreateBucket, handleRenameBucket, handleReorder, switchEpisode };
 }

@@ -21,23 +21,32 @@ fn original(rt: &ProjectRuntime, id: &str) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub(crate) fn asset_file_path(id: String, state: State<'_, AppState>) -> Result<PathBuf, String> {
-    let rt = state.active()?;
+pub(crate) fn asset_file_path(
+    project_root: String,
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<PathBuf, String> {
+    let rt = state.project(&project_root)?;
     original(&rt, &id)
 }
 
 #[tauri::command]
-pub(crate) fn reveal_asset(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    crate::notes::reveal_in_file_manager(&asset_file_path(id, state)?)
+pub(crate) fn reveal_asset(
+    project_root: String,
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    crate::notes::reveal_in_file_manager(&asset_file_path(project_root, id, state)?)
 }
 
 #[tauri::command]
 pub(crate) async fn open_asset_with(
+    project_root: String,
     id: String,
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let rt = state.active()?;
+    let rt = state.project(&project_root)?;
     let path = original(&rt, &id)?;
     #[cfg(target_os = "macos")]
     {
@@ -62,7 +71,7 @@ pub(crate) async fn open_asset_with(
         {
             return Err("Choose a macOS application.".into());
         }
-        if !state.is_current(&rt) || original(&rt, &id)? != path {
+        if !state.is_open(&rt) || original(&rt, &id)? != path {
             return Err("The project or file changed. Select the file again.".into());
         }
         let output = tokio::process::Command::new("/usr/bin/open")

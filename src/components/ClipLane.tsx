@@ -1,6 +1,6 @@
 import { memo, useCallback, type MouseEvent, type PointerEvent, type PointerEventHandler } from "react";
 import { Group, Link2, SquareArrowOutUpRight, VolumeX } from "lucide-react";
-import { thumbUrl } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { nestedClip, type ClipTree } from "../clipOutline";
 import { FADE_GRIP_MIN_WIDTH, fadeGrips } from "../fadeDrag";
 import { folderLabel } from "../storyTree";
@@ -100,6 +100,7 @@ const Clip = memo(function Clip({ clip, asset, inner, selected, scale, from, to,
   from: number; to: number;
   doubleClick: (event: MouseEvent, clip: TimelineClip) => void;
 }) {
+  const { thumbUrl } = useProjectScope();
   const picture = clip.track === "v1";
   const width = clip.durationSec * scale;
   const video = picture && !inner && asset?.mediaKind === "video";
@@ -144,7 +145,7 @@ const Clip = memo(function Clip({ clip, asset, inner, selected, scale, from, to,
   </div>;
 });
 
-// Pointer only. The Fades panel sets the same values from the keyboard.
+// Pointer only. `mitty cut fade` sets exact values.
 function FadeGripPair({ clip, width, scale, startGain }: {
   clip: TimelineClip; width: number; scale: number; startGain: NonNullable<Actions["startGain"]>;
 }) {

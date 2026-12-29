@@ -12,10 +12,10 @@ use std::path::PathBuf;
     disable_help_subcommand = true
 )]
 pub struct Cli {
-    /// Project directory. Default: nearest enclosing Mitty project.
+    /// Project directory. File commands default to the enclosing project. Overrides MITTY_PROJECT for UI commands.
     #[arg(long, short = 'p', global = true, conflicts_with = "active")]
     pub project: Option<PathBuf>,
-    /// Explicitly use the project's running desktop session, regardless of cwd.
+    /// Use the foreground project, or the embedded terminal's project when MITTY_PROJECT is set.
     #[arg(long, global = true)]
     pub active: bool,
     /// Episode folder name (optional if unambiguous).
@@ -73,7 +73,7 @@ pub enum Action {
     /// Earlier name for clip. Existing scripts keep working.
     #[command(subcommand)]
     Act(ActAction),
-    /// Copy files into Unsorted, an episode pool (-e), a legacy act (-a) or a library entry.
+    /// Copy files into Unsorted, a clip's pool (-c), a shared episode folder (-e) or a library entry.
     Import {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -84,7 +84,7 @@ pub enum Action {
     /// Search, inspect, tag, position, star and archive media. Use ids or relative paths.
     #[command(subcommand)]
     Asset(AssetAction),
-    /// View and edit the episode's Generation Pool.
+    /// View or edit a clip's Generation Pool (-c), or all sources in an episode.
     #[command(subcommand)]
     Pool(PoolAction),
     /// Manage the project's memory/ folder. Paths are relative to memory/.
@@ -214,9 +214,9 @@ fn parse_tag_filter(input: &str) -> Result<(String, String), String> {
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 pub enum PoolAction {
-    /// List numbered sources with version groups and current usage.
+    /// List numbered sources, clip memberships, version groups and usage. Limit to one clip with -c.
     List,
-    /// Edit a source by asset ID or project-relative path.
+    /// Edit by asset ID or project-relative path. With -c both source and group must be in the clip's pool.
     Edit {
         asset: String,
         /// Use an empty title to restore the filename stem.
@@ -308,7 +308,7 @@ pub enum AssetAction {
         asset: String,
         text: String,
     },
-    /// Move a take to an episode pool or legacy act (-a), preserving subtitles and edits.
+    /// Move a take to a clip (-c) or a shared episode folder (-e), preserving subtitles and edits.
     Archive {
         asset: String,
     },
@@ -521,7 +521,7 @@ pub enum Ui {
     },
     /// Inspect the actual desktop selection, view, playhead, previews and terminal.
     State,
-    /// Quit a desktop that is on the Projects page. Close the project first.
+    /// Quit the desktop after closing all open projects.
     Quit,
     Recent,
     /// Remove a shortcut from Recents, leaving the project intact.
@@ -534,9 +534,9 @@ pub enum Ui {
         #[arg(long)]
         create: bool,
     },
-    /// Return to Projects. Closes all embedded terminal tabs.
+    /// Close the targeted project and its embedded terminal tabs.
     Close,
-    /// Navigate. Use 'memory PATH' for a note, 'pool' for an episode's generations.
+    /// Navigate. Use 'pool -c CLIP' for a clip’s generations or 'pool unassigned' for unassigned files.
     Go {
         view: View,
         name: Option<String>,

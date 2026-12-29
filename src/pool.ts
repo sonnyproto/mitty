@@ -1,4 +1,4 @@
-import type { Asset, EpisodeInfo } from "./types";
+import type { Asset, EpisodeInfo, NavSection } from "./types";
 import type { ImageTag } from "./imageTags";
 
 export type PoolRow = {
@@ -8,6 +8,7 @@ export type PoolRow = {
   model: string;
   group: number;
   version: number;
+  clipIds: string[];
   usedIn: string[];
   x?: number;
   y?: number;
@@ -37,6 +38,26 @@ export function inPool(ep: EpisodeInfo, path: string) {
   if (path.startsWith(poolFolder(ep) + "/")) return true;
   const prefix = (ep.implicitRoot ? "" : "episodes/" + ep.id + "/") + "acts/";
   return path.startsWith(prefix) && ep.acts.includes(path.slice(prefix.length).split("/", 1)[0]);
+}
+
+// Original sees the whole episode. The pool without a clip contains unassigned takes.
+export function poolRowsFor(rows: PoolRow[], nav: NavSection, episodeId?: string) {
+  if (!("episodeId" in nav) || nav.episodeId !== episodeId) return [];
+  if (nav.kind === "cut" && nav.scope === "original") return rows;
+  if (nav.kind !== "pool" && nav.kind !== "act" && !(nav.kind === "cut" && nav.scope === "act")) return [];
+  const { act } = nav;
+  return rows.filter(row => act ? row.clipIds.includes(act) : !row.clipIds.length);
+}
+
+// The sidebar counts individual takes even when several share a stack.
+export function poolCounts(rows: PoolRow[]) {
+  const countsByClip = new Map<string, number>();
+  let unassignedCount = 0;
+  for (const { clipIds } of rows) {
+    if (!clipIds.length) unassignedCount++;
+    for (const id of clipIds) countsByClip.set(id, (countsByClip.get(id) ?? 0) + 1);
+  }
+  return { countsByClip, unassignedCount };
 }
 
 export function poolLabel(row: PoolRow) {

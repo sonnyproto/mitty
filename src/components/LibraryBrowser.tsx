@@ -1,8 +1,10 @@
 import { InlineNameField, folderNameError } from "./InlineNameField";
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Box, ChevronRight, ListFilter, MapPin, Pencil, Plus, Search, User, X } from "lucide-react";
 import { useEditing } from "../control";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
+import { modalOpen } from "../workspace/historyShortcuts";
 import { librarySections, matchLibrary, UNTAGGED, type LibraryControl, type libraryCounts } from "../library";
 import type { LibraryKind, NavSection, ProjectSection, ProjectStructure, TrashHandler } from "../types";
 import { TrashButton } from "./TrashButton";
@@ -92,6 +94,8 @@ function NameField({ edit, names, done }: { edit: Edit; names: string[]; done: (
 }
 
 export function LibraryBrowser({ projectRoot, control, structure, counts, nav, section, episodes, navigate, create, rename, onTrash, children }: Props) {
+  const foreground = useProjectActive();
+  const { element } = useProjectScope();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<LibraryKind | null>(null);
   const [episode, setEpisode] = useState("");
@@ -101,6 +105,8 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
   const [hiddenMatches, setHiddenMatches] = useState<LibraryKind[]>([]);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [cursor, setCursor] = useState(-1);
+  const resultsId = useId();
+  const cursorId = useId();
   const search = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLElement>(null);
   const previousScroll = useRef<number | null>(null);
@@ -140,17 +146,18 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
     state: () => ({ query, kind, collapsed: closed, count: total }),
   }));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) return;
     const focusSearch = (e: globalThis.KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k" || e.isComposing) return;
-      if ((e.target as Element)?.closest?.(".terminal-body")) return;
+      if (e.defaultPrevented || (e.target as Element)?.closest?.(".terminal-body") || modalOpen(element)) return;
       e.preventDefault();
       search.current?.focus();
       search.current?.select();
     };
     window.addEventListener("keydown", focusSearch);
     return () => window.removeEventListener("keydown", focusSearch);
-  }, []);
+  }, [foreground, element]);
 
   useLayoutEffect(() => {
     if (!scroll.current) return;
@@ -254,6 +261,7 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
   };
 
   const current = options[cursor];
+  const cursorVisible = current && !(edit?.kind === current.kind && edit.oldName === current.name);
   return (
     <>
       <div className="library-bar">
@@ -261,7 +269,7 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
           <Search size={14} aria-hidden />
           <input type="search" ref={search} value={query} placeholder="Search library"
             aria-label="Search library" aria-keyshortcuts="Meta+K Control+K"
-            aria-controls="library-results" aria-activedescendant={current ? "library-cursor" : undefined}
+            aria-controls={resultsId} aria-activedescendant={cursorVisible ? cursorId : undefined}
             title="Find library entries by name" autoComplete="off" spellCheck={false}
             onChange={e => filter(e.target.value, kind, episode)} onKeyDown={keyboard} />
           {query || kind ? (
@@ -293,7 +301,7 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
         }
       }}>
         <div hidden={filtering}>{episodes}</div>
-        <div id="library-results">
+        <div id={resultsId}>
           {filtering && <div className="library-summary" role="status">
             <span>{librarySections.find(s => s.kind === kind)?.title ?? "All types"}</span>
             <span>{total} {total === 1 ? "result" : "results"}</span>
@@ -334,7 +342,7 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
                       const startRename = () => setEdit({ kind: type, oldName: name });
                       return (
                         <div key={name} className="sb-item-row">
-                          <button type="button" id={pointed ? "library-cursor" : undefined}
+                          <button type="button" id={pointed ? cursorId : undefined}
                             className={`sb-item${active ? " is-active" : ""}${pointed ? " is-cursor" : ""}`}
                             aria-current={active ? "page" : undefined} title={name} aria-label={name}
                             onClick={() => { setCursor(-1); navigate({ kind: type, name }); }}

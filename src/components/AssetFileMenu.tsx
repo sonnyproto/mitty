@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyEvent } from "react";
 import { createPortal } from "react-dom";
 import { Copy, ExternalLink, FolderSearch, X } from "lucide-react";
-import { api } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 
 const mac = /Mac/i.test(navigator.userAgent);
 const reveal = mac ? "Reveal in Finder" : /Windows/i.test(navigator.userAgent)
@@ -18,8 +18,7 @@ function cardFor(event: Event) {
 
 // Start the clipboard write in the click gesture. WebKit can expire user
 // activation while Rust resolves the verified path to the original file.
-async function copyPath(id: string, host: Element) {
-  const path = api.assetFilePath(id);
+async function copyPath(path: Promise<string>, host: Element) {
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
     const data = path.then(value => new Blob([value], { type: "text/plain" }));
     try {
@@ -33,6 +32,7 @@ async function copyPath(id: string, host: Element) {
   try {
     await navigator.clipboard.writeText(value);
   } catch {
+    if (!host.isConnected || host.closest("[inert]")) return value;
     const previous = document.activeElement;
     const input = document.createElement("textarea");
     input.readOnly = true;
@@ -55,11 +55,14 @@ async function copyPath(id: string, host: Element) {
 // One menu for all indexed media. Portal into the active modal or fullscreen
 // element so the menu stays interactive and independent of canvas transforms.
 export function AssetFileMenu() {
+  const { api, element, portalHost } = useProjectScope();
+  const foreground = useProjectActive();
   const [target, setTarget] = useState<Target | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const menu = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) { setTarget(null); return; }
     function open(event: MouseEvent | KeyboardEvent) {
       if (event.defaultPrevented) return;
       if ("key" in event && (event.isComposing ||
@@ -71,30 +74,31 @@ export function AssetFileMenu() {
       const trigger = event.target instanceof HTMLElement ? event.target : card;
       const rect = trigger.getBoundingClientRect();
       const pointer = "clientX" in event && (event.clientX || event.clientY);
+      const fullscreen = document.fullscreenElement;
       setNotice(null);
       setTarget({
         card, trigger, id: card.dataset.assetFile,
         x: pointer ? event.clientX : rect.left + rect.width / 2,
         y: pointer ? event.clientY : rect.bottom,
-        host: document.fullscreenElement ?? card.closest("dialog[open]") ?? document.body,
+        host: fullscreen && element.contains(fullscreen) ? fullscreen : card.closest("dialog[open]") ?? portalHost,
       });
     }
     function blockDrag(event: MouseEvent) {
       if ((event.button === 2 || (mac && event.ctrlKey && event.button === 0)) && cardFor(event))
         event.stopPropagation();
     }
-    document.addEventListener("contextmenu", open, true);
-    document.addEventListener("keydown", open, true);
-    document.addEventListener("pointerdown", blockDrag, true);
+    element.addEventListener("contextmenu", open, true);
+    element.addEventListener("keydown", open, true);
+    element.addEventListener("pointerdown", blockDrag, true);
     return () => {
-      document.removeEventListener("contextmenu", open, true);
-      document.removeEventListener("keydown", open, true);
-      document.removeEventListener("pointerdown", blockDrag, true);
+      element.removeEventListener("contextmenu", open, true);
+      element.removeEventListener("keydown", open, true);
+      element.removeEventListener("pointerdown", blockDrag, true);
     };
-  }, []);
+  }, [foreground, element, portalHost]);
 
   useLayoutEffect(() => {
-    if (!target) return;
+    if (!foreground || !target) return;
     const panel = menu.current!;
     panel.style.left = Math.max(6, Math.min(target.x, window.innerWidth - panel.offsetWidth - 6)) + "px";
     panel.style.top = Math.max(6, Math.min(target.y, window.innerHeight - panel.offsetHeight - 6)) + "px";
@@ -115,7 +119,7 @@ export function AssetFileMenu() {
       window.removeEventListener("blur", close);
       document.removeEventListener("fullscreenchange", close);
     };
-  }, [target]);
+  }, [foreground, target]);
 
   useEffect(() => {
     if (!notice || notice.error) return;
@@ -149,7 +153,7 @@ export function AssetFileMenu() {
       if (action === "reveal") await api.revealAsset(id);
       else if (action === "open") await api.openAssetWith(id);
       else {
-        const path = await copyPath(id, host);
+        const path = await copyPath(api.assetFilePath(id), host);
         setNotice(path ? { host, error: true, path, text: `Press ${mac ? "⌘C" : "Ctrl+C"} to copy this path.` }
           : { host, text: "File path copied" });
       }
@@ -158,6 +162,7 @@ export function AssetFileMenu() {
     }
   }
 
+  if (!foreground) return null;
   return <>
     {target && createPortal(<div className="asset-file-menu" role="menu" aria-label="File actions"
       ref={menu} onKeyDown={keydown} onMouseDown={e => e.preventDefault()} onContextMenu={e => e.preventDefault()}>
@@ -175,6 +180,6 @@ export function AssetFileMenu() {
       <span>{notice.text}</span>
       {notice.path && <input aria-label="File path" value={notice.path} readOnly autoFocus onFocus={e => e.target.select()} />}
       {notice.error && <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}><X size={16} /></button>}
-    </div>, notice.host.isConnected ? notice.host : document.body)}
+    </div>, notice.host.isConnected ? notice.host : portalHost)}
   </>;
 }

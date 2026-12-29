@@ -1,10 +1,11 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useLayoutEffect, useState } from "react";
+import { useProjectActive } from "../workspace/ProjectScope";
 import { Pause, Play, SkipBack, SkipForward, VolumeX, X } from "lucide-react";
 import { Still, sourceKey, aspectOf } from "./Still";
 import { DrawingLayer } from "./Marks";
 import { PreviewImages } from "./previewImages";
 import type { Asset, StoryboardFrame, StoryboardShot } from "../types";
-import { useBoardDialog } from "./Frames";
+import { useProjectDialog } from "../components/useProjectDialog";
 import { frameAt, shotLabel, timecode, type sequence } from "./sequence";
 
 interface PreviewProps {
@@ -34,7 +35,8 @@ const PreviewFrames = memo(function PreviewFrames({ images, shot, frame, next }:
 });
 
 export function Preview({ shots, images, timing, close }: PreviewProps) {
-  const ref = useBoardDialog();
+  const foreground = useProjectActive();
+  const ref = useProjectDialog();
   const { duration, indexAt, starts } = timing;
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(true);
@@ -50,7 +52,11 @@ export function Preview({ shots, images, timing, close }: PreviewProps) {
     setPlaying(!playing);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) {
+      setPlaying(false);
+      return;
+    }
     if (!playing) return;
     const start = performance.now() - time;
     let frame: number;
@@ -62,7 +68,7 @@ export function Preview({ shots, images, timing, close }: PreviewProps) {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, duration]);
+  }, [foreground, playing, duration]);
 
   return <dialog ref={ref} className="board-preview" aria-label="Storyboard preview"
     onCancel={e => { e.preventDefault(); close(); }} onKeyDown={e => {

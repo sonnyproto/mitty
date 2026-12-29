@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { poolFolder, inPool, poolLabel, poolLayout } from "../src/pool.ts";
+import { poolFolder, inPool, poolLabel, poolLayout, poolCounts, poolRowsFor } from "../src/pool.ts";
 import { MediaHistory } from "../src/workspace/mediaHistory.ts";
 import { isUnsorted } from "../src/library.ts";
 
@@ -21,8 +21,44 @@ test("pool membership includes both legacy acts, separates episodes, Unsorted an
 const assets = ["a","b","c"].map(id => ({id, relPath:id+".mov", tags:{画风:"真人"}, mediaKind:"video", picked:id==="c"}));
 const rows = assets.map(({id}, i) => ({
   assetId:id, number:i+1, title:id==="c" ? "Rain" : "Day", model:"Kling", group:i === 1 ? 2 : 1,
-  version:i===2 ? 2 : 1, usedIn:i===0 ? ["start"] : [],
+  version:i===2 ? 2 : 1, clipIds:[["start"], [], ["start", "end"]][i], usedIn:i===0 ? ["start"] : [],
 }));
+
+test("clip membership follows ownership, while Original sees the entire episode", () => {
+  const takes = rows.map((row, i) => ({ ...row, usedIn: [["end"], ["Original"], ["start", "end"]][i] }));
+  const select = nav => poolRowsFor(takes, { episodeId: ep.id, ...nav }, ep.id).map(row => row.assetId);
+  for (const nav of [{ kind: "pool" }, { kind: "act" }, { kind: "cut", scope: "act" }]) {
+    assert.deepEqual(select({ ...nav, act: "start" }), ["a", "c"]);
+    assert.deepEqual(select({ ...nav, act: "end" }), ["c"]);
+    assert.deepEqual(select({ ...nav, act: "empty" }), []);
+    assert.deepEqual(select({ ...nav, act: "start", episodeId: "ep-02" }), []);
+  }
+  assert.deepEqual(select({ kind: "pool" }), ["b"]);
+  assert.deepEqual(select({ kind: "cut", scope: "original" }), ["a", "b", "c"]);
+  assert.deepEqual(select({ kind: "cut", scope: "episode" }), []);
+  assert.deepEqual(select({ kind: "description", act: "start" }), []);
+  assert.deepEqual(poolRowsFor(takes, { kind: "ideas" }, ep.id), []);
+  assert.deepEqual(poolCounts(takes), { countsByClip: new Map([["start", 2], ["end", 1]]), unassignedCount: 1 });
+  assert.deepEqual(poolCounts([]), { countsByClip: new Map(), unassignedCount: 0 });
+});
+
+test("a stack uses only local versions and falls back to a local anchor", () => {
+  const layout = (act, chosen) => poolLayout({
+    rows: poolRowsFor(rows, { kind: "pool", episodeId: ep.id, act }, ep.id),
+    assets, active: { 1: chosen },
+  }, 3, "all", "", null, "all");
+  const start = layout("start", "c");
+  assert.equal(start.counts.all, 1);
+  assert.deepEqual([...start.matching], ["a", "c"]);
+  assert.equal(start.anchorIds.get("c"), "a");
+  const end = layout("end", "a");
+  assert.deepEqual(end.cards.map(card => card.id), ["c"]);
+  assert.deepEqual([...end.matching], ["c"]);
+  assert.equal(end.anchorIds.get("c"), "c");
+  assert.deepEqual(layout(undefined, "a").cards.map(card => card.id), ["b"]);
+  assert.deepEqual(layout("start", "c"), start);
+});
+
 test("matching version stays visible with combined filters and moves with its anchor", () => {
   const sources = { assets, rows, active:{} };
   const original = poolLayout(sources, 3, "all", "", null, "all");
@@ -62,7 +98,7 @@ test("pool sorts visible versions naturally without moving saved stacks", () => 
   const pool = {
     assets: items.map(([id, mediaKind]) => ({ id, mediaKind, relPath: id, tags: {} })),
     rows: items.map(([assetId, , title], i) => ({
-      assetId, title, number: i + 1, model: "", usedIn: [],
+      assetId, title, number: i + 1, model: "", clipIds: [], usedIn: [],
       group: i === 4 ? 1 : i + 1, version: i === 4 ? 2 : 1,
       x: 500 + i * 300, y: 750,
     })),

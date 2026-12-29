@@ -110,7 +110,7 @@ impl StoryboardShot {
 fn image_path(rt: &ProjectRuntime, ep: &EpisodeInfo, path: &str) -> Result<PathBuf, String> {
     if !project::in_pool(ep, path) && !project::is_library_image(path, MediaKind::Image) {
         return Err(
-            "Choose an image in this episode’s Generation Pool or the shared library.".into(),
+            "Choose an image from the clip’s Generation Pool or the shared library.".into(),
         );
     }
     project::inside(&rt.root, path)

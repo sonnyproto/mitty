@@ -1,9 +1,9 @@
 import { InlineNameField } from "./InlineNameField";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRight, File, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, Import, Pencil, FolderSearch } from "lucide-react";
-import { useEditing, saving } from "../control";
+import { useEditing } from "../control";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { noteTitle, parentFolder, type ProjectMemory } from "../memory";
 import type { MemoryEntry, TrashHandler } from "../types";
 import { TrashButton } from "./TrashButton";
@@ -49,6 +49,7 @@ function NameInput({ edit, siblings, onSubmit, onCancel }: {
 }
 
 export function MemoryTree({ memory, selected, onOpen, onRename, onTrash }: MemoryTreeProps) {
+  const { api, saving } = useProjectScope();
   const { entries, expanded, error } = useSyncExternalStore(memory.subscribe, memory.snapshot);
   const [edit, setEdit] = useState<Edit | null>(null);
   const root = useRef<HTMLDivElement>(null);

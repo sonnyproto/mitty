@@ -1,5 +1,5 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from "react";
-import { api, thumbUrl, videoSourceUrl } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { LayerGpu } from "../layerGpu";
 import { planeStyle, type Plane } from "../layerScene";
 import type { Asset, ResolvedLayer } from "../types";
@@ -25,6 +25,7 @@ function Video({ asset, time, playing, standby, cache, monitorRef }: {
   asset: Asset; time: number; playing: boolean; standby: boolean;
   cache: Cache; monitorRef?: RefObject<HTMLVideoElement>;
 }) {
+  const { videoSourceUrl } = useProjectScope();
   const ref = useRef<HTMLVideoElement>(null);
   useImperativeHandle(monitorRef, () => ref.current!, []);
   const started = useRef(false);
@@ -89,6 +90,7 @@ function Video({ asset, time, playing, standby, cache, monitorRef }: {
 }
 
 function Still({ asset }: { asset: Asset }) {
+  const { api, thumbUrl } = useProjectScope();
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [cors, setCors] = useState(true);
@@ -98,7 +100,7 @@ function Still({ asset }: { asset: Asset }) {
       if (mounted) setSrc(thumbUrl(file));
     }).catch(() => { if (mounted) setFailed(true); });
     return () => { mounted = false; };
-  }, [asset.relPath, asset.mtimeMs]);
+  }, [api, thumbUrl, asset.relPath, asset.mtimeMs]);
   return <>
     <img className="cut-monitor-video" crossOrigin={cors ? "anonymous" : undefined}
       src={src ?? undefined} draggable={false} alt="" onError={() => cors ? setCors(false) : setFailed(true)} />
@@ -118,7 +120,14 @@ interface Props {
   onPointerDown: (e: React.PointerEvent, layer: ResolvedLayer) => void;
 }
 
-export function LayerPicture({ planes, standby, standbyAt, playhead, playing, opacity,
+// Keep the editor mounted, but release all decoders, including standby, and
+// create a fresh canvas for the next WebGL context when this tab returns.
+export function LayerPicture(props: Props) {
+  const foreground = useProjectActive();
+  return foreground ? <ActivePicture {...props} /> : null;
+}
+
+function ActivePicture({ planes, standby, standbyAt, playhead, playing, opacity,
   monitorRef, diagnostics, onPointerDown }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const gpu = useRef<LayerGpu | null>(null);

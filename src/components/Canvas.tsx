@@ -5,7 +5,8 @@ import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import type { Asset, AssetTags, Camera, TrashHandler } from "../types";
 import { poolLabel, type PoolCards } from "../pool";
 import { TrashButton } from "./TrashButton";
-import { api, audioUrl, thumbUrl } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
+import { modalOpen } from "../workspace/historyShortcuts";
 import { isReferenceImage } from "../library";
 import { AssetNode, NODE_HEIGHT, NODE_WIDTH, ReferenceToggle } from "./AssetNode";
 import { ImageTagEditor, PreviewTags } from "./ImageTags";
@@ -68,12 +69,15 @@ export function Canvas({
   onSaveSrt,
   onTelemetryChange,
 }: CanvasProps) {
+  const { audioUrl, element } = useProjectScope();
+  const foreground = useProjectActive();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState({ width: 1000, height: 760 });
   const [hoveredVideoId, setHoveredVideoId] = useState<string | null>(null);
   const { id: videoId, open: openVideo, close: closeVideo, dialog: videoDialog, state: videoState } = useVideoPreview(assets);
-  const [voice, setVoice] = useState<{ id: string; progress: number; error?: string } | null>(null);
-  const playingAudioId = voice?.error ? null : voice?.id ?? null;
+  const [voice, setVoice] = useState<{ id: string; progress: number; paused?: boolean; error?: string } | null>(null);
+  const pausedVoice = useRef<{ src: string; at: number }>();
+  const playingAudioId = voice?.error || voice?.paused ? null : voice?.id ?? null;
   const audioRequest = useRef(0);
   const [imagePreviewId, setImagePreviewId] = useState<string | null>(null);
   const [tagEditor, setTagEditor] = useState<Asset | null>(null);
@@ -196,6 +200,7 @@ export function Canvas({
   }, [assets, camera.x, camera.y, camera.zoom, viewport.width, viewport.height]);
 
   const activeDecoders = useMemo(() => {
+    if (!foreground) return 0;
     if (videoId) return 1;
     let count = 0;
     if (
@@ -208,7 +213,7 @@ export function Canvas({
     }
     if (playingAudioId) count += 1;
     return count;
-  }, [videoId, hoveredVideoId, playingAudioId, visibleAssets]);
+  }, [foreground, videoId, hoveredVideoId, playingAudioId, visibleAssets]);
 
   useEffect(() => {
     onTelemetryChange(visibleAssets.length, activeDecoders);
@@ -221,8 +226,6 @@ export function Canvas({
     }
   }, []);
 
-  useEffect(() => clearHoverTimer, [clearHoverTimer]);
-
   const movePreview = useCallback((step: number) => {
     const next = previewImages[previewIndex + step];
     if (!next) return;
@@ -230,14 +233,15 @@ export function Canvas({
     onSelect(next.id);
   }, [previewImages, previewIndex, onSelect]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (imagePreviewId === null) return;
     if (previewIndex < 0) {
       setImagePreviewId(null);
       return;
     }
+    if (!foreground) return;
     const handlePreviewKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.defaultPrevented) return;
+      if (event.isComposing || event.defaultPrevented || modalOpen(element)) return;
       if (event.target instanceof Element && event.target.closest("dialog, [role=menu], select, input, textarea, [contenteditable]")) return;
       if (event.key === "Escape") {
         setImagePreviewId(null);
@@ -253,18 +257,34 @@ export function Canvas({
     };
     window.addEventListener("keydown", handlePreviewKey, true);
     return () => window.removeEventListener("keydown", handlePreviewKey, true);
-  }, [imagePreviewId, previewIndex, movePreview]);
+  }, [foreground, element, imagePreviewId, previewIndex, movePreview]);
 
   const stopVoice = useCallback(() => {
     audioRequest.current++;
+    pausedVoice.current = undefined;
     audioRef.current?.pause();
     setVoice(null);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) {
+      setHoveredVideoId(null);
+      setVoice(previous => previous && { ...previous, paused: true });
+      return;
+    }
     const player = audioRef.current;
-    return () => player?.pause();
-  }, []);
+    return () => {
+      clearHoverTimer();
+      audioRequest.current++;
+      if (!player?.hasAttribute("src")) return;
+      if (!player.ended && player.currentTime > 0) {
+        pausedVoice.current = { src: player.src, at: player.currentTime };
+      }
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    };
+  }, [foreground, clearHoverTimer]);
 
   // Clear previews when the asset leaves this view.
   useEffect(() => {
@@ -276,9 +296,11 @@ export function Canvas({
   }, [assets, voice?.id, hoveredVideoId, clearHoverTimer, stopVoice]);
 
   const preview = useCallback(async (asset: Asset | null) => {
+    if (!foreground && asset) throw new Error("Open this project with ui open before playback.");
     clearHoverTimer();
     setHoveredVideoId(null);
     const el = audioRef.current;
+    const resume = pausedVoice.current;
     stopVoice();
     if (asset?.mediaKind === "video") {
       setImagePreviewId(null);
@@ -293,6 +315,7 @@ export function Canvas({
       const request = audioRequest.current;
       setVoice({ id: asset.id, progress: 0 });
       el.src = url;
+      if (resume?.src === el.src) el.currentTime = resume.at;
       try {
         await el.play();
       } catch (error) {
@@ -302,7 +325,7 @@ export function Canvas({
         throw error;
       }
     }
-  }, [clearHoverTimer, stopVoice, openVideo, closeVideo]);
+  }, [foreground, audioUrl, clearHoverTimer, stopVoice, openVideo, closeVideo]);
 
   useImperativeHandle(control, () => ({
     current: () => videoId ?? playingAudioId ?? hoveredVideoId,
@@ -516,7 +539,7 @@ export function Canvas({
               asset={asset}
               poolCard={poolCards?.get(asset.id)}
               isSelected={asset.id === selectedId}
-              isHoveringVideo={asset.id === hoveredVideoId}
+              isHoveringVideo={foreground && asset.id === hoveredVideoId}
               voice={voice?.id === asset.id ? voice : undefined}
               compactVoice={libraryBoard?.voices != null && asset.mediaKind === "audio"}
               archiveLabel={archiveLabel}
@@ -577,6 +600,7 @@ function ImagePreviewDrawer({ images, index, title, onMove, onToggleReference, o
   onClose: () => void;
   onTrash: TrashHandler;
 }) {
+  const { portalHost } = useProjectScope();
   const image = images[index];
   const panel = useRef<HTMLElement>(null);
 
@@ -609,11 +633,12 @@ function ImagePreviewDrawer({ images, index, title, onMove, onToggleReference, o
       </div>
       <PreviewTags image={image} edit={onEditTags} />
     </aside>,
-    document.body
+    portalHost
   );
 }
 
 function PreviewImage({ image }: { image: Asset }) {
+  const { api, thumbUrl } = useProjectScope();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState(false);
 
@@ -627,7 +652,7 @@ function PreviewImage({ image }: { image: Asset }) {
       if (!cancelled) setError(true);
     });
     return () => { cancelled = true; };
-  }, [image.relPath, image.mtimeMs]);
+  }, [api, thumbUrl, image.relPath, image.mtimeMs]);
 
   if (error) return <p>Unable to load image preview.</p>;
   if (!url) return <p>Loading image…</p>;

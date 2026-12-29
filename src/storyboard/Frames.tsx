@@ -1,12 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ImageOff, ImagePlus, Search, X } from "lucide-react";
-import { thumbUrl } from "../api";
-import { useEditing } from "../control";
+import { useProjectScope } from "../workspace/ProjectScope";
+import { useProjectDialog } from "../components/useProjectDialog";
 import { folderOf, isReferenceImage } from "../library";
-import { inPool, poolLabel, matchesPoolSearch, type PoolRow } from "../pool";
+import { poolLabel, matchesPoolSearch, type PoolRow } from "../pool";
 import type { Asset, EpisodeInfo } from "../types";
 
 export function Frame({ asset, path, preview }: { asset?: Asset; path: string | null; preview?: boolean }) {
+  const { thumbUrl } = useProjectScope();
   const source = asset && thumbUrl(asset.thumbFile);
   const [failed, setFailed] = useState<string | null>(null);
   if (source && failed !== source) {
@@ -16,17 +17,6 @@ export function Frame({ asset, path, preview }: { asset?: Asset; path: string | 
   if (asset && !source && asset.status !== "error") return <span>Preparing frame…</span>;
   return path ? <span title={path}><ImageOff size={18} />Frame unavailable</span>
     : <span><ImagePlus size={20} />{preview ? "No frame" : "Choose frame"}</span>;
-}
-
-export function useBoardDialog() {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEditing(true);
-  useLayoutEffect(() => {
-    const panel = ref.current!;
-    panel.showModal();
-    return () => panel.close();
-  }, []);
-  return ref;
 }
 
 const scopes = ["All", "Generation Pool", "Characters", "Locations"] as const;
@@ -41,17 +31,17 @@ interface PickerProps {
   close: () => void;
 }
 
-export function FramePicker({ assets, episode, poolRows, current, label, choose, close }: PickerProps) {
-  const ref = useBoardDialog();
+export function FramePicker({ assets, poolRows, current, label, choose, close }: PickerProps) {
+  const ref = useProjectDialog();
   const [scope, setScope] = useState<typeof scopes[number]>("All");
   const [query, setQuery] = useState("");
   const images = useMemo(() => {
     const frames = [];
     for (const asset of assets) {
       if (asset.mediaKind !== "image" || asset.referenceRejected) continue;
-      if (inPool(episode, asset.relPath)) {
-        const row = poolRows.get(asset.id);
-        frames.push({ asset, group: "Generation Pool", owner: row ? poolLabel(row) : "Generation Pool" });
+      const row = poolRows.get(asset.id);
+      if (row) {
+        frames.push({ asset, group: "Generation Pool", owner: poolLabel(row) });
       } else if (isReferenceImage(asset)) {
         const owner = folderOf(asset.relPath)!;
         const group = owner.kind === "character" ? "Characters" : owner.kind === "location" ? "Locations" : "Other";
@@ -62,7 +52,7 @@ export function FramePicker({ assets, episode, poolRows, current, label, choose,
     return frames.sort((a, b) =>
       Number(b.group === "Generation Pool") - Number(a.group === "Generation Pool") ||
       collator.compare(a.asset.relPath, b.asset.relPath));
-  }, [assets, episode, poolRows]);
+  }, [assets, poolRows]);
   const results = images.filter(item => (scope === "All" || item.group === scope) &&
     matchesPoolSearch(item.asset, poolRows.get(item.asset.id), query));
 

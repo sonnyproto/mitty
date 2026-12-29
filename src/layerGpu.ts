@@ -216,6 +216,7 @@ export class LayerGpu {
   };
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     this.canvas.hidden = true;
     this.resize.disconnect();
@@ -223,6 +224,12 @@ export class LayerGpu {
     cancelAnimationFrame(this.pending);
     for (const slot of this.slots.values()) slot.release();
     this.slots.clear();
+    this.inputs = [];
     this.gl.deleteProgram(this.program);
+    // Deleting textures alone still consumes a WebGL context. Wait for DOM
+    // removal so Strict Mode's immediate effect replay can reuse the canvas.
+    queueMicrotask(() => {
+      if (!this.canvas.isConnected) this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    });
   }
 }

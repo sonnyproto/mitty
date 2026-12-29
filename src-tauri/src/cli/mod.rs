@@ -1,5 +1,7 @@
 mod args;
 mod reply;
+#[cfg(test)]
+mod tests;
 use crate::{
     bridge, edit, manifest, media,
     models::{tag_key, EpisodeInfo, MediaKind, ProjectStructure},
@@ -170,14 +172,11 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
             if let Ui::Open { path, .. } | Ui::Forget { path } = ui {
                 *path = absolute(path)?;
             }
-            if let Some(p) = &cli.project {
-                cli.project = Some(canonical(p)?);
-            }
-            return bridge::call(&cli, frame).map(Payload::Remote);
         }
         _ => {}
     }
-    if cli.active {
+    let terminal = std::env::var_os("MITTY_PROJECT").map(PathBuf::from);
+    if cli.target_desktop(terminal.as_deref())? {
         return call_desktop(&cli, frame);
     }
     let root = project_path(cli.project.as_deref())?;
@@ -214,6 +213,24 @@ fn call_desktop<'a>(cli: &Cli, frame: &'a mut Vec<u8>) -> Result<Payload<'a>, St
 }
 
 impl Cli {
+    // Decide whether a live editor is required before binding its root.
+    // An embedded terminal's closed project must never be reopened headlessly.
+    fn target_desktop(&mut self, terminal: Option<&Path>) -> Result<bool, String> {
+        let scoped = match &self.action {
+            Action::Ui(
+                Ui::Launch { .. } | Ui::Open { .. } | Ui::Recent | Ui::Forget { .. } | Ui::Quit,
+            ) => false,
+            Action::Ui(_) => true,
+            _ if self.active => true,
+            _ => return Ok(false),
+        };
+        if let Some(path) = self.project.as_deref().or(terminal.filter(|_| scoped)) {
+            self.project = Some(canonical(path)?);
+            self.active = false;
+        }
+        Ok(true)
+    }
+
     pub fn writes(&self) -> bool {
         !matches!(
             &self.action,
@@ -618,7 +635,7 @@ async fn cut(
         subtitles,
     } = cmd
     {
-        let path = media::export_state(&rt.root, &state, output, *force, *subtitles).await?;
+        let path = rt.export_cut(&state, output, *force, *subtitles).await?;
         return Ok(Payload::Json(
             json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":state.revision}),
         ));
@@ -749,9 +766,6 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
         Action::Asset(AssetAction::Shots { asset }) => shots(rt, asset).await,
         Action::Asset(cmd) => assets(rt, cli, &s, cmd),
         Action::Pool(cmd) => {
-            if cli.act.is_some() {
-                return Err("The Generation Pool belongs to an episode. Omit --act.".into());
-            }
             let edit = match cmd {
                 PoolAction::List => None,
                 PoolAction::Edit {
@@ -769,7 +783,11 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
                     },
                 )),
             };
-            Ok(json!(rt.pool(cli.episode.as_deref(), edit)?))
+            Ok(json!(rt.pool_for_clip(
+                cli.episode.as_deref(),
+                cli.act.as_deref(),
+                edit
+            )?))
         }
         Action::Memory(cmd) => rt.memory(cmd),
         Action::Description(DescriptionAction::List { offset }) => {

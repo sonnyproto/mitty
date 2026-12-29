@@ -18,7 +18,7 @@ import {
 import type { ActSection, Asset, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
 import { isUnsorted } from "../library";
 import { clipSource, nestedClip, type ClipTree } from "../clipOutline";
-import { inPool, matchesPoolSearch, poolLabel, type PoolRow } from "../pool";
+import { matchesPoolSearch, poolLabel, type PoolRow } from "../pool";
 import { dragFade } from "../fadeDrag";
 import { lineHeight, volumeAt, type GainEdge } from "../volume";
 import { dropEdges, dropsOn, dropTime, shotRange, snapShift, type BinSource } from "../sourceDrag";
@@ -27,7 +27,9 @@ import type { Shot } from "../shots";
 import { folderLabel } from "../storyTree";
 import { ActOrder } from "./CutScope";
 import { EpisodeLane } from "./EpisodeLane";
-import { api, clipAudioUrl, formatTimecode } from "../api";
+import { formatTimecode } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
+import { modalOpen } from "../workspace/historyShortcuts";
 import { LayerPanel, LayerStack, type LayerDiagnostics } from "./ShotLayers";
 import { ExtraVoice } from "./ExtraVoice";
 import { useSourceMonitor } from "./SourceMonitor";
@@ -91,6 +93,9 @@ export function CutView({
   control,
   onTelemetryChange,
 }: CutViewProps) {
+  const scope = useProjectScope();
+  const { api, clipAudioUrl } = scope;
+  const foreground = useProjectActive();
   const assembled = target.scope === "episode";
   const [showTracks, setShowTracks] = useState(false);
   const grouped = assembled && !showTracks;
@@ -136,7 +141,11 @@ export function CutView({
     setSeek(n => n + 1);
     advance(time);
   }, []);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [playRequested, setIsPlaying] = useState(false);
+  const isPlaying = foreground && playRequested;
+  useLayoutEffect(() => {
+    if (!foreground) setIsPlaying(false);
+  }, [foreground]);
   const rewind = useCallback(() => {
     setIsPlaying(false);
     setPlayhead(0);
@@ -144,7 +153,7 @@ export function CutView({
   const [exporting, setExporting] = useState(false);
   const [drop, setDrop] = useState<SourceDrop | null>(null);
   const [box, setBox] = useState<React.CSSProperties | null>(null);
-  useEditing(preview !== null || exporting || drop !== null || gainHeld || box !== null);
+  useEditing(preview !== null || drop !== null || gainHeld || box !== null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   const [focus, setFocus] = useState<{ clip: string; id: string } | null>(null);
@@ -163,8 +172,8 @@ export function CutView({
   // Every version remains addressable. Stacking changes only the pool canvas.
   const [allVoices, setAllVoices] = useState(false);
   const [binSearch, setBinSearch] = useState("");
-  const canChoose = useCallback((a: Asset) => (!target.act && isUnsorted(a.relPath)) || inPool(episode, a.relPath)
-    || a.relPath.startsWith("assets/"), [target.act, episode]);
+  const canChoose = useCallback((a: Asset) => (!target.act && isUnsorted(a.relPath)) || poolRows.has(a.id)
+    || a.relPath.startsWith("assets/"), [target.act, poolRows]);
   const sourceAssets = useMemo(() => {
     if (assembled) return [];
     const pool = assets.filter(a => canChoose(a) && a.mediaKind !== "image"
@@ -210,14 +219,14 @@ export function CutView({
   // anywhere in the visible timeline, without lengthening the actual cut.
   const totalDuration = Math.max(8, contentDuration + 2, timeline.width / scale);
   const startPlayback = useCallback(() => {
-    if (!contentDuration) return;
+    if (!foreground || !contentDuration) return;
     if (playhead >= contentDuration) {
       setPlayhead(0);
       if (scrollRef.current) scrollRef.current.scrollLeft = 0;
     }
     closeSource();
     setIsPlaying(true);
-  }, [contentDuration, playhead, scrollRef, setPlayhead, closeSource]);
+  }, [foreground, contentDuration, playhead, scrollRef, setPlayhead, closeSource]);
   const togglePlayback = useCallback(() => {
     if (isPlaying) setIsPlaying(false);
     else startPlayback();
@@ -302,19 +311,20 @@ export function CutView({
   const previewInWebView = !!preview || (!!selectedLayer && !nativeAudioOnly);
   const native = useNativePlayback(previewInWebView ? undefined : nativePlan, nativeAudioOnly,
     playhead, isPlaying, seek, contentDuration, advance, rewind);
-  const webPlaying = !native.active && isPlaying;
-  const a1Clock = useCutAudio(a1Ref, soundA1, native.active ? null : audioSource(soundA1), webPlaying, playhead, seek, gain(soundA1));
-  const a2Clock = useCutAudio(a2Ref, soundA2, native.active ? null : audioSource(soundA2), webPlaying, playhead, seek, gain(soundA2));
+  const webAudio = foreground && !native.active;
+  const webPlaying = webAudio && isPlaying;
+  const a1Clock = useCutAudio(a1Ref, soundA1, webAudio ? audioSource(soundA1) : null, webPlaying, playhead, seek, gain(soundA1));
+  const a2Clock = useCutAudio(a2Ref, soundA2, webAudio ? audioSource(soundA2) : null, webPlaying, playhead, seek, gain(soundA2));
   useCutClock(webPlaying, seek, playhead, contentDuration, a1Ref, soundA1, a2Ref, soundA2, advance, setIsPlaying);
-  const voices = native.active ? [] : extraVoices(program, playhead);
+  const voices = webAudio ? extraVoices(program, playhead) : [];
 
   // Report telemetry
   useEffect(() => {
     const decoders =
       layers.filter(l => assetMap.get(l.assetId)?.mediaKind === "video").length +
       (soundA1 ? 1 : 0) + (soundA2 ? 1 : 0);
-    onTelemetryChange(savedCut.clips.length, sourceId ? 1 : isPlaying ? decoders : 0);
-  }, [savedCut.clips.length, layers, assetMap, soundA1, soundA2, isPlaying, sourceId, onTelemetryChange]);
+    onTelemetryChange(savedCut.clips.length, foreground && sourceId ? 1 : isPlaying ? decoders : 0);
+  }, [foreground, savedCut.clips.length, layers, assetMap, soundA1, soundA2, isPlaying, sourceId, onTelemetryChange]);
 
   // Both keyboard and CLI edits use the Rust timeline engine.
   const appendAsset = useCallback((asset: Asset, shot?: Shot) => {
@@ -403,6 +413,9 @@ export function CutView({
       active: { v1: activeV1?.id ?? null, a1: activeA1?.id ?? null, a2: activeA2?.id ?? null },
     }),
     change(cmd) {
+      if (!foreground && (cmd.type === "play" || cmd.type === "preview")) {
+        throw new Error("Open this project with ui open before playback.");
+      }
       if (cmd.type === "preview") {
         const inner = sourceClips.find(clip => clip.source === cmd.asset);
         if (inner) {
@@ -454,7 +467,8 @@ export function CutView({
   }));
 
   // Clip, ruler and layer drags must finish before history can replace their data.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) return;
     const begin = () => { pointerDown.current = true; };
     const end = () => { pointerDown.current = false; };
     window.addEventListener("pointerdown", begin, true);
@@ -466,8 +480,9 @@ export function CutView({
       window.removeEventListener("pointerup", end, true);
       window.removeEventListener("pointercancel", end, true);
       window.removeEventListener("blur", end);
+      end();
     };
-  }, []);
+  }, [foreground]);
 
   const stepHistory = useCallback((direction: CutHistoryDirection) => {
     if (source.modal || preview || exporting || gainHeld || pointerDown.current) return;
@@ -485,7 +500,7 @@ export function CutView({
   });
 
   const onKeyDown = useTimelineEvent((e: KeyboardEvent) => {
-    if (source.modal || e.defaultPrevented || e.isComposing || document.body.inert || pointerDown.current) return;
+    if (source.modal || e.defaultPrevented || e.isComposing || modalOpen(scope.element) || pointerDown.current) return;
     const target = e.target instanceof Element ? e.target : document.activeElement;
     if (target?.closest("input:not(.tl-zoom-range, .source-seek), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog")) return;
     if (e.altKey || (e.ctrlKey && e.metaKey)) return;
@@ -538,10 +553,11 @@ export function CutView({
       }
     }
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!foreground) return;
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onKeyDown]);
+  }, [foreground, onKeyDown]);
 
   const pause = useCallback(() => setIsPlaying(false), []);
   const seekTime = useCallback((time: number) => {
@@ -947,6 +963,9 @@ export function CutView({
   }, [seekAtX]);
 
   const handleExport = async (format: SubtitleExport) => {
+    // Navigation can unmount this cut while the export continues in Rust.
+    if (scope.exporting) return setExportMsg("This project is already exporting.");
+    scope.exporting = true;
     try {
       const name = target.act ? folderLabel("act", target.act) : assembled ? single ? "All clips" : "episode" : "original";
       const base = single ? name : `${episode.id}-${name}`;
@@ -964,6 +983,7 @@ export function CutView({
     } catch (err) {
       setExportMsg(String(err));
     } finally {
+      scope.exporting = false;
       setExporting(false);
     }
   };
@@ -989,8 +1009,8 @@ export function CutView({
       {drop && createPortal(<div className="source-ghost" data-over={drop.at !== null}
         style={{ transform: `translate(${drop.x}px, ${drop.y}px)` }}>
         <span>{drop.label}</span>{drop.at !== null && <small>{formatTimecode(drop.at)}</small>}
-      </div>, document.body)}
-      {!native.active && <>
+      </div>, scope.portalHost)}
+      {webAudio && <>
         <audio ref={a1Ref} style={{ display: "none" }} />
         <audio ref={a2Ref} style={{ display: "none" }} />
         {voices.map(({ track, clip }) => <ExtraVoice key={track} clip={clip} source={audioSource(clip)}

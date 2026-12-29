@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { ChevronDown, Layers, Pencil } from "lucide-react";
 import { formatDuration } from "../api";
-import { useEditing } from "../control";
+import { useProjectDialog } from "./useProjectDialog";
 import { poolLabel, type PoolCards, type PoolPatch, type PoolRow } from "../pool";
 import { folderLabel } from "../storyTree";
 import type { Asset } from "../types";
@@ -54,9 +54,9 @@ export function PoolCaption({ card, asset }: { card: PoolCard; asset: Asset }) {
         onPointerDown={e => e.stopPropagation()} onClick={() => card.openEditor(row)}>
         <span>{label}</span><Pencil size={12} aria-hidden />
       </button>
-      {versions.length > 1 && <label className="pool-versions" title={`Version ${row.version} of ${versions.length}`}
+      {versions.length > 1 && <label className="pool-versions" title={`Version ${row.version} · ${versions.length} in this pool`}
         onPointerDown={e => e.stopPropagation()}>
-        <Layers size={12} aria-hidden />V{row.version}/{versions.length}<ChevronDown size={12} aria-hidden />
+        <Layers size={12} aria-hidden />V{row.version}<ChevronDown size={12} aria-hidden />
         <select aria-label={`Switch version of ${label}`} value={row.assetId}
           onChange={event => card.setVersion(row.group, event.currentTarget.value)}>
           {versions.map(item => <option key={item.assetId} value={item.assetId} disabled={!matching.has(item.assetId)}>
@@ -74,7 +74,7 @@ export function PoolCaption({ card, asset }: { card: PoolCard; asset: Asset }) {
 }
 
 function PoolEditor({ pool, row, close }: { pool: PoolCards; row: PoolRow; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useProjectDialog({ selectInput: true });
   const id = useId();
   const [title, setTitle] = useState(row.title);
   const [model, setModel] = useState(row.model);
@@ -84,15 +84,21 @@ function PoolEditor({ pool, row, close }: { pool: PoolCards; row: PoolRow; close
     const assets = new Map(pool.assets.map(item => [item.id, item]));
     const asset = assets.get(row.assetId);
     const current = pool.rows.find(item => item.assetId === row.assetId);
-    const stacks = pool.rows.filter(item => item.number === item.group &&
-      assets.get(item.assetId)?.mediaKind === asset?.mediaKind).sort((a, b) => a.number - b.number);
+    // A legacy stack can span several clip folders. Only present visible
+    // representatives, even when its first version belongs to another clip.
+    const leads = new Map<number, PoolRow>();
+    for (const item of pool.rows) {
+      if (assets.get(item.assetId)?.mediaKind !== asset?.mediaKind) continue;
+      if (item.version < (leads.get(item.group)?.version ?? Infinity)) leads.set(item.group, item);
+    }
+    const stacks = [...leads.values()].sort((a, b) => a.number - b.number);
     const models = [...new Set(pool.rows.map(item => item.model).filter(Boolean))].sort();
     const stacked = pool.rows.some(item => item.group === row.group && item.assetId !== row.assetId);
     return { asset, current, stacks, models, stacked };
   }, [row, pool.rows, pool.assets]);
   // Keep standalone distinct from "stay in my stack" for the first version.
   // The backend detaches even V1 when it receives that generation's own number.
-  const [originalGroup] = useState(stacked ? String(row.group) : "");
+  const [originalGroup] = useState(() => stacked ? String(stacks.find(item => item.group === row.group)?.number ?? row.number) : "");
   const [group, setGroup] = useState(originalGroup);
   const patch: PoolPatch = {};
   if (title.trim() !== row.title) patch.title = title.trim();
@@ -106,13 +112,6 @@ function PoolEditor({ pool, row, close }: { pool: PoolCards; row: PoolRow; close
     (patch.model != null && current.model !== row.model) ||
     (patch.group != null && (current.group !== row.group || stacked !== !!originalGroup ||
       (group !== "" && !stacks.some(item => item.number === patch.group))));
-  useEditing(true);
-  useLayoutEffect(() => {
-    const panel = dialog.current!;
-    panel.showModal();
-    panel.querySelector("input")?.select();
-    return () => panel.close();
-  }, []);
 
   async function submit() {
     if (pending || unchanged || conflict) return;

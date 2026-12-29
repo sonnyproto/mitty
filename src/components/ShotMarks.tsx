@@ -1,5 +1,5 @@
 import { Scissors } from "lucide-react";
-import { thumbUrl } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { MAX_PICTURES, shotMarks, shotSpans, stripPicture, type Shots } from "../shots";
 import type { TimelineClip } from "../types";
 
@@ -17,6 +17,7 @@ interface Props {
 
 // Every shot opens with its own picture, so one long take reads as several.
 export function ShotPictures({ clip, shots, scale, from, to }: Props) {
+  const { thumbUrl } = useProjectScope();
   const strip = thumbUrl(shots.strip);
   if (!strip || !shots.cuts.length) return null;
   return <>{shotSpans(clip, shots.cuts).filter(span => span.picture < MAX_PICTURES && span.to >= from && span.from <= to)

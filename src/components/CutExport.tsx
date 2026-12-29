@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Captions, ChevronDown, Download, FileText, Film } from "lucide-react";
 import type { SubtitleExport } from "../types";
+import { useProjectActive } from "../workspace/ProjectScope";
 
 const choices = [
   { format: "none", name: "Clean MP4", detail: "Picture and audio only", icon: Film },
@@ -13,16 +14,18 @@ export function CutExport({ label, exporting, disabled, captions, run }: {
   run: (format: SubtitleExport) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const foreground = useProjectActive();
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    if (!foreground) { setOpen(false); return; }
     function dismiss(e: PointerEvent) {
       if (!wrapper.current?.contains(e.target as Node)) setOpen(false);
     }
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open]);
+  }, [foreground, open]);
 
   return <div className="cut-export" ref={wrapper}
     onBlur={e => { if (e.relatedTarget && !wrapper.current?.contains(e.relatedTarget)) setOpen(false); }}

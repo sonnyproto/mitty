@@ -15,13 +15,23 @@ use crate::watcher::ProjectWatcher;
 use board::Board;
 use processing::MediaJobs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectEvent<'a, T> {
+    project_root: &'a Path,
+    payload: T,
+}
+
 pub struct ProjectRuntime {
     jobs: MediaJobs,
+    exports: AtomicUsize,
     pub root: PathBuf,
+    // Stable cache namespace, separate from IDs saved in a project's cuts.
+    pub(crate) project_key: String,
     pub db: IndexDb,
     board: Mutex<Board>,
     watcher: Mutex<Option<ProjectWatcher>>,
@@ -69,6 +79,7 @@ impl ProjectRuntime {
         let runtime = Arc::new(Self {
             board: Mutex::new(Board::open(&root)?),
             db: IndexDb::open(&manifest::index_db_path(&root))?,
+            project_key: blake3::hash(root.to_string_lossy().as_bytes()).to_hex()[..16].to_owned(),
             root,
             app,
             documents: Mutex::new(CutHistory::default()),
@@ -76,6 +87,7 @@ impl ProjectRuntime {
             #[cfg(any(target_os = "macos", test))]
             native_plans: Default::default(),
             jobs: MediaJobs::new(),
+            exports: AtomicUsize::new(0),
             lease: Mutex::new(Some(lease)),
             watcher: Mutex::new(None),
             cancelled: AtomicBool::new(false),
@@ -90,16 +102,23 @@ impl ProjectRuntime {
     pub fn emit<T: serde::Serialize + Clone>(&self, name: &str, payload: T) {
         if let Some(app) = &self.app {
             if !self.cancelled.load(Ordering::Relaxed) {
-                let _ = app.emit(name, payload);
+                let _ = app.emit(
+                    name,
+                    ProjectEvent {
+                        project_root: &self.root,
+                        payload,
+                    },
+                );
             }
         }
     }
 
     pub fn shutdown(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        self.jobs.cancel();
         if let Some(app) = &self.app {
             #[cfg(target_os = "macos")]
-            crate::native_playback::shutdown(app);
+            crate::native_playback::mac::shutdown_project(app, self);
             crate::bridge::unregister(app, &self.root);
         }
         if let Ok(mut g) = self.watcher.lock() {
@@ -117,6 +136,34 @@ impl ProjectRuntime {
                 }
             }
         }
+    }
+
+    pub(crate) fn active_exports(&self) -> usize {
+        self.exports.load(Ordering::Relaxed)
+    }
+
+    // Both connected CLI and monitor exports belong to this runtime. A dropped
+    // future must release its count just like a successful or failed render.
+    pub(crate) fn start_export(&self) -> impl Drop + '_ {
+        struct Export<'a>(&'a AtomicUsize);
+        impl Drop for Export<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.exports.fetch_add(1, Ordering::Relaxed);
+        Export(&self.exports)
+    }
+
+    pub(crate) async fn export_cut(
+        &self,
+        state: &crate::cut_history::SharedCutState,
+        path: &Path,
+        overwrite: bool,
+        mode: crate::media::SubtitleExport,
+    ) -> Result<PathBuf, String> {
+        let _export = self.start_export();
+        crate::media::export_state(&self.root, state, path, overwrite, mode).await
     }
 
     pub fn stats(&self) -> PipelineStats {
@@ -147,6 +194,7 @@ impl ProjectRuntime {
         let structure = manifest::discover_structure(&self.root, &rels);
         Ok(ProjectSnapshot {
             project_root: self.root.to_string_lossy().to_string(),
+            project_key: self.project_key.clone(),
             structure,
             assets,
             stats: self.stats(),

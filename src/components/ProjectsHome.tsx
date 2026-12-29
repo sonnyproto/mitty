@@ -1,8 +1,8 @@
 import { useEditing } from "../control";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Plus, X, ArrowUpRight, Folder } from "lucide-react";
-import { api } from "../api";
+import { homeApi } from "../api";
 
 export interface RecentProject {
   name: string;
@@ -42,6 +42,7 @@ export function ProjectsHome({
   onRemoveRecent,
 }: ProjectsHomeProps) {
   const [modalOpen, setModalOpen] = useState(false);
+  const nameId = useId();
   const [projectName, setProjectName] = useState("");
   const [location, setLocation] = useState<string>(() => {
     try {
@@ -55,8 +56,7 @@ export function ProjectsHome({
 
   useEffect(() => {
     if (!location) {
-      api
-        .getDefaultLocation()
+      homeApi.getDefaultLocation()
         .then((dir) => {
           if (dir) setLocation(dir);
         })
@@ -112,8 +112,6 @@ export function ProjectsHome({
 
   return (
     <div className="welcome-shell">
-      <div className="welcome-drag-bar" data-tauri-drag-region />
-
       {errorBanner && (
         <div className="error-banner" onClick={onDismissError}>
           {errorBanner}
@@ -233,11 +231,11 @@ export function ProjectsHome({
             </div>
 
             <div className="modal-field">
-              <label className="modal-label" htmlFor="mitty-proj-name">
+              <label className="modal-label" htmlFor={nameId}>
                 Project name
               </label>
               <input
-                id="mitty-proj-name"
+                id={nameId}
                 autoFocus
                 type="text"
                 className="modal-input"

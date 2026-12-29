@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { ChevronDown, ChevronUp, Pause, Plus } from "lucide-react";
-import { thumbUrl } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { seconds } from "../clipOutline";
 import { MAX_PICTURES, shotsOf, stripPicture, type Shot } from "../shots";
 import { UNKNOWN_SEC, type BinSource } from "../sourceDrag";
@@ -24,6 +24,7 @@ interface Props {
 // Shown under a video with more than one shot. Each can be played and placed
 // on its own. Rows further down the list wait until they are scrolled into view.
 export function SourceShots({ asset, label, current, playing, onPreview, onDrag, onAppend, exportLabel }: Props) {
+  const { thumbUrl } = useProjectScope();
   const place = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   const [open, setOpen] = useState(false);

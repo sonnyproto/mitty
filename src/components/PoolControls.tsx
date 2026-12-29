@@ -7,7 +7,7 @@ const filters = ["all", "favorites", "unused"] as const;
 const filterLabels = { all: "All", favorites: "Favorites", unused: "Unused" };
 
 export function PoolControls({ pool, navigation }: { pool: Media["pool"]; navigation: Navigation }) {
-  const { activeEpisode, archiveTargetAct, setArchiveTargetAct } = navigation;
+  const { nav, activeEpisode, archiveTargetAct, setArchiveTargetAct } = navigation;
   return <div className="seg-tabs library-views pool-controls" role="group" aria-label="Generation Pool" ref={pool.controls}>
     {filters.map(key =>
       <button key={key} type="button" className={`seg-tab${key === pool.filter ? " is-active" : ""}`}
@@ -36,9 +36,9 @@ export function PoolControls({ pool, navigation }: { pool: Media["pool"]; naviga
         <option value="number">Number</option>
       </select>
     </label>
-    {!!activeEpisode?.acts.length && <label title="The + button on a video or audio card appends to this clip">
-      <span>Add to</span>
-      <select value={archiveTargetAct} onChange={e => setArchiveTargetAct(e.target.value)} aria-label="Target clip for append">
+    {nav.kind === "pool" && !nav.act && !!activeEpisode?.acts.length && <label title="Use the arrow on a card to move the file to this clip">
+      <span>Move to</span>
+      <select value={archiveTargetAct} onChange={e => setArchiveTargetAct(e.target.value)} aria-label="Destination clip">
         {activeEpisode.acts.map(act => <option key={act} value={act}>{folderLabel("act", act)}</option>)}
       </select>
     </label>}

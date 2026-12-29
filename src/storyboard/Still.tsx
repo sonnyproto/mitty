@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, thumbUrl } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import type { Asset } from "../types";
 import { Frame } from "./Frames";
 import type { PreviewImages } from "./previewImages";
@@ -15,13 +15,14 @@ export function aspectOf(asset?: Asset) {
 export function Still({ asset, path, loader, preview, children }: {
   asset?: Asset; path: string | null; loader: PreviewImages; preview?: boolean; children?: ReactNode;
 }) {
+  const { api, thumbUrl } = useProjectScope();
   const [url, setUrl] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const relPath = asset?.relPath;
   const key = sourceKey(asset);
   useEffect(() => {
     if (relPath) return loader.request(key, () => api.layerImage(relPath).then(thumbUrl), setUrl);
-  }, [loader, key, relPath]);
+  }, [api, thumbUrl, loader, key, relPath]);
   const ratio = aspectOf(asset) / (16 / 9);
   return <>
     {!loaded && <Frame asset={asset} path={path} preview={preview} />}

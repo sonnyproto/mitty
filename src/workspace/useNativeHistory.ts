@@ -1,6 +1,7 @@
 import { useLayoutEffect, useReducer, useRef, useState } from "react";
 import { modalOpen, type HistoryDirection } from "./historyShortcuts";
 import type { PageHistory } from "./pageHistory";
+import { useProjectActive, useProjectScope } from "./ProjectScope";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 type Typing = { field: Field; before: string; after: string; value: string };
@@ -14,10 +15,14 @@ function isNativeField(element: EventTarget | null): element is Field {
 // WebKit and Chromium can keep one undo queue across unrelated inputs. A
 // toolbar command must never walk past this field's current typing session.
 export function useNativeHistory() {
+  const scope = useProjectScope();
+  const active = useProjectActive();
   const typing = useRef<Typing | null>(null);
   const [composing, setComposing] = useState(false);
   const [, refresh] = useReducer(n => n + 1, 0);
   useLayoutEffect(() => {
+    if (!active) return;
+    const root = scope.element;
     const focus = () => { setComposing(false); refresh(); };
     const start = () => setComposing(true);
     const end = () => setComposing(false);
@@ -43,27 +48,27 @@ export function useNativeHistory() {
       if (type !== "historyUndo" && type !== "historyRedo") last.after = last.value;
       refresh();
     };
-    document.addEventListener("focusin", focus);
-    document.addEventListener("focusout", focus);
-    document.addEventListener("compositionstart", start);
-    document.addEventListener("compositionend", end);
-    document.addEventListener("beforeinput", before, true);
-    document.addEventListener("input", input, true);
+    root.addEventListener("focusin", focus);
+    root.addEventListener("focusout", focus);
+    root.addEventListener("compositionstart", start);
+    root.addEventListener("compositionend", end);
+    root.addEventListener("beforeinput", before, true);
+    root.addEventListener("input", input, true);
     return () => {
-      document.removeEventListener("focusin", focus);
-      document.removeEventListener("focusout", focus);
-      document.removeEventListener("compositionstart", start);
-      document.removeEventListener("compositionend", end);
-      document.removeEventListener("beforeinput", before, true);
-      document.removeEventListener("input", input, true);
+      root.removeEventListener("focusin", focus);
+      root.removeEventListener("focusout", focus);
+      root.removeEventListener("compositionstart", start);
+      root.removeEventListener("compositionend", end);
+      root.removeEventListener("beforeinput", before, true);
+      root.removeEventListener("input", input, true);
     };
-  }, []);
+  }, [active, scope]);
 
-  const field = document.activeElement;
+  const field = active && scope.element.contains(document.activeElement) ? document.activeElement : null;
   const last = typing.current;
   const current = last?.field === field && last.field.value === last.value;
   const run = (direction: HistoryDirection) => {
-    if (current && document.activeElement === field && !modalOpen()) document.execCommand(direction);
+    if (current && document.activeElement === field && !modalOpen(scope.element)) document.execCommand(direction);
   };
   const native: PageHistory | null = isNativeField(field) ? {
     canUndo: current && field.value !== last.before && document.queryCommandEnabled("undo"),

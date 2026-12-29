@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, clipAudioUrl } from "../api";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { extraVoices, useCutAudio, useCutClock } from "../cutPlayback";
 import { activeCues } from "../subtitles";
 import { activeClip, fadeGain, nextSpanIndex } from "../timeline";
@@ -20,6 +20,13 @@ interface Props extends SourcePlayer {
 // Play another clip without opening it. The cut on the timeline keeps its own
 // snapshot, native session and playhead.
 export function ClipPlayer({ episode: { id, implicitRoot }, name, version, ...stage }: Props) {
+  const { api } = useProjectScope();
+  const foreground = useProjectActive();
+  // A late preview_cut reply must not restart a preview after a tab switch.
+  const [requested, setPlaying] = useState(foreground);
+  useLayoutEffect(() => {
+    if (!foreground) setPlaying(false);
+  }, [foreground]);
   const [view, setView] = useState<CutState | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -30,24 +37,27 @@ export function ClipPlayer({ episode: { id, implicitRoot }, name, version, ...st
       setError(null);
     }, reason => { if (current) setError(String(reason)); });
     return () => { current = false; };
-  }, [id, implicitRoot, name, version]);
+  }, [api, id, implicitRoot, name, version]);
 
   if (error) return <p className="source-message" role="alert">{error}</p>;
   if (!view) return <p className="source-message" role="status">Loading clip…</p>;
   if (!view.playback.durationSec) return <p className="source-message" role="status">This clip is empty.</p>;
-  return <ClipStage view={view} {...stage} />;
+  return <ClipStage view={view} {...stage} playing={foreground && requested} setPlaying={setPlaying} />;
 }
 
 const ignore = () => {};
 
-function ClipStage({ view, assets, handle, report }: SourcePlayer & { view: CutState; assets: Map<string, Asset> }) {
+function ClipStage({ view, assets, handle, report, playing, setPlaying }: SourcePlayer & {
+  view: CutState; assets: Map<string, Asset>; playing: boolean; setPlaying: (playing: boolean) => void;
+}) {
+  const { clipAudioUrl } = useProjectScope();
+  const foreground = useProjectActive();
   const { program, layers, subtitles, highlights } = view;
   const plan = program?.playback ?? view.playback;
   const clips = program?.clips ?? view.cut.clips;
   const duration = view.playback.durationSec;
   const [playhead, advance] = useState(0);
   const [seek, setSeek] = useState(0);
-  const [playing, setPlaying] = useState(true);
   const a1 = useRef<HTMLAudioElement>(null);
   const a2 = useRef<HTMLAudioElement>(null);
   const monitor = useRef<HTMLVideoElement>(null);
@@ -68,7 +78,7 @@ function ClipStage({ view, assets, handle, report }: SourcePlayer & { view: CutS
   const active = (track: TimelineClip["track"]) => activeClip(clips, plan, track, playhead);
   const picture = active("v1"), first = active("a1"), second = active("a2");
   const gain = (clip: TimelineClip | null) => fadeGain(clip, playhead, plan.envelopes);
-  const source = (clip: TimelineClip | null) => clipAudioUrl(clip, assets);
+  const source = (clip: TimelineClip | null) => foreground ? clipAudioUrl(clip, assets) : null;
   const one = useCutAudio(a1, first, source(first), playing, playhead, seek, gain(first));
   const two = useCutAudio(a2, second, source(second), playing, playhead, seek, gain(second));
   useCutClock(playing, seek, playhead, duration, a1, first, a2, second, advance, setPlaying);
@@ -86,7 +96,7 @@ function ClipStage({ view, assets, handle, report }: SourcePlayer & { view: CutS
   return <>
     <audio ref={a1} hidden />
     <audio ref={a2} hidden />
-    {extraVoices(program, playhead).map(({ track, clip }) => <ExtraVoice key={track} clip={clip} source={source(clip)}
+    {foreground && extraVoices(program, playhead).map(({ track, clip }) => <ExtraVoice key={track} clip={clip} source={source(clip)}
       playing={playing} playhead={playhead} seek={seek} gain={gain(clip)} />)}
     <div className="source-picture" onClick={toggle}>
       {/* Layer positions are percentages of the 16:9 frame. */}

@@ -1,6 +1,7 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Plus, Terminal as TerminalIcon, X } from "lucide-react";
-import { api } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
+import { tabShortcut } from "../workspace/projectTabs";
 import { useEditing, type TerminalCommand, type TerminalControl, type TerminalState } from "../control";
 import { TerminalSession, type Shell } from "./TerminalSession";
 
@@ -15,6 +16,8 @@ const MAX_NAME = 64;
 type Tab = { id: number; name: string };
 
 export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }: TerminalPanelProps) {
+  const { api } = useProjectScope();
+  const foreground = useProjectActive();
   const [tabs, setTabs] = useState<Tab[]>([{ id: 1, name: "Terminal 1" }]);
   const [activeTab, setActiveTab] = useState<number | null>(1);
   const [width, setWidth] = useState(430);
@@ -22,6 +25,9 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
   const [overflow, setOverflow] = useState(false);
   const [shells] = useState(() => new Map<number, Shell>());
   const nextId = useRef(2);
+  const prefix = useId();
+  const tabId = (id: number) => `${prefix}-tab-${id}`;
+  const panelId = (id: number) => `${prefix}-panel-${id}`;
   const strip = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLLabelElement>(null);
   const navigating = useRef(false);
@@ -69,7 +75,7 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
       case "select":
         selected = id;
         shown = true;
-        if (id === activeTab && id != null) shells.get(id)?.focus();
+        if (foreground && id === activeTab && id != null) shells.get(id)?.focus();
         break;
       case "rename":
         if (id == null) throw new Error("no active terminal tab");
@@ -97,8 +103,9 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
     list.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTab, tabs, width, visible, overflow, renaming]);
 
+  // Restoring a project alone should leave focus with the editor or tab strip.
   useEffect(() => {
-    if (!visible || activeTab == null) return;
+    if (!foreground || !visible || activeTab == null) return;
     if (navigating.current) {
       strip.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
       navigating.current = false;
@@ -114,30 +121,25 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
     setRenaming(null);
   };
 
-  const handleResizeDrag = (e: React.PointerEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = width;
-    const onMove = (ev: PointerEvent) => {
-      const next = Math.min(780, Math.max(300, startW + (startX - ev.clientX)));
-      setWidth(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
+  const resizeOrigin = useRef(0);
 
   return (
     <aside
       className="terminal-panel"
       aria-label="Terminal"
       style={{ width, display: visible ? "flex" : "none" }}
-      onKeyDown={e => e.stopPropagation()}
+      onKeyDown={e => { if (!tabShortcut(e.nativeEvent)) e.stopPropagation(); }}
     >
-      <div className="terminal-resize-grip" onPointerDown={handleResizeDrag} title="Drag to resize terminal" />
+      <div className="terminal-resize-grip" title="Drag to resize terminal"
+        onPointerDown={event => {
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          resizeOrigin.current = width + event.clientX;
+        }}
+        onPointerMove={event => {
+          if (!foreground || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          setWidth(Math.min(780, Math.max(300, resizeOrigin.current - event.clientX)));
+        }} />
 
       <div className="terminal-header">
         <div className="term-tabs" role="tablist" aria-label="Terminal tabs" ref={strip}>
@@ -145,7 +147,7 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
             <div key={tab.id} className={`term-tab${tab.id === activeTab ? " is-active" : ""}`}>
               {renaming === tab.id ? (
                 <input
-                  id={`term-tab-${tab.id}`} className="term-rename"
+                  id={tabId(tab.id)} className="term-rename"
                   aria-label="Rename terminal"
                   defaultValue={tab.name}
                   maxLength={MAX_NAME}
@@ -164,7 +166,7 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
               ) : (
                 <button
                   role="tab" type="button" className="term-label"
-                  id={`term-tab-${tab.id}`} aria-controls={`term-panel-${tab.id}`}
+                  id={tabId(tab.id)} aria-controls={panelId(tab.id)}
                   aria-selected={tab.id === activeTab} tabIndex={tab.id === activeTab ? 0 : -1}
                   title={`${tab.name} · Double-click to rename`}
                   onClick={() => select(tab.id)}
@@ -213,6 +215,7 @@ export function TerminalPanel({ projectRoot, visible, onVisibleChange, control }
       </div>
       {tabs.map(tab => (
         <TerminalSession key={tab.id} id={tab.id} projectRoot={projectRoot}
+          tabId={tabId(tab.id)} panelId={panelId(tab.id)}
           active={visible && tab.id === activeTab} shells={shells} />
       ))}
       {!tabs.length && (

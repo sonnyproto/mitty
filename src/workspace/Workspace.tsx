@@ -1,4 +1,4 @@
-import { useCallback, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useCallback, useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { TerminalControl } from "../control";
 import { folderLabel } from "../storyTree";
 import { useIdeas } from "../ideas/useIdeas";
@@ -29,13 +29,14 @@ import { workspaceCommands } from "./workspaceCommands";
 interface Props {
   project: Project;
   control: Ref<WorkspaceControl>;
-  onClose: () => void;
+  onHome: () => void;
 }
 
-export function Workspace({ project, control, onClose }: Props) {
+export function Workspace({ project, control, onHome }: Props) {
   const { projectRoot, memory, storyboards, stats, assets, structure } = project;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const terminalRef = useRef<TerminalControl>(null);
+  const contentId = useId();
   const { terminalVisible, changeTerminalVisibility } = useTerminalVisibility();
   const navigation = useNavigation(project);
   const ideas = useIdeas(project, navigation);
@@ -43,9 +44,11 @@ export function Workspace({ project, control, onClose }: Props) {
   const clips = useClips(project, navigation, setErrorBanner);
   const cut = useCut(project, navigation, setErrorBanner, clips.refresh);
   const draftEditor = useDraft(navigation, setErrorBanner);
-  const actions = useProjectActions(project, navigation, cut, draftEditor, setErrorBanner, onClose);
+  const actions = useProjectActions(project, navigation, cut, draftEditor, setErrorBanner);
   useImperativeHandle(control, () => ({
-    command: workspaceCommands(project, navigation, media, terminalRef, actions.handleBackToProjects, errorBanner, setErrorBanner),
+    command: workspaceCommands(project, navigation, media, terminalRef, errorBanner, setErrorBanner),
+    prepareClose: () => actions.prepare("closing the project"),
+    report: setErrorBanner,
     reloadCut: () => { void cut.reloadCut(); void clips.refresh(); },
     reloadDraft: draftEditor.reloadDraft,
   }));
@@ -54,7 +57,7 @@ export function Workspace({ project, control, onClose }: Props) {
     transportRef, setActiveEpisodeId, setArchiveTargetAct, documentKey, libraryCanvasPath, search,
     showMediaTools, camera, selectedId, setSelectedId, setSearch, setCamera, setLibraryTab, handleExpand,
     handleNavigate, actAtPlayhead, openSection, reflectRename } = navigation;
-  const { refreshing, refreshProject, handleGroupClips, handleUngroupClip, handleBackToProjects, handleCreateBucket, handleRenameBucket,
+  const { refreshing, refreshProject, handleGroupClips, handleUngroupClip, handleCreateBucket, handleRenameBucket,
     handleReorder, switchEpisode } = actions;
   const { canvasRef, scopedAssets, entryVisuals, entryVoices, character, board, boardVoices, setStackedHeight,
     handleImportFiles, handleMoveAsset, handleSaveSrt, handleTogglePick, handleToggleReference, handleArchiveToAct } = media;
@@ -63,8 +66,9 @@ export function Workspace({ project, control, onClose }: Props) {
   const { breadcrumb, emptyHint } = pageLabels(navigation);
   const storyboard = nav.kind === "act" && actTab === "storyboard" && activeEpisode?.id === nav.episodeId
     ? storyboards.forAct(nav.episodeId, nav.act) : null;
-  const archiveLabel = nav.kind === "generations" && activeEpisode
-    ? single ? "Generation Pool" : folderLabel("episode", activeEpisode.id) + " pool" : null;
+  const unassigned = nav.kind === "pool" && !nav.act;
+  const archiveLabel = (nav.kind === "generations" || unassigned) && activeEpisode?.acts.includes(archiveTargetAct)
+    ? folderLabel("act", archiveTargetAct) : null;
   const pickActionLabel = nav.kind === "act" && actTab === "generations" ? "Select" : null;
 
   const [visibleCount, setVisibleCount] = useState(0);
@@ -80,8 +84,11 @@ export function Workspace({ project, control, onClose }: Props) {
       <Sidebar
         activeEpisode={activeEpisode}
         clips={clips.tree}
+        poolCounts={media.pool.countsByClip}
+        unassignedCount={media.pool.unassignedCount}
         onGroup={names => void handleGroupClips(names)}
         onUngroup={name => void handleUngroupClip(name)}
+        onSetArchived={clips.setArchived}
         onSwitchEpisode={switchEpisode}
         section={section}
         ideasSidebar={ideas?.sidebar}
@@ -96,7 +103,7 @@ export function Workspace({ project, control, onClose }: Props) {
         onExpand={handleExpand}
         onReorder={handleReorder}
         nav={nav}
-        onBackToProjects={handleBackToProjects}
+        onBackToProjects={onHome}
         refreshing={refreshing}
         onRefresh={() => void refreshProject()}
         onTrash={refreshProject}
@@ -107,6 +114,7 @@ export function Workspace({ project, control, onClose }: Props) {
 
       <div className="main-column">
         <TopBar
+          contentId={contentId}
           section={section}
           episodes={!single}
           onOpenSection={openSection}
@@ -132,7 +140,7 @@ export function Workspace({ project, control, onClose }: Props) {
               : null
           }
           onImportFiles={
-            showMediaTools
+            showMediaTools && !unassigned
               ? () => handleImportFiles(nav.kind === "character" && libraryTab === "voices" ? "audio" : "any")
               : null
           }
@@ -146,8 +154,8 @@ export function Workspace({ project, control, onClose }: Props) {
           </div>
         )}
 
-        <div className="content-row" id="project-content" role={section ? "tabpanel" : undefined}
-          aria-labelledby={section ? `section-${section}` : undefined}>
+        <div className="content-row" id={contentId} role={section ? "tabpanel" : undefined}
+          aria-labelledby={section ? `${contentId}-${section}` : undefined}>
           <main className="stage-wrap">
             {media.pool.open && <PoolControls pool={media.pool} navigation={navigation} />}
             {entry && (
@@ -222,7 +230,7 @@ export function Workspace({ project, control, onClose }: Props) {
                   ? "No matching generations" : media.activeTag ? "No matching images" : emptyHint}
                 archiveLabel={archiveLabel}
                 pickActionLabel={pickActionLabel}
-                cutLabel={nav.kind === "pool" ? folderLabel("act", archiveTargetAct) : nav.kind === "act" ? folderLabel("act", nav.act) : "Original cut"}
+                cutLabel={nav.kind === "pool" ? folderLabel("act", nav.act ?? archiveTargetAct) : nav.kind === "act" ? folderLabel("act", nav.act) : "Original cut"}
                 showSrtStrip={media.pool.open || (nav.kind === "act" && actTab === "selects")}
                 projectAssets={assets}
                 onSaveTags={media.handleSaveTags}
@@ -236,11 +244,7 @@ export function Workspace({ project, control, onClose }: Props) {
                   handleAddToCut(asset);
                   if (media.pool.open) void cut.cutWrites.current.then(media.pool.read);
                 }}
-                onArchiveToAct={
-                  nav.kind === "generations"
-                    ? handleArchiveToAct
-                    : undefined
-                }
+                onArchiveToAct={archiveLabel ? handleArchiveToAct : undefined}
                 onSaveSrt={handleSaveSrt}
                 onTelemetryChange={handleTelemetry}
               />

@@ -22,6 +22,39 @@ test("the outline nests clips and shows ones it has not read yet", () => {
   assert.deepEqual(new ClipTree(ep, null).top, ep.acts);
 });
 
+test("Archive partitions only top-level clips in episode order and preserves nested sources", () => {
+  const clips = [
+    { ...row("c", [], true), archived: true },
+    { ...row("b", ["a"], true), archived: false },
+    { ...row("a"), archived: true },
+    { ...row("film", ["a"], true), archived: true },
+    { ...row("gone", [], true), archived: true },
+  ];
+  const tree = new ClipTree(ep, { ...outline, clips });
+  assert.deepEqual(tree.top, ["film", "b", "c", "new"]);
+  assert.deepEqual(tree.visible, ["b", "new"]);
+  assert.deepEqual(tree.archived, ["film", "c"]);
+  assert.deepEqual(tree.children("film"), ["a"]);
+  assert.deepEqual(tree.children("b"), ["a"]);
+  assert.deepEqual(tree.sources("new"), ["film", "a", "b", "c"]);
+  assert.deepEqual(tree.sources("a"), ["c", "new"]);
+
+  const restored = new ClipTree(ep, { ...outline, clips: clips.map(clip =>
+    clip.name === "film" ? { ...clip, archived: false } : clip) });
+  assert.deepEqual(restored.visible, ["film", "b", "new"]);
+  assert.deepEqual(restored.archived, ["c"]);
+  assert.deepEqual(restored.top, tree.top);
+});
+
+test("missing, older and other episodes' outlines keep unmarked clips visible", () => {
+  const other = { ...outline, episode: "ep-02", clips: outline.clips.map(clip => ({ ...clip, archived: true })) };
+  for (const snapshot of [null, outline, other]) {
+    const tree = new ClipTree(ep, snapshot);
+    assert.deepEqual(tree.visible, snapshot === outline ? ["film", "new"] : ep.acts);
+    assert.deepEqual(tree.archived, []);
+  }
+});
+
 test("a timeline never offers a clip that already plays it", () => {
   const tree = new ClipTree(ep, outline);
   assert.deepEqual(tree.sources("film"), ["a", "b", "c", "new"]);

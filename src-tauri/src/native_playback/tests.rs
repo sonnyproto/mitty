@@ -44,6 +44,65 @@ fn open(key: &str) -> Command {
 }
 
 #[test]
+fn only_the_owning_project_and_session_can_control_or_release_the_player() {
+    let (_a, a, _) = fixture();
+    let (_b, b, _) = fixture();
+    let mut sessions = PlayerSessions::default();
+    let first = sessions.request(&a, "same".into());
+    assert!(sessions.install(&first));
+    assert!(sessions.target(&b, "same").is_none());
+    assert!(sessions.stop(|s| s.belongs_to(&b)).is_none());
+    assert!(sessions.stop(|s| s.matches(&a, "old")).is_none());
+    assert!(sessions.is_current(&first));
+
+    let late_close = sessions.stop(|s| s.belongs_to(&a)).unwrap();
+    let next = sessions.request(&b, "same".into());
+    assert!(sessions.install(&next));
+    assert!(!sessions.release(&late_close));
+    assert!(!sessions.is_current(&first));
+    assert!(sessions.is_current(&next));
+    let close = sessions.stop(|s| s.matches(&b, "same")).unwrap();
+    assert!(sessions.release(&close));
+    assert!(sessions.current.is_none());
+}
+
+#[test]
+fn superseded_or_cancelled_opens_cannot_reclaim_the_player() {
+    let (_a, a, _) = fixture();
+    let (_b, b, _) = fixture();
+    let mut sessions = PlayerSessions::default();
+    let stale = sessions.request(&b, "old".into());
+    let active = sessions.request(&a, "current".into());
+    assert!(sessions.install(&active));
+    assert!(!sessions.install(&stale));
+    let cancelled = sessions.request(&b, "new".into());
+    assert!(sessions.stop(|s| s.belongs_to(&b)).is_none());
+    assert!(!sessions.install(&cancelled));
+    assert!(sessions.is_current(&active));
+
+    // Reload cancels all queued opens as well as the visible player.
+    let pending = sessions.request(&a, "another".into());
+    let shutdown = sessions.stop(|_| true).unwrap();
+    assert!(!sessions.install(&pending));
+    assert!(sessions.release(&shutdown));
+}
+
+#[test]
+fn reopening_the_same_folder_does_not_inherit_player_ownership() {
+    let (dir, old, _) = fixture();
+    let mut sessions = PlayerSessions::default();
+    let first = sessions.request(&old, "one".into());
+    assert!(sessions.install(&first));
+    old.shutdown();
+    let lease = ProjectRuntime::try_lease(dir.path()).unwrap().unwrap();
+    let new = ProjectRuntime::open(dir.path().to_owned(), None, lease).unwrap();
+    let second = sessions.request(&new, "one".into());
+    assert!(sessions.install(&second));
+    assert!(sessions.stop(|s| s.belongs_to(&old)).is_none());
+    assert!(sessions.is_current(&second));
+}
+
+#[test]
 fn original_intervals_resume_at_their_source_and_fade_offsets() {
     let (_dir, rt, cut) = fixture();
     let key = register(&rt, &cut).unwrap();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
-import { saving, type Edit } from "../control";
+import { useProjectScope } from "./ProjectScope";
+import { type Edit } from "../control";
 import { actPath } from "../storyTree";
 import { useSubtitleCatalog } from "../subtitles";
 import type { Asset, CutHistoryDirection, CutTarget, EpisodeInfo } from "../types";
@@ -13,6 +13,7 @@ type ReportError = (message: string) => void;
 
 export function useCut({ projectRoot, memory, isCurrent, setStructure }: Project, { activeEpisode, nav, archiveTargetAct }: Navigation,
   setErrorBanner: ReportError, saved: () => void) {
+  const { api, saving } = useProjectScope();
   const { defaultStyle } = useSubtitleCatalog();
   const emptyCut = useMemo<IndexedCut>(() => ({
     clipIndex: indexClips([]),
@@ -22,7 +23,7 @@ export function useCut({ projectRoot, memory, isCurrent, setStructure }: Project
   }), [defaultStyle]);
   const [timeline, setTimeline] = useState<{ projection: CutProjection; state: IndexedCut } | null>(null);
   const cutTarget = useMemo<CutTarget>(() => nav.kind === "cut" ? nav :
-    nav.kind === "pool" ? { scope: "act", act: archiveTargetAct } :
+    nav.kind === "pool" ? { scope: "act", act: nav.act ?? archiveTargetAct } :
     nav.kind === "act" ? { scope: "act", act: nav.act } : { scope: "original" }, [nav, archiveTargetAct]);
   const cutKey = JSON.stringify([projectRoot, activeEpisode?.id, activeEpisode?.implicitRoot, cutTarget.scope, cutTarget.act,
     cutTarget.scope === "episode" ? activeEpisode?.acts : null]);
@@ -145,6 +146,7 @@ export function useCut({ projectRoot, memory, isCurrent, setStructure }: Project
 }
 
 export function useDraft({ activeEpisode, nav, actTab }: Navigation, setErrorBanner: ReportError) {
+  const { api, saving } = useProjectScope();
   const [draft, setDraft] = useState<{ path: string; content: string } | null>(null);
   // Reads can complete after switching between two acts with identical names.
   const draftPath = nav.kind === "act" && activeEpisode?.id === nav.episodeId

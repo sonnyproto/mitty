@@ -8,11 +8,6 @@
   flex-direction: column;
 }
 
-.welcome-drag-bar {
-  height: 44px;
-  flex-shrink: 0;
-}
-
 .projects-page {
   flex: 1;
   overflow-y: auto;

@@ -1,13 +1,15 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Camera } from "../types";
 import type { Project } from "../workspace/useProject";
 import type { Navigation } from "../workspace/useNavigation";
 import { usePageHistory } from "../workspace/pageHistory";
+import { useProjectActive } from "../workspace/ProjectScope";
 import { IdeasSidebar } from "./IdeasSidebar";
 
 const IdeasPage = lazy(() => import("./IdeasPage"));
 
 export function useIdeas(project: Project, navigation: Navigation) {
+  const foreground = useProjectActive();
   const { ideas, ideaAssets } = project;
   const { nav, ideaBoardId, setIdeaBoardId, setSearch } = navigation;
   const visible = nav.kind === "ideas";
@@ -19,12 +21,13 @@ export function useIdeas(project: Project, navigation: Navigation) {
   const active = state.boards.find(b => b.id === ideaBoardId) ?? state.boards[0];
   const locked = busy || gesture || state.conflict;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) {
       setGesture(false);
       setBrowse(false);
       return;
     }
+    if (!foreground) return;
     const refresh = () => void ideas.refresh();
     refresh();
     window.addEventListener("focus", refresh);
@@ -32,7 +35,7 @@ export function useIdeas(project: Project, navigation: Navigation) {
       window.removeEventListener("focus", refresh);
       if (ideas.snapshot().dirty) void ideas.flush().catch(() => {});
     };
-  }, [visible, ideas]);
+  }, [visible, foreground, ideas]);
 
   function choose(id: string) {
     setIdeaBoardId(id);

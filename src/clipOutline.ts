@@ -19,6 +19,8 @@ export class ClipTree {
   private readonly rows: Map<string, ClipRow>;
   private readonly names: Set<string>;
   readonly top: string[];
+  readonly visible: string[] = [];
+  readonly archived: string[] = [];
   readonly original: boolean;
 
   constructor(ep: EpisodeInfo, outline: ClipOutline | null) {
@@ -26,6 +28,10 @@ export class ClipTree {
     const current = outline?.episode === ep.id ? outline : null;
     this.rows = new Map(current?.clips.filter(row => this.names.has(row.name)).map(row => [row.name, row]));
     this.top = ep.acts.filter(name => this.rows.get(name)?.topLevel ?? true);
+    // Archive only partitions the sidebar. Episode order and clip references stay intact.
+    for (const name of this.top) {
+      (this.rows.get(name)?.archived ? this.archived : this.visible).push(name);
+    }
     this.original = !!current?.original;
   }
 

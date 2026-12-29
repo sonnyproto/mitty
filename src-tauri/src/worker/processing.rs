@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc, Mutex},
 };
-use tokio::sync::{watch, OnceCell, Semaphore};
+use tokio::sync::{watch, OnceCell, Semaphore, SemaphorePermit};
 
 #[derive(Clone, Hash, Eq, PartialEq)]
 struct JobKey {
@@ -34,14 +34,16 @@ struct DurationProbe {
     result: Arc<OnceCell<u64>>,
 }
 
+// Importing into several open projects must not multiply decoder budgets.
+// On-screen waveforms need their own queue, independent of a bulk import.
+static IMPORTS: Semaphore = Semaphore::const_new(4);
+static WAVEFORMS: Semaphore = Semaphore::const_new(2);
+static SHOTS: Semaphore = Semaphore::const_new(1);
+
 pub(super) struct MediaJobs {
     active: Mutex<HashMap<JobKey, watch::Receiver<()>>>,
     probes: Mutex<HashMap<String, DurationProbe>>,
-    permits: Semaphore,
-    /// Waveforms on screen do not queue behind an import.
-    levels: Semaphore,
-    /// Decoding a whole picture already uses every core.
-    shots: Semaphore,
+    closed: watch::Sender<bool>,
 }
 
 impl MediaJobs {
@@ -49,9 +51,22 @@ impl MediaJobs {
         Self {
             active: Mutex::default(),
             probes: Mutex::default(),
-            permits: Semaphore::new(4),
-            levels: Semaphore::new(2),
-            shots: Semaphore::new(1),
+            closed: watch::Sender::new(false),
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        self.closed.send_replace(true);
+    }
+
+    // Drop queued jobs and their runtime references immediately at close,
+    // even when a long decode in another project holds the last permit.
+    async fn acquire(&self, pool: &'static Semaphore) -> Result<SemaphorePermit<'static>, String> {
+        let mut closed = self.closed.subscribe();
+        tokio::select! {
+            biased;
+            _ = closed.wait_for(|done| *done) => Err("project closed".into()),
+            permit = pool.acquire() => permit.map_err(|e| e.to_string()),
         }
     }
 
@@ -144,12 +159,7 @@ impl ProjectRuntime {
         if let Some(levels) = media::read_levels(&cache) {
             return Ok(levels);
         }
-        let _permit = self
-            .jobs
-            .levels
-            .acquire()
-            .await
-            .map_err(|e| e.to_string())?;
+        let _permit = self.jobs.acquire(&WAVEFORMS).await?;
         // Another view may have finished the same source during the wait.
         if let Some(levels) = media::read_levels(&cache) {
             return Ok(levels);
@@ -193,7 +203,7 @@ impl ProjectRuntime {
         if let Some(shots) = cached() {
             return Ok(shots);
         }
-        let _permit = self.jobs.shots.acquire().await.map_err(|e| e.to_string())?;
+        let _permit = self.jobs.acquire(&SHOTS).await?;
         // Another view may have finished the same source during the wait.
         if let Some(shots) = cached() {
             return Ok(shots);
@@ -251,7 +261,7 @@ impl ProjectRuntime {
     }
 
     async fn process_asset(&self, asset: &Asset, abs_path: &Path) {
-        let Ok(_permit) = self.jobs.permits.acquire().await else {
+        let Ok(_permit) = self.jobs.acquire(&IMPORTS).await else {
             return;
         };
         if self.cancelled.load(Ordering::Relaxed) {
@@ -315,6 +325,25 @@ impl ProjectRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closing_a_project_releases_its_queue_without_closing_the_shared_pool() {
+        static POOL: Semaphore = Semaphore::const_new(1);
+        let a = MediaJobs::new();
+        let b = MediaJobs::new();
+        let permit = a.acquire(&POOL).await.unwrap();
+        let mut waiting = Box::pin(b.acquire(&POOL));
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("exceeded the process budget"),
+            _ = std::future::ready(()) => {}
+        }
+        b.cancel();
+        assert!(waiting.await.is_err());
+        drop(permit);
+        assert!(a.acquire(&POOL).await.is_ok());
+        assert!(b.acquire(&POOL).await.is_err());
+    }
 
     #[tokio::test]
     async fn waveform_levels_are_cached_per_source_revision() {

@@ -8,16 +8,6 @@
   padding-left: 10px;
 }
 
-.sb-drag-spacer {
-  height: 38px;
-  flex-shrink: 0;
-}
-
-.sb-win-spacer {
-  height: 12px;
-  flex-shrink: 0;
-}
-
 .sb-workspace-head {
   padding: 0 4px 9px;
   display: flex;
@@ -85,9 +75,8 @@
   color: var(--on-surface);
   letter-spacing: -0.02em;
 }
-.sb-current-project.is-static { cursor: default; padding-block: 11px; }
 .sb-current-project svg { grid-area: 1 / 2 / 3 / 3; }
-.sb-current-project:not(.is-static):hover, .sb-current-project[aria-expanded="true"] {
+.sb-current-project:hover, .sb-current-project[aria-expanded="true"] {
   background: #f6faff;
   border-color: #b1ccf6;
 }

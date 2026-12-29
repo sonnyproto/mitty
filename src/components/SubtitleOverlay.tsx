@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { api } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { activeHighlight, subtitleOpacity, useSubtitleCatalog } from "../subtitles";
 import type { SubtitleCue, SubtitleHighlights, SubtitleStyle } from "../types";
 import "./SubtitleOverlay.css";
@@ -74,6 +74,7 @@ export function SubtitleOverlay({ cues, time, style, highlights, aspect = 16 / 9
 function HighlightedWords({ cue, color, time, ranges }: {
   cue: SubtitleCue; color: string; time: number; ranges?: SubtitleHighlights;
 }) {
+  const { api } = useProjectScope();
   const { text } = cue;
   const { highlightEpsilon } = useSubtitleCatalog();
   const [draft, setDraft] = useState<{ text: string; ranges: SubtitleHighlights }>();
@@ -88,7 +89,7 @@ function HighlightedWords({ cue, color, time, ranges }: {
       }).catch(error => console.error("Subtitle preview failed", error));
     }, 60);
     return () => { current = false; clearTimeout(timer); };
-  }, [text, ranges]);
+  }, [api, text, ranges]);
   const words = ranges ?? (draft?.text === text ? draft.ranges : undefined);
   const active = words && activeHighlight(cue, time, words, highlightEpsilon);
   if (!active) return text;

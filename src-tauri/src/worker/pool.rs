@@ -1,5 +1,5 @@
-//! An episode owns one numbered Generation Pool. Only editorial choices and
-//! numbers go into the board. Usage comes from the saved documents each time.
+//! Clip pools share the episode's numbering and version groups. Only editorial
+//! choices and numbers go into the board. Membership and usage are derived.
 use super::ProjectRuntime;
 use crate::{
     cut_history::CutHistory,
@@ -37,6 +37,7 @@ pub(crate) struct PoolRow {
     model: String,
     group: u32,
     version: u32,
+    clip_ids: Vec<String>,
     used_in: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     x: Option<f64>,
@@ -44,10 +45,23 @@ pub(crate) struct PoolRow {
     y: Option<f64>,
 }
 
+#[derive(Default)]
+struct Usage {
+    clip_ids: Vec<String>,
+    used_in: Vec<String>,
+}
+
 struct Source {
     path: String,
     data: Generation,
     online: bool,
+    usage: Usage,
+}
+
+impl Source {
+    fn visible_in(&self, clip: Option<&str>) -> bool {
+        self.online && clip.is_none_or(|name| self.usage.clip_ids.iter().any(|id| id == name))
+    }
 }
 
 fn file_title(path: &str) -> String {
@@ -86,6 +100,7 @@ impl Pool {
                         path: path.clone(),
                         data: data.clone(),
                         online: false,
+                        usage: Usage::default(),
                     });
                 }
             }
@@ -118,6 +133,7 @@ impl Pool {
                 path,
                 data,
                 online: true,
+                usage: Usage::default(),
             });
         }
         let mut pool = Self {
@@ -147,13 +163,15 @@ impl Pool {
         self.sources.sort_unstable_by_key(|s| s.data.number);
     }
 
-    fn edit(&mut self, key: &str, patch: PoolPatch) -> Result<(), String> {
+    fn edit(&mut self, clip: Option<&str>, key: &str, patch: PoolPatch) -> Result<(), String> {
         let key = key.replace('\\', "/");
         let index = self
             .sources
             .iter()
-            .position(|s| s.online && (s.path == key || asset_id_for_rel_path(&s.path) == key))
-            .ok_or("Source is not in this episode's Generation Pool.")?;
+            .position(|s| {
+                s.visible_in(clip) && (s.path == key || asset_id_for_rel_path(&s.path) == key)
+            })
+            .ok_or("Source is not in this Generation Pool.")?;
         let source = &mut self.sources[index];
         if patch.title.is_none()
             && patch.model.is_none()
@@ -183,20 +201,26 @@ impl Pool {
             _ => return Err("Provide both pool coordinates or reset the position.".into()),
         }
         if let Some(number) = patch.group {
-            self.regroup(index, number, patch.insert_version)?;
+            self.regroup(clip, index, number, patch.insert_version)?;
         } else if patch.insert_version.is_some() {
             return Err("Choose a group for the requested version.".into());
         }
         Ok(())
     }
 
-    fn regroup(&mut self, index: usize, number: u32, insert: Option<u32>) -> Result<(), String> {
+    fn regroup(
+        &mut self,
+        clip: Option<&str>,
+        index: usize,
+        number: u32,
+        insert: Option<u32>,
+    ) -> Result<(), String> {
         let source = &self.sources[index];
         let target = self
             .sources
             .iter()
-            .find(|s| s.online && s.data.number == number)
-            .ok_or("Choose a current source number in this episode.")?;
+            .find(|s| s.data.number == number && s.visible_in(clip))
+            .ok_or("Choose a current source number in this Generation Pool.")?;
         if media::classify_media(Path::new(&source.path))
             != media::classify_media(Path::new(&target.path))
         {
@@ -261,35 +285,55 @@ impl Pool {
         }
     }
 
-    fn rows(mut self, mut usage: HashMap<String, Vec<String>>) -> Vec<PoolRow> {
+    fn rows(mut self, clip: Option<&str>) -> Vec<PoolRow> {
         if self.sources.iter().any(|s| !s.online) {
             self.sources.retain(|s| s.online);
             self.order_versions();
         }
         self.sources
             .into_iter()
-            .map(|Source { path, data, .. }| PoolRow {
-                asset_id: asset_id_for_rel_path(&path),
-                number: data.number,
-                title: data.title,
-                model: data.model,
-                group: data.group,
-                version: data.version,
-                used_in: usage.remove(&path).unwrap_or_default(),
-                x: data.position.map(|p| p[0]),
-                y: data.position.map(|p| p[1]),
-            })
+            // Keep the original numbers even for stacks spanning multiple clips.
+            .filter(|source| source.visible_in(clip))
+            .map(
+                |Source {
+                     path, data, usage, ..
+                 }| PoolRow {
+                    asset_id: asset_id_for_rel_path(&path),
+                    number: data.number,
+                    title: data.title,
+                    model: data.model,
+                    group: data.group,
+                    version: data.version,
+                    clip_ids: usage.clip_ids,
+                    used_in: usage.used_in,
+                    x: data.position.map(|p| p[0]),
+                    y: data.position.map(|p| p[1]),
+                },
+            )
             .collect()
     }
 }
 
-fn usage(
+fn collect_usage(
     root: &Path,
     history: &mut CutHistory,
     episodes: &[EpisodeInfo],
     owner: &EpisodeInfo,
-) -> Result<HashMap<String, Vec<String>>, String> {
-    let mut result: HashMap<String, Vec<String>> = HashMap::new();
+    sources: &mut [Source],
+) -> Result<(), String> {
+    let acts = project::act_dir(owner, "");
+    let mut by_path = HashMap::new();
+    for source in sources.iter_mut().filter(|s| s.online) {
+        // A file inside a clip belongs there even if another clip plays it.
+        if let Some((clip, _)) = source
+            .path
+            .strip_prefix(&acts)
+            .and_then(|s| s.split_once('/'))
+        {
+            source.usage.clip_ids.push(clip.to_owned());
+        }
+        by_path.insert(source.path.as_str(), &mut source.usage);
+    }
     // Original cuts and older projects can reference another episode's files.
     for ep in episodes {
         for target in Target::editable(ep) {
@@ -303,10 +347,20 @@ fn usage(
                 format!("{} / {name}", ep.id)
             };
             let mut mark = |path: &str| {
-                if project::in_pool(owner, path) {
-                    let labels = result.entry(path.to_owned()).or_default();
-                    if labels.last() != Some(&label) {
-                        labels.push(label.clone());
+                let Some(usage) = by_path.get_mut(path) else {
+                    return;
+                };
+                if usage.used_in.last() != Some(&label) {
+                    usage.used_in.push(label.clone());
+                }
+                // Shared takes follow direct references in this episode only.
+                // "Original" is also a valid clip name, so use the target type.
+                if let Target::Act(act) = &target {
+                    if ep.id == owner.id
+                        && !path.starts_with(&acts)
+                        && usage.clip_ids.last() != Some(act)
+                    {
+                        usage.clip_ids.push(act.clone());
                     }
                 }
             };
@@ -315,7 +369,7 @@ fn usage(
                     .images()
                     .for_each(&mut mark);
             }
-            let state = history.read_target(root, ep, &target)?;
+            let state = history.read_shared(&target.editable_path(root, ep)?)?;
             for clip in &state.cut.clips {
                 mark(&clip.asset_rel_path);
                 for layer in &clip.composition.layers {
@@ -324,7 +378,7 @@ fn usage(
             }
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 impl ProjectRuntime {
@@ -333,27 +387,45 @@ impl ProjectRuntime {
         episode_id: Option<&str>,
         edit: Option<(&str, PoolPatch)>,
     ) -> Result<Vec<PoolRow>, String> {
+        self.pool_for_clip(episode_id, None, edit)
+    }
+
+    pub(crate) fn pool_for_clip(
+        &self,
+        episode_id: Option<&str>,
+        clip: Option<&str>,
+        edit: Option<(&str, PoolPatch)>,
+    ) -> Result<Vec<PoolRow>, String> {
         let mut history = self.edit_lock()?;
         let mut paths = self.db.asset_paths()?;
         let structure = crate::manifest::discover_structure(&self.root, &paths);
         let ep = project::episode(&structure, episode_id)?;
         self.check_episode(&ep.id, ep.implicit_root)?;
+        if let Some(name) = clip {
+            project::act(&ep, Some(name))?;
+        }
         paths.retain(|path| project::in_pool(&ep, path));
         if paths.is_empty() {
             return if edit.is_some() {
-                Err("Source is not in this episode's Generation Pool.".into())
+                Err("Source is not in this Generation Pool.".into())
             } else {
                 Ok(Vec::new())
             };
         }
         paths.sort_unstable();
-        let usage = usage(&self.root, &mut history, &structure.episodes, &ep)?;
         let mut ids = location_tags::identities(&self.root, &structure.episodes)?;
         let id = location_tags::ensure_identity(&self.root, &ep, &mut ids)?;
         let mut pool = Pool::load(self.board()?.data(), id, paths)?;
+        collect_usage(
+            &self.root,
+            &mut history,
+            &structure.episodes,
+            &ep,
+            &mut pool.sources,
+        )?;
         let editing = edit.is_some();
         if let Some((key, patch)) = edit {
-            pool.edit(key, patch)?;
+            pool.edit(clip, key, patch)?;
         }
         if pool.changed(self.board()?.data()) {
             self.edit_board(|board| pool.save(board))?;
@@ -361,7 +433,7 @@ impl ProjectRuntime {
                 self.emit("mitty:pool-changed", &ep.id);
             }
         }
-        Ok(pool.rows(usage))
+        Ok(pool.rows(clip))
     }
 }
 

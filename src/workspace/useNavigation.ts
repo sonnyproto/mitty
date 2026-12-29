@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Renamed, TransportControl } from "../control";
 import type { ImageTag } from "../imageTags";
 import { libraryProfilePath, librarySections, profileOwner, type LibraryControl } from "../library";
@@ -47,7 +46,7 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
   const [activeEpisodeId, setActiveEpisodeId] = useState(first?.id ?? "");
   const [nav, setNav] = useState<NavSection>(() =>
     !created && first && assets.some(a => inPool(first, a.relPath))
-      ? { kind: "pool", episodeId: first.id } : pickInitialNav(structure));
+      ? { kind: "pool", episodeId: first.id, act: first.acts[0] } : pickInitialNav(structure));
   const [actTab, setActTab] = useState<ActTab>(() =>
     created ? "draft" : first && nav.kind === "act" ? initialTab(assets, first, nav.act) : "generations");
   const [expanded, setExpanded] = useState(() => nav.kind === "act" || nav.kind === "pool"
@@ -97,7 +96,7 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
   const showMediaTools = nav.kind !== "cut" && nav.kind !== "collection" && nav.kind !== "ideas" && !isDocument;
 
   const handleNavigate = useCallback((next: NavSection, tab?: ActTab, entryTab: LibraryTab = "all") => {
-    if (next.kind === "act" && tab === "generations") next = { kind: "pool", episodeId: next.episodeId };
+    if (next.kind === "act" && tab === "generations") next = { kind: "pool", episodeId: next.episodeId, act: next.act };
     if (next.kind === "memory") {
       const owner = descriptionOwner(next.path) ?? profileOwner(next.path);
       if (owner) {
@@ -110,6 +109,7 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
       setActiveEpisodeId(next.episodeId);
       handleExpand(next.episodeId, next.act, true);
       if (next.act) setArchiveTargetAct(next.act);
+      if (next.kind === "pool") setActTab("generations");
       if (next.kind === "act") {
         setActTab(tab ?? "generations");
       }
@@ -139,19 +139,13 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
     return false;
   }, [memory, ideas, storyboards, handleNavigate]);
 
-  useEffect(() => {
-    const unwatch = memory.watch();
-    const stop = getCurrentWindow().onCloseRequested(async event => {
-      if (!(await flushDocuments())) event.preventDefault();
-    });
-    return () => { unwatch(); void stop.then(unlisten => unlisten()); };
-  }, [memory, flushDocuments]);
+  useEffect(() => memory.watch(), [memory]);
 
   const switchEpisode = (episode: EpisodeInfo) => {
     libraryRef.current?.search("", null);
     const destination = episodeView(episodeViews.current, episode, assets);
     if (!episodeViews.current.has(episode.id) && assets.some(a => inPool(episode, a.relPath))) {
-      handleNavigate({ kind: "pool", episodeId: episode.id });
+      handleNavigate({ kind: "pool", episodeId: episode.id, act: episode.acts[0] });
     } else handleNavigate(destination.nav, destination.tab);
   };
 
@@ -213,14 +207,14 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
         prev.kind === kind && prev.name === oldName) return { ...prev, name: clean };
       if ("episodeId" in prev &&
         kind === "episode" && prev.episodeId === oldName) return { ...prev, episodeId: clean };
-      if ((prev.kind === "act" || prev.kind === "description" || (prev.kind === "cut" && prev.scope === "act")) &&
+      if ((prev.kind === "act" || prev.kind === "pool" || prev.kind === "description" || (prev.kind === "cut" && prev.scope === "act")) &&
         kind === "act" && prev.act === oldName &&
         prev.episodeId === (episode ?? activeEpisodeId)) return { ...prev, act: clean };
       return prev;
     });
   }, [activeEpisodeId, memory, nav]);
 
-  function reconcile({ structure: next, assets: media }: ProjectSnapshot) {
+  function reconcile({ structure: next, assets: media }: Pick<ProjectSnapshot, "structure" | "assets">) {
     const notes = memory.snapshot();
     pruneEpisodeViews(episodeViews.current, next.episodes);
     const folders = new Set(next.episodes.flatMap(ep => [ep.id, ...ep.acts.map(act => folderKey(ep.id, act))]));
@@ -241,6 +235,7 @@ export function useNavigation({ memory, ideas, storyboards, assets, structure, c
       else if (nav.act && !ep.acts.includes(nav.act)) {
         const act = ep.acts[0];
         handleNavigate(nav.kind === "description" ? { kind: "description", episodeId: ep.id, act }
+          : nav.kind === "pool" ? { kind: "pool", episodeId: ep.id, act }
           : { kind: "act", episodeId: ep.id, act }, actTab);
       }
     } else if (nav.kind === "memory" && !notes.error && !notes.entries.some(e => e.path === nav.path && e.kind === "note")) {

@@ -19,21 +19,56 @@ Keep an object's data and the operations that protect it together. In Rust, use 
 
 ## Project sessions and UI state
 
-The [desktop entry point](../src-tauri/src/lib.rs) registers commands and connects the application lifecycle. The [desktop session](../src-tauri/src/desktop/mod.rs) serializes project transitions. Opening a project and rebuilding its index share the same startup path. Acquire the project's editor lease before discarding an index. A normal refresh keeps the runtime and its undo history alive.
+The [desktop entry point](../src-tauri/src/lib.rs) registers commands and connects the application lifecycle. The [desktop registry](../src-tauri/src/desktop/mod.rs) maps each canonical project root to one runtime and its terminal sessions. React owns tab order and the foreground selection. Rust never guesses a target from registration order. Reopening a folder through the app selects its existing tab, including when the path uses a symbolic link.
+
+Serialize lifecycle changes separately from registry lookups. Keep startup, shutdown and shell teardown outside the registry lock. Remove a closing project from the registry before shutting down its runtime. Acquire the project's editor lease before discarding an index. A normal refresh keeps the runtime and its undo history alive.
 
 Keep command adapters grouped by responsibility in [desktop](../src-tauri/src/desktop/). Both the desktop and the CLI resolve the current episode through the [project runtime](../src-tauri/src/project.rs). For a write, validate the current folder layout while holding the document lock. After asynchronous work, check the identity of the session that requested it. Closing and reopening the same path creates a different session.
 
 [ProjectRuntime](../src-tauri/src/worker.rs) owns the editor lease and the lifetime of its workers. The [board](../src-tauri/src/worker/board.rs) keeps its revision and data under one lock. [Scanning](../src-tauri/src/worker/scan.rs) discovers assets, [media jobs](../src-tauri/src/worker/processing.rs) manage processing and duration probes, and [file events](../src-tauri/src/worker/watch.rs) keep the index current. Route moves and renames through the [relocation code](../src-tauri/src/worker/relocate.rs) so paths and metadata change together.
 
-The [React workspace](../src/workspace/) owns the current snapshot and project subscriptions. Navigation within the project should keep those subscriptions alive. An incoming watcher event can introduce a new asset. A delayed response to a local edit can only patch fields on an existing asset in the same session. Keep these two operations distinct.
+All open projects share four import slots, two waveform slots and one shot detection slot. Closing a project cancels its queued work. Other projects keep their workers, file watchers, exports and shells.
+
+### Routing commands and media
+
+The [CLI bridge](../src-tauri/src/bridge.rs) accepts independent connections and [queues commands](../src-tauri/src/bridge/queues.rs) in order per runtime. Opening, closing and quitting share a separate queue so an export cannot block another project's edits or a close confirmation. Resolve a foreground request through React and check the chosen runtime again after waiting. A missing or replaced project fails the request.
+
+The [embedded shell](../src-tauri/src/pty.rs) receives its root in `MITTY_PROJECT`. The [CLI](../src-tauri/src/cli/mod.rs) binds `--active` and implicit project UI actions to that root before calling the bridge. Explicit `-p` takes precedence over the environment. Window commands and ordinary working-directory discovery remain independent. See [CLI project selection](CLI.md#point-codex-at-the-right-project).
+
+Each [project scope](../src/workspace/ProjectScope.ts) binds the API, media URLs, edit counters and portal host to one workspace. Project events carry `{ projectRoot, payload }`. Filter by canonical root before applying the payload. An incoming watcher event can introduce a new asset. A delayed response to a local edit can only patch fields on an existing asset in the same session.
+
+Asset IDs derive from relative paths and can repeat across projects. The snapshot's `projectKey` qualifies [media URLs](../src/mediaUrls.ts) and shared waveform and shot caches. The [media protocol](../src-tauri/src/desktop/protocol.rs) resolves the key before looking up a file. Keep the IDs in authored cuts unchanged.
+
+### Switching and restoring tabs
+
+Each [project view](../src/workspace/ProjectView.tsx) keeps its own snapshot, subscriptions, editors, history and terminals mounted. Background panels use absolute positioning, hidden visibility and `inert` so layout measurements remain available. Only the foreground workspace handles global shortcuts, Ideas paste and drop events, dialogs and playback. Mount overlays within the owning workspace. The terminal and shot visibility preferences are shared across tabs.
+
+[App](../src/App.tsx) commits a switch in one render. Blur the previous field so its pending edit can finish. Block switches during drags, composition and modal interactions. Pause media, release the native surface and GPU resources, and suspend statistics polling in the hidden tab. Restore its focus and playhead when it comes forward. Keep playback paused.
+
+One window-close handler checks each project's pending saves and running activity. On a failed save, keep the window open and reveal the affected project. Ask before closing a project with running exports or terminal programs. Closing one tab keeps the other sessions intact.
+
+The [tab session](../src/workspace/tabSession.ts) stores `{ roots: string[], activeRoot: string | null }` under `mitty:open-projects` in local storage. A null selection preserves the Projects screen. Load the selected root first and retain the saved tab order. Serialize opens through the React commit, giving explicit requests priority over remaining restores. Skip unavailable folders, report failures and continue. Terminal processes and undo stacks live only in the running session.
+
+### Workspace editing
 
 Shared sidebar editing behavior lives in [InlineNameField](../src/components/InlineNameField.tsx). Each owner still decides how a displayed name maps to a stored folder or file. Keep the shared CSS entry point in [styles.css](../src/styles.css) and component rules in [styles](../src/styles/). Preserve import order when moving a rule that overrides an earlier declaration.
 
 The [workspace history controls](../src/workspace/pageHistory.tsx) route buttons and keyboard shortcuts to the active editor. Each editor owns its steps. Text documents group typing and restore the caret. Media canvases keep changes to individual fields, so restoring a pick leaves positions and subtitles intact. The embedded profile on a library canvas takes precedence while its fields have focus. File deletion uses the Trash workflow.
 
-## Episode Generation Pool
+The [clip outline](../src/clipOutline.ts) partitions top-level clips between the main list and Archive. [Clip operations](../src-tauri/src/clips.rs) create or remove an empty `acts/CLIP/.mitty-archived` file under the edit lock. This changes only sidebar visibility. The full order, references, playback and export stay intact. Episode and clip descriptions remain accessible through the CLI and revisioned document editor even though the sidebar omits their links.
 
-[Pool](../src-tauri/src/worker/pool.rs) assigns permanent numbers using an episode UUID and a monotonic board counter. Board entries own titles, optional models, manual canvas positions and version membership. The active version is a view preference. A cut or storyboard references the exact file. Usage is derived from saved shots, clips and layers. Older per-clip media join the same list without a move. Removing a clip preserves its sources and rewrites surviving references before the folder goes to Trash.
+## Clip Generation Pools
+
+Each clip has its own Generation Pool. Imports go to `acts/CLIP/generations/` under the episode. The card’s **+** action appends to the same clip. [Pool](../src-tauri/src/worker/pool.rs) assigns permanent source numbers across the episode using its UUID and a monotonic board counter. Board entries own titles, optional models, manual canvas positions and version membership. The active version is a view preference. A cut or storyboard references the exact file.
+
+Rust derives two lists per source from the path and saved documents.
+
+- `clipIds` controls pool membership. A file under a clip belongs only to its owner. Shared files in `episodes/EP/generations/` or an implicit episode’s `episode-generations/` belong to every clip in that episode that references them directly in its authored timeline, layers or storyboard. Nesting a clip does not inherit its pool. A shared file with no matching references appears in **Unassigned**. Deriving membership never copies or moves files.
+- `usedIn` tracks direct references across the project, including Original cuts and other episodes. It drives the **Unused** filter independently of membership.
+
+[usePool](../src/workspace/usePool.ts) refreshes the episode’s rows on pool, cut and storyboard changes. [Pool views](../src/pool.ts) derive per-clip rows and counts, the Unassigned view and the full source list for the Original cut. CLI `pool list` and `pool edit` accept `-c CLIP` to restrict reads and edits to one pool. Omitting it preserves episode-wide access.
+
+Choosing **Move to** and clicking a card’s arrow in **Unassigned** or project-wide **Unsorted** explicitly [moves the file](../src-tauri/src/worker/relocate.rs) into a clip and updates references. Deleting a clip preserves its sources and subtitles in the episode’s shared folder and rewrites surviving references before the clip folder goes to Trash.
 
 ## Follow a trim from pointer to disk
 
@@ -93,7 +128,7 @@ The [Ideas document](../src-tauri/src/ideas.rs) belongs to one project. A new pr
 
 The [session](../src/ideas/session.ts) keeps immutable changes across all Idea Banks, groups typing and serializes saves. Navigation preserves the last idea bank and each camera for the open project. Watcher changes can update a clean session. If local edits exist, the session waits for an explicit choice. Each overwrite checks the observed revision again.
 
-The project index provides previews for `ideas/media/`. [useProject](../src/workspace/useProject.ts) splits that media from production assets as snapshots and watcher events arrive. Cards share project-relative paths. Deletion changes only the Ideas document. Copying a file to a library entry or an episode pool creates a distinct production asset through the usual import flow.
+The project index provides previews for `ideas/media/`. [useProject](../src/workspace/useProject.ts) splits that media from production assets as snapshots and watcher events arrive. Cards share project-relative paths. Deletion changes only the Ideas document. Copying a file to a library entry or a clip’s pool creates a distinct production asset through the usual import flow.
 
 ### Storyboards
 
@@ -141,11 +176,11 @@ The desktop loads the Rust subtitle catalog at startup. Rust converts highlight 
 
 ### Native timeline playback
 
-On macOS, Rust translates eligible cuts into native spans. Each span specifies the destination interval and the source time at its start. Audio spans also carry gain points for the native mix. The monitor draws V1 fades over the picture. Changing only a valid picture fade keeps the current native plan, player and clock. Changing an audio fade must update the mix. Resolve indexed source identities inside the active project. The frontend must never be able to supply a file path for native playback.
+On macOS, Rust translates eligible cuts into native spans. Each span specifies the destination interval and the source time at its start. Audio spans also carry gain points for the native mix. The monitor draws V1 fades over the picture. Changing only a valid picture fade keeps the current native plan, player and clock. Changing an audio fade must update the mix. Resolve indexed source identities inside the project that registered the plan. The frontend must never be able to supply a file path for native playback.
 
 The [macOS player](../src-tauri/native/MittyPlayer.m) adapts the plan to Apple's [AVMutableComposition](https://developer.apple.com/documentation/avfoundation/avmutablecomposition), [AVAudioMix](https://developer.apple.com/documentation/avfoundation/avaudiomix) and [AVPlayerLayer](https://developer.apple.com/documentation/avfoundation/avplayerlayer). One player owns picture and sound. The native view sits behind the monitor and the web interface draws subtitles, picture fades and controls above it. No decoded frame crosses the JavaScript bridge.
 
-Scope transport messages to a session and sequence number. Ignore obsolete deliveries after seeks, cut replacement and project close. Sample the shared clock at a bounded rate. Keep UI animation local and never drive the decoder from a render loop. Stop and release the old player before enabling a replacement.
+The [native playback bridge](../src-tauri/src/native_playback.rs) tracks pending and installed sessions separately. Match the runtime and session before applying transport or shutdown. Check ownership again on the main thread so a delayed open or close cannot displace another project's player. Page reload and window destruction invalidate the whole player. Scope seeks to a sequence number, sample the clock at a bounded rate and keep UI animation local.
 
 After a paused seek settles for 100 ms, a ready, stationary player can [prepare playback](https://developer.apple.com/documentation/avfoundation/avplayer/preroll%28atrate%3Acompletionhandler%3A%29). Cancel pending preparation on the next transport action or session close. Playback never waits for a warmup callback.
 

@@ -121,6 +121,124 @@ fn pictures(state: &SharedCutState) -> Vec<(String, f64)> {
 }
 
 #[test]
+fn archiving_changes_only_the_sidebar_and_follows_a_rename_and_reopen() {
+    let film = Film::new(&[("a", &[2.]), ("b", &[3.])]);
+    let group = film
+        .rt
+        .group_clips(&film.ep(), &names(&["a", "b"]), None)
+        .unwrap();
+    let ep = film.ep();
+    let before = film.file(&group);
+    let child = film.file("a");
+    let shots = pictures(&film.read(&group));
+    let mut expected = json!(film.rt.clip_outline(&ep).unwrap());
+    for row in expected["clips"].as_array_mut().unwrap() {
+        assert!(row.get("archived").is_none());
+        if row["name"] == group || row["name"] == "a" {
+            row["archived"] = json!(true);
+        }
+    }
+    for name in ["a", "a", &group] {
+        film.rt.set_clip_archived(&ep, name, true).unwrap();
+    }
+    assert_eq!(json!(film.rt.clip_outline(&ep).unwrap()), expected);
+    assert_eq!(film.ep().acts, ep.acts);
+    assert_eq!(film.file(&group), before);
+    assert_eq!(film.file("a"), child);
+    assert_eq!(pictures(&film.read(&group)), shots);
+    assert_eq!(
+        fs::read(film.root().join("acts/a/generations/a-0.mov")).unwrap(),
+        b"a"
+    );
+
+    {
+        let _guard = film.rt.edit_lock().unwrap();
+        film.rt.rename("act", "a", "intro", Some(&ep)).unwrap();
+    }
+    assert!(film.rt.set_clip_archived(&ep, "a", true).is_err());
+    film.rt.shutdown();
+    let lease = ProjectRuntime::try_lease(film.root()).unwrap().unwrap();
+    let rt = ProjectRuntime::open(film.root().to_owned(), None, lease).unwrap();
+    let ep = rt.resolve_episode(None, None).unwrap();
+    assert!(film.rt.set_clip_archived(&ep, "intro", false).is_err());
+    for name in ["intro", &group] {
+        let rows = rt.clip_outline(&ep).unwrap().clips;
+        assert!(rows.iter().any(|row| row.name == name && row.archived));
+        rt.set_clip_archived(&ep, name, false).unwrap();
+        rt.set_clip_archived(&ep, name, false).unwrap();
+        assert!(!film
+            .root()
+            .join("acts")
+            .join(name)
+            .join(ARCHIVE_MARKER)
+            .exists());
+    }
+    assert!(rt
+        .clip_outline(&ep)
+        .unwrap()
+        .clips
+        .iter()
+        .all(|row| !row.archived));
+}
+
+#[test]
+fn archiving_the_virtual_first_clip_creates_only_the_marker() {
+    for implicit in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        if !implicit {
+            fs::create_dir_all(root.join("episodes/example")).unwrap();
+        }
+        let lease = ProjectRuntime::try_lease(&root).unwrap().unwrap();
+        let rt = ProjectRuntime::open(root, None, lease).unwrap();
+        let ep = rt.resolve_episode(None, None).unwrap();
+        let folder = rt.root.join(project::act_dir(&ep, "act-01"));
+        let mut stale = ep.clone();
+        stale.implicit_root = !implicit;
+        assert!(rt.set_clip_archived(&stale, "act-01", true).is_err());
+        rt.set_clip_archived(&ep, "act-01", false).unwrap();
+        assert!(!folder.exists());
+        rt.set_clip_archived(&ep, "act-01", true).unwrap();
+        assert_eq!(fs::metadata(folder.join(ARCHIVE_MARKER)).unwrap().len(), 0);
+        assert!(rt.clip_outline(&ep).unwrap().clips[0].archived);
+        rt.set_clip_archived(&ep, "act-01", false).unwrap();
+        assert_eq!(folder.read_dir().unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn archive_rejects_foreign_files_and_invalid_paths_without_hiding_clips() {
+    let film = Film::new(&[("a", &[]), ("b", &[]), ("c", &[])]);
+    let mut ep = film.ep();
+    ep.acts.push("../outside".into());
+    assert!(film.rt.set_clip_archived(&ep, "../outside", true).is_err());
+    let marker = |name: &str| film.root().join("acts").join(name).join(ARCHIVE_MARKER);
+    let reject = |name: &str| {
+        for archived in [true, false] {
+            assert!(film.rt.set_clip_archived(&ep, name, archived).is_err());
+        }
+    };
+    fs::write(marker("a"), b"mine").unwrap();
+    reject("a");
+    assert_eq!(fs::read(marker("a")).unwrap(), b"mine");
+    fs::create_dir(marker("b")).unwrap();
+    reject("b");
+    assert!(marker("b").is_dir());
+    #[cfg(unix)]
+    {
+        let target = film.root().join("acts/c/draft.md");
+        std::os::unix::fs::symlink(&target, marker("c")).unwrap();
+        reject("c");
+        assert!(marker("c").is_symlink() && target.is_file());
+    }
+    let rows = film.rt.clip_outline(&ep).unwrap().clips;
+    assert_eq!(rows.len(), 3);
+    assert!(rows
+        .iter()
+        .all(|row| !row.archived && row.problem.is_none()));
+}
+
+#[test]
 fn whole_clips_group_move_together_and_come_apart_again() {
     let film = Film::new(&[("a", &[2.]), ("b", &[3., 1.]), ("c", &[]), ("d", &[1.])]);
     assert_eq!(film.top(), ["a", "b", "c", "d"]);

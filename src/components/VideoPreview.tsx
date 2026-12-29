@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Captions, Maximize, Minimize, Play, X } from "lucide-react";
-import { thumbUrl, videoSourceUrl } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { parseSrt } from "../srt";
 import { activeCues, useSubtitleCatalog } from "../subtitles";
 import { SubtitleOverlay } from "./SubtitleOverlay";
@@ -49,6 +49,7 @@ export function useSourceCues(asset: Asset) {
 // Resolve against the current view so filtering, removing or replacing the
 // source also tears down the player. Indexing can update the poster in place.
 export function useVideoPreview(assets: Asset[]) {
+  const { videoSourceUrl } = useProjectScope();
   const [request, setRequest] = useState<{ id: string; src: string } | null>(null);
   const player = useRef<HTMLVideoElement>(null);
   const video = request && assets.find(a => a.mediaKind === "video" &&
@@ -56,7 +57,7 @@ export function useVideoPreview(assets: Asset[]) {
   const close = useCallback(() => setRequest(null), []);
   const open = useCallback((asset: Asset) => {
     setRequest({ id: asset.id, src: videoSourceUrl(asset) });
-  }, []);
+  }, [videoSourceUrl]);
   useLayoutEffect(() => {
     if (request && !video) close();
   }, [request, video, close]);
@@ -68,36 +69,28 @@ export function useVideoPreview(assets: Asset[]) {
   };
 }
 
-export function VideoDialog({ asset, src, player, close, from }: {
-  asset: Asset; src: string; player: RefObject<HTMLVideoElement>; close: () => void;
-  /** Continue a preview that was already open in the monitor. */
-  from?: { at: number; play: boolean };
-}) {
-  const { defaultStyle } = useSubtitleCatalog();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
-  const [show, setShow] = useState(true);
-  const [expanded, setExpanded] = useState(false);
-  const [aspect, setAspect] = useState(16 / 9);
-  const [time, setTime] = useState(0);
-  const cues = useSourceCues(asset);
-  const start = useRef(from ?? { at: 0, play: true });
+// Dialog previews share the same lifetime, including the audio in Ideas.
+// A returning project reloads the source at its last clock position, paused.
+export function useDialogMedia(player: RefObject<HTMLMediaElement>, src: string, from?: { at: number; play: boolean }) {
+  const foreground = useProjectActive();
+  const start = useRef({ at: from?.at ?? 0, play: from?.play ?? true });
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
-
   useLayoutEffect(() => {
-    const panel = dialog.current!;
-    panel.showModal();
-    player.current?.focus({ preventScroll: true });
-    return () => panel.close();
-  }, [player]);
-
-  useLayoutEffect(() => {
+    if (!foreground) {
+      start.current.play = false;
+      return;
+    }
     const el = player.current;
     if (!el) return;
     let active = true;
     const { at, play } = start.current;
-    if (at) el.addEventListener("loadedmetadata", () => { if (active) el.currentTime = at; }, { once: true });
+    const restore = () => { el.currentTime = at; };
+    const playing = () => setBlocked(false);
+    const fail = () => { if (el.error) setFailed(true); };
+    if (at) el.addEventListener("loadedmetadata", restore, { once: true });
+    el.addEventListener("playing", playing);
+    el.addEventListener("error", fail);
     el.src = src;
     if (play) void el.play().catch(error => {
       if (!active || error.name === "AbortError") return;
@@ -106,19 +99,51 @@ export function VideoDialog({ asset, src, player, close, from }: {
     });
     return () => {
       active = false;
+      if (el.readyState >= 1) start.current.at = el.currentTime;
+      el.removeEventListener("loadedmetadata", restore);
+      el.removeEventListener("playing", playing);
+      el.removeEventListener("error", fail);
       el.pause();
       el.removeAttribute("src");
       el.load();
     };
-  }, [player, src]);
+  }, [foreground, player, src]);
+  return { blocked, failed };
+}
+
+export function VideoDialog({ asset, src, player, close, from }: {
+  asset: Asset; src: string; player: RefObject<HTMLVideoElement>; close: () => void;
+  /** Continue a preview that was already open in the monitor. */
+  from?: { at: number; play: boolean };
+}) {
+  const { thumbUrl } = useProjectScope();
+  const foreground = useProjectActive();
+  const { defaultStyle } = useSubtitleCatalog();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const [show, setShow] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [aspect, setAspect] = useState(16 / 9);
+  const [time, setTime] = useState(0);
+  const cues = useSourceCues(asset);
+
+  useLayoutEffect(() => {
+    if (!foreground) return;
+    const panel = dialog.current!;
+    panel.showModal();
+    player.current?.focus({ preventScroll: true });
+    return () => panel.close();
+  }, [foreground, player]);
+  const { blocked, failed } = useDialogMedia(player, src, from);
 
   // Fullscreen belongs to the picture and its styled overlay together. WKWebView
   // can disable the Fullscreen API, so also support filling the app window.
   useLayoutEffect(() => {
+    if (!foreground) return;
     const sync = () => setExpanded(document.fullscreenElement === stage.current);
     document.addEventListener("fullscreenchange", sync);
     return () => document.removeEventListener("fullscreenchange", sync);
-  }, []);
+  }, [foreground]);
   function toggleSize() {
     if (expanded) {
       if (document.fullscreenElement === stage.current) void document.exitFullscreen();
@@ -132,7 +157,7 @@ export function VideoDialog({ asset, src, player, close, from }: {
   // and scrubbing. Use the media clock for precise subtitle boundaries.
   useLayoutEffect(() => {
     const el = player.current;
-    if (!el || !show || !cues.length) return;
+    if (!foreground || !el || !show || !cues.length) return;
     let frame: number;
     const tick = () => {
       cancelAnimationFrame(frame);
@@ -146,7 +171,7 @@ export function VideoDialog({ asset, src, player, close, from }: {
       cancelAnimationFrame(frame);
       events.forEach(name => el.removeEventListener(name, tick));
     };
-  }, [player, show, cues]);
+  }, [foreground, player, show, cues]);
 
   return (
     <dialog className={`video-preview${expanded ? " is-expanded" : ""}`} aria-label="Video preview" ref={dialog}
@@ -164,12 +189,11 @@ export function VideoDialog({ asset, src, player, close, from }: {
       </div>
       <div ref={stage} className="source-stage" data-asset-file={asset.id} hidden={failed}>
         <video ref={player} controls controlsList="nofullscreen" playsInline tabIndex={0} aria-label={asset.name}
-          poster={thumbUrl(asset.thumbFile) ?? undefined} onPlaying={() => setBlocked(false)}
+          poster={thumbUrl(asset.thumbFile) ?? undefined}
           onLoadedMetadata={e => {
             const { videoWidth, videoHeight } = e.currentTarget;
             if (videoWidth && videoHeight) setAspect(videoWidth / videoHeight);
-          }}
-          onError={() => setFailed(true)} />
+          }} />
         {show && !!cues.length && <SubtitleOverlay cues={activeCues(cues, time)} time={time} style={defaultStyle} aspect={aspect} />}
         {expanded && <button type="button" aria-label="Exit fullscreen" title="Exit fullscreen (Esc)"
           onClick={toggleSize}><Minimize size={18} /></button>}

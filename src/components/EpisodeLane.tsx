@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type PointerEventHandler, type RefObject } from "react";
 import { AudioLines, Clapperboard, GripVertical } from "lucide-react";
-import { thumbUrl } from "../api";
+import { useProjectScope } from "../workspace/ProjectScope";
 import { useEditing } from "../control";
 import { episodeDrag, type episodeDrop } from "../episodeBlocks";
 import { folderLabel, sectionOrder } from "../storyTree";
@@ -34,6 +34,7 @@ interface Preview { x: number; drop: ReturnType<typeof episodeDrop> }
 
 export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks, assets, current, viewport, scroller,
   scrub, pause, seek, edit, reorder }: Props) {
+  const { thumbUrl } = useProjectScope();
   const names = useMemo(() => sectionOrder(episode, sections), [episode, sections]);
   const gesture = useRef<Gesture | null>(null);
   const [held, hold] = useState<ActSection | null>(null);
@@ -92,7 +93,7 @@ export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks
       </span>
       <GripVertical size={14} aria-hidden />
     </button>;
-  }), [items, assets, current, moving, scale, down, seek, edit, blocks, scroller]);
+  }), [items, assets, current, moving, scale, down, seek, edit, blocks, scroller, thumbUrl]);
 
   return <div className="tl-track episode-lane" role="group" aria-label="Clips" onPointerDown={scrub} {...focus}
     onPointerMove={e => {

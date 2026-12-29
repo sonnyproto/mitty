@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Captions, Maximize2, SquareArrowOutUpRight, Volume2, X } from "lucide-react";
-import { audioUrl, thumbUrl, videoSourceUrl } from "../api";
+import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
 import { clipSource, type ClipTree } from "../clipOutline";
 import { folderLabel } from "../storyTree";
 import { activeCues, useSubtitleCatalog } from "../subtitles";
@@ -36,6 +36,8 @@ interface Options {
 // One player over the cut monitor for whatever is being auditioned: a video, a
 // voice or another clip. It has its own clock and never moves the cut playhead.
 export function useSourceMonitor({ assets, voices, episode, nested, label, openClip }: Options) {
+  const { audioUrl, videoSourceUrl } = useProjectScope();
+  const foreground = useProjectActive();
   const [request, setRequest] = useState<Request | null>(null);
   const [playing, setPlaying] = useState(false);
   const handle = useRef<SourceHandle>(null);
@@ -57,6 +59,7 @@ export function useSourceMonitor({ assets, voices, episode, nested, label, openC
   }, [request, current, close]);
 
   function start(next: Pick<Request, "kind" | "id" | "src" | "shot">, toggle: boolean) {
+    if (!foreground) return;
     if (current?.kind === next.kind && current.id === next.id && current.src === next.src
       && current.shot?.startSec === next.shot?.startSec && handle.current) {
       if (toggle) handle.current.toggle();
@@ -77,7 +80,7 @@ export function useSourceMonitor({ assets, voices, episode, nested, label, openC
   const key = current ? `${current.kind}:${current.id}:${current.src}:${current.shot?.startSec ?? ""}` : "";
   const shared = { handle, report: setPlaying };
   return {
-    id: current?.id ?? null, shot: current?.shot?.startSec ?? null, playing: !!current && playing, modal: !!current?.large,
+    id: current?.id ?? null, shot: current?.shot?.startSec ?? null, playing: foreground && !!current && playing, modal: !!current?.large,
     open, close,
     openClip: (clip: string, toggle = false) => start({ kind: "clip", id: clip, src: "" }, toggle),
     toggle: () => handle.current?.toggle(),
@@ -85,7 +88,7 @@ export function useSourceMonitor({ assets, voices, episode, nested, label, openC
     videoState: () => current?.kind === "video" ? videoState(current.id, player.current) : null,
     state: () => current && {
       kind: current.kind, id: current.kind === "clip" ? clipSource(episode, current.id) : current.id,
-      playing, time: handle.current?.time() ?? 0, ...current.shot && { shot: current.shot },
+      playing: foreground && playing, time: handle.current?.time() ?? current.at, ...current.shot && { shot: current.shot },
     },
     dialog: asset && current?.large && <VideoDialog key={key} asset={asset} src={current.src} player={player}
       from={current} close={() => resize(false)} />,
@@ -118,7 +121,8 @@ const STOP_SEC = 0.03;
 
 // Follow the element's own clock. Only a deliberate seek moves it.
 function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, report }: MediaProps) {
-  const start = useRef(from);
+  const foreground = useProjectActive();
+  const start = useRef({ at: from.at, play: from.play });
   const first = from.shot?.startSec ?? 0, last = from.shot?.endSec ?? null;
   const [time, setTime] = useState(from.at);
   const [length, setLength] = useState((asset.durationMs ?? 0) / 1000);
@@ -127,7 +131,7 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
 
   const play = useCallback(() => {
     const el = player.current;
-    if (!el) return;
+    if (!foreground || !el) return;
     if (el.error) el.load();
     setFailed(false);
     if (last !== null && el.currentTime >= last - STOP_SEC) el.currentTime = first;
@@ -136,7 +140,7 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
       // leaves the Play button ready.
       if (player.current === el && !["AbortError", "NotAllowedError"].includes(reason.name)) setFailed(true);
     });
-  }, [player, first, last]);
+  }, [foreground, player, first, last]);
   const toggle = useCallback(() => {
     const el = player.current;
     if (!el) return;
@@ -150,8 +154,13 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
   }, [player, first, last]);
 
   useLayoutEffect(() => {
+    if (!foreground) {
+      start.current.play = false;
+      setPlaying(false);
+      return;
+    }
     const el = player.current!;
-    const { src, at, play: autoplay } = start.current;
+    const { at, play: autoplay } = start.current;
     let frame = 0;
     const read = () => {
       cancelAnimationFrame(frame);
@@ -173,9 +182,10 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
     events.forEach(name => el.addEventListener(name, read));
     el.addEventListener("loadedmetadata", loaded);
     el.addEventListener("error", fail);
-    el.src = src;
+    el.src = from.src;
     if (autoplay) play();
     return () => {
+      if (el.readyState >= 1) start.current.at = el.currentTime;
       cancelAnimationFrame(frame);
       events.forEach(name => el.removeEventListener(name, read));
       el.removeEventListener("loadedmetadata", loaded);
@@ -184,10 +194,11 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
       el.removeAttribute("src");
       el.load();
     };
-  }, [player, play, last]);
+  }, [foreground, from.src, player, play, last]);
 
   useImperativeHandle(handle, () => ({
-    play, toggle, pause: () => player.current?.pause(), time: () => player.current?.currentTime ?? 0,
+    play, toggle, pause: () => player.current?.pause(),
+    time: () => player.current?.readyState ? player.current.currentTime : start.current.at,
   }), [player, play, toggle]);
   useEffect(() => {
     report(playing);
@@ -201,6 +212,7 @@ function useMedia(player: RefObject<HTMLMediaElement>, { asset, from, handle, re
 }
 
 function VideoSource({ player, ...props }: MediaProps & { player: RefObject<HTMLVideoElement> }) {
+  const { thumbUrl } = useProjectScope();
   const { asset } = props;
   const media = useMedia(player, props);
   const { defaultStyle } = useSubtitleCatalog();

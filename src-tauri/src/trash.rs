@@ -138,9 +138,9 @@ impl Item {
             Self::Location { .. } | Self::Prop { .. } =>
                 "This includes the profile, all media and every subfolder.",
             Self::Episode { .. } =>
-                "This includes the Generation Pool, descriptions, drafts, storyboards, cuts and all subfolders inside this episode.",
+                "This includes all Generation Pools, descriptions, drafts, storyboards, cuts and all subfolders inside this episode.",
             Self::Act { .. } =>
-                "The act’s description, draft, storyboard, cut and subfolders will move together. Media and subtitles will remain available in the episode’s Generation Pool.",
+                "The clip’s description, draft, storyboard, cut and subfolders will move together. Generation Pool media and subtitles stay in the episode. Unreferenced files appear in Unassigned.",
             Self::Memory { folder: true, .. } =>
                 "This includes every note, attachment and subfolder inside this folder.",
             Self::Asset { .. } => "This moves the original media file. Separate subtitle files stay in place.",

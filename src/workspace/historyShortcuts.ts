@@ -9,13 +9,13 @@ export function historyShortcut(event: Keys): HistoryDirection | null {
   return key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : null;
 }
 
-export function modalOpen() {
-  return document.body.inert || !!document.querySelector('dialog[open], [aria-modal="true"]');
+export function modalOpen(workspace: HTMLElement) {
+  return workspace.inert || !!workspace.querySelector('dialog[open], [aria-modal="true"]');
 }
 
-export function blocksPageShortcut(event: KeyboardEvent, allowRepeat = false) {
+export function blocksPageShortcut(event: KeyboardEvent, workspace: HTMLElement, allowRepeat = false) {
   const target = event.target instanceof Element ? event.target : document.activeElement;
   return event.defaultPrevented || (!allowRepeat && event.repeat) || event.isComposing || event.keyCode === 229 ||
     !!target?.closest("input:not(.tl-zoom-range), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog") ||
-    modalOpen();
+    modalOpen(workspace);
 }
