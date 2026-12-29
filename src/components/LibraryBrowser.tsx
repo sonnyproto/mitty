@@ -14,7 +14,7 @@ interface Props {
   structure: ProjectStructure;
   counts: ReturnType<typeof libraryCounts>["counts"];
   nav: NavSection;
-  section: ProjectSection;
+  section: Exclude<ProjectSection, "ideas">;
   episodes: ReactNode;
   navigate: (next: NavSection) => void;
   create: (kind: LibraryKind, name: string) => void;
@@ -282,7 +282,7 @@ export function LibraryBrowser({ projectRoot, control, structure, counts, nav, s
         </label>
       </div>
 
-      {inLocations && <LocationEpisodes tags={tags} name={nav.kind === "location" ? nav.name : undefined}
+      {inLocations && structure.episodes.length > 1 && <LocationEpisodes tags={tags} name={nav.kind === "location" ? nav.name : undefined}
         episodes={structure.episodes} filter={episode} change={id => filter(query, null, id)} />}
 
       <nav className="sb-scroll" ref={scroll} onKeyDown={e => {

@@ -103,7 +103,9 @@ button.act-grip.is-dragging { cursor: grabbing; color: var(--primary); }
 .cut-monitor-blank { padding: 10px; text-align: center; color: #b2bdce; letter-spacing: 0; font-size: 13px; }
 @container cut (max-width: 440px) {
   .is-assembled .tl-row-v { height: 38px; }
-  .is-assembled .tl-row-a { height: 31px; }
+  .is-assembled .tl-row-a { height: 38px; }
   .act-order-row { min-height: 41px; }
   .act-order-row .act-position { height: 37px; }
 }
+.cut-switcher .clip-parent { max-width: 150px; min-width: 0; }
+.clip-parent span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

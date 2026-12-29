@@ -1,7 +1,29 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { TimelineClip } from "./types";
+import type { CutProgram, TimelineClip } from "./types";
+import { getGain, setGain } from "./audioGain.ts";
+import { activeClip, nextSpanIndex } from "./timeline.ts";
 
 type AudioRef = RefObject<HTMLAudioElement>;
+
+// The media under the playhead inside a nested clip. While the block is being
+// dragged its saved program still holds the picture, so read it on the saved
+// clock and move the result along with the block.
+export function programClip(program: CutProgram, track: TimelineClip["track"], playhead: number,
+  block?: { saved: TimelineClip; shown: TimelineClip }): TimelineClip | null {
+  const shift = block ? block.shown.startSec - block.shown.inSec - block.saved.startSec + block.saved.inSec : 0;
+  const at = playhead - shift;
+  if (block && (at < block.saved.startSec || at >= block.saved.startSec + block.saved.durationSec)) return null;
+  const clip = activeClip(program.clips, program.playback, track, at);
+  return clip && shift ? { ...clip, startSec: clip.startSec + shift } : clip;
+}
+
+/** Sound lanes a flattened program needs beyond A1 and A2. */
+export function extraVoices(program: CutProgram | undefined, playhead: number) {
+  return Object.entries(program?.playback.voices ?? {}).map(([track, spans]) => {
+    const span = spans[nextSpanIndex(spans, playhead) - 1];
+    return { track, clip: span && playhead < span[1] ? program!.clips[span[2]] : null };
+  });
+}
 
 // Position a streaming track only when the mapping changes, playback is
 // toggled, or the user seeks. Continuous splits have the same source offset.
@@ -18,7 +40,7 @@ export function useCutAudio(ref: AudioRef, clip: TimelineClip | null, url: strin
   // out of the alignment effect so a ramp never restarts or seeks the audio.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && el.volume !== gain) el.volume = gain;
+    if (el) setGain(el, gain);
   }, [ref, gain]);
 
   useLayoutEffect(() => {
@@ -31,6 +53,8 @@ export function useCutAudio(ref: AudioRef, clip: TimelineClip | null, url: strin
     };
     el.addEventListener("seeking", count);
     el.addEventListener("error", fail);
+    // Only sound the page may read can play above its original level.
+    el.crossOrigin = "anonymous";
     el.src = url;
     return () => {
       el.removeEventListener("seeking", count);
@@ -71,7 +95,7 @@ export function useCutAudio(ref: AudioRef, clip: TimelineClip | null, url: strin
   const state = () => {
     const el = ref.current;
     return el?.hasAttribute("src") ? {
-      time: el.currentTime, gain: el.volume, seeks: seeks.current, paused: el.paused, error: el.error?.code ?? null,
+      time: el.currentTime, gain: getGain(el), seeks: seeks.current, paused: el.paused, error: el.error?.code ?? null,
     } : null;
   };
   return { state, error };

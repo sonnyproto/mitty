@@ -15,8 +15,15 @@ export function moveShot(shots: StoryboardShot[], from: number, to: number) {
   return next;
 }
 
+export interface ShotNumber {
+  scene: number;
+  shot: number;
+  heading: string;
+}
+
 const two = (n: number) => String(n).padStart(2, "0");
-export const shotLabel = (index: number) => "Shot " + two(index + 1);
+export const sceneLabel = (number: ShotNumber) => "#" + two(number.scene);
+export const shotLabel = (number: ShotNumber) => `Shot ${two(number.shot)} (Scene ${two(number.scene)})`;
 
 export function timecode(ms: number) {
   const minutes = Math.floor(ms / 60000);
@@ -41,9 +48,25 @@ export function sequence(shots: StoryboardShot[]) {
     }
     return Math.max(0, lo - 1);
   }
-  return { starts, duration, indexAt };
+  return { starts, duration, indexAt, numbers: sceneNumbers(shots) };
 }
 
 export function frameAt(shot: StoryboardShot, elapsedMs: number) {
   return shot.endImagePath && elapsedMs * 2 >= shot.durationMs ? "end" : "start";
+}
+
+// A scene is a run in playback order, independent of where its panels are placed.
+export function sceneNumbers(shots: StoryboardShot[]): ShotNumber[] {
+  let scene = 0, shot = 0, current = "";
+  return shots.map(item => {
+    const heading = item.scene?.trim() ?? "";
+    const key = heading.replace(/\s+/g, " ").toLowerCase();
+    if (!scene || (key && key !== current)) {
+      current = key;
+      scene++;
+      shot = 0;
+    }
+    shot++;
+    return { scene, shot, heading: shot === 1 ? heading : "" };
+  });
 }

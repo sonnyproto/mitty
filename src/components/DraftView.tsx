@@ -1,4 +1,5 @@
 import { useEditing } from "../control";
+import { useDocumentHistory } from "../workspace/useDocumentHistory";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 interface DraftViewProps {
@@ -49,9 +50,10 @@ export function DraftView({
     };
   };
 
+  const editor = useDocumentHistory(draft, handleChange);
   return (
     <div className="draft-page">
-      <div className="draft-sheet">
+      <div className="draft-sheet" ref={editor.sheet}>
         <div className="draft-meta">
           <code title={filePathLabel}>{filePathLabel}</code>
           <span className="draft-status">
@@ -60,11 +62,11 @@ export function DraftView({
         </div>
         <h1 className="draft-heading">{title}</h1>
         <textarea
-          className="draft-editor"
+          className="draft-editor" data-history-field="markdown"
           aria-label={title}
           placeholder={"Write scene beats, dialogue, shot prompts, or rough notes…\n\nEdits from Codex and Claude Code appear here automatically."}
           value={draft}
-          onChange={(e) => handleChange(e.target.value)}
+          onChange={event => editor.edit(event.target.value, event)}
           onBlur={flush}
         />
       </div>

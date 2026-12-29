@@ -71,6 +71,14 @@ export class InkHistory {
   private past: Step[] = [];
   private future: Step[] = [];
 
+  // Share immutable steps and their samples with earlier board positions.
+  fork() {
+    const copy = new InkHistory();
+    copy.past = this.past.slice();
+    copy.future = this.future.slice();
+    return copy;
+  }
+
   private record(stack: Step[], step: Step) {
     stack.push(step);
     if (stack.length > 64) stack.shift();

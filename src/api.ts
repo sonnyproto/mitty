@@ -1,3 +1,4 @@
+import type { PoolRow, PoolPatch } from "./pool";
 import type { CutCursor, CutUpdate } from "./workspace/cutSync";
 import type { Edit } from "./control";
 import { prepareTrim, type DragEdit, type DragPreview, type DragSnapshot } from "./clipDrag";
@@ -5,11 +6,15 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Asset,
+  AssetTags,
   BucketKind,
+  ClipOutline,
   CutHistoryDirection,
   CutNav,
+  CutState,
   CutTarget,
   CutTimeline,
+  EpisodeInfo,
   PipelineStats,
   ProjectSnapshot,
   MemoryIndex,
@@ -22,8 +27,10 @@ import type {
   SubtitleCatalog,
   SubtitleExport,
   SubtitleHighlights,
+  TimelineClip,
   TrashItem,
 } from "./types";
+import type { Shots } from "./shots";
 
 const isWindows =
   typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
@@ -47,6 +54,13 @@ export function audioUrl(filename: string | null): string | null {
   return filename ? mediaBase("audio", filename) : null;
 }
 
+/** The sound a timeline clip plays. Pictures from V1 stay muted. */
+export function clipAudioUrl(clip: TimelineClip | null, assets: ReadonlyMap<string, Asset>): string | null {
+  const asset = clip && assets.get(clip.assetId);
+  if (asset?.mediaKind === "video") return videoSourceUrl(asset);
+  return asset?.mediaKind === "audio" ? audioUrl(asset.audioFile) : null;
+}
+
 export const api = {
   getDefaultLocation(): Promise<string> {
     return invoke("get_default_location");
@@ -60,6 +74,21 @@ export const api = {
   closeProject(): Promise<void> {
     return invoke("close_project");
   },
+  assetFilePath(id: string): Promise<string> {
+    return invoke("asset_file_path", { id });
+  },
+  waveformLevels({ id, mtimeMs, sizeBytes }: Asset): Promise<ArrayBuffer> {
+    return invoke("waveform_levels", { id, mtimeMs, sizeBytes });
+  },
+  assetShots({ id, mtimeMs, sizeBytes }: Asset): Promise<Shots> {
+    return invoke("asset_shots", { id, mtimeMs, sizeBytes });
+  },
+  revealAsset(id: string): Promise<void> {
+    return invoke("reveal_asset", { id });
+  },
+  openAssetWith(id: string): Promise<void> {
+    return invoke("open_asset_with", { id });
+  },
   updateAssetPosition(id: string, x: number, y: number): Promise<void> {
     return invoke("update_asset_position", { id, x, y });
   },
@@ -68,6 +97,9 @@ export const api = {
   },
   setReferenceRejected(id: string, rejected: boolean): Promise<Asset> {
     return invoke("set_reference_rejected", { id, rejected });
+  },
+  setAssetTags(id: string, tags: AssetTags, expectedTags: AssetTags): Promise<Asset> {
+    return invoke("set_asset_tags", { id, tags, expectedTags });
   },
   rebuildIndex(): Promise<ProjectSnapshot> {
     return invoke("rebuild_index");
@@ -84,11 +116,24 @@ export const api = {
   getStats(): Promise<PipelineStats> {
     return invoke("get_stats");
   },
-  orderActs(episodeId: string, names: string[], previous: string[]): Promise<ProjectStructure> {
-    return invoke("order_acts", { episodeId, names, previous });
+  orderActs(projectRoot: string, episode: EpisodeInfo, change: string[] | CutHistoryDirection): Promise<ProjectStructure> {
+    return invoke("order_acts", { projectRoot, episode, change });
+  },
+  clipOutline(projectRoot: string, episode: EpisodeInfo): Promise<ClipOutline> {
+    return invoke("clip_outline", { projectRoot, episode });
+  },
+  groupClips(projectRoot: string, episode: EpisodeInfo, names: string[]): Promise<{ clip: string; structure: ProjectStructure }> {
+    return invoke("group_clips", { projectRoot, episode, names });
+  },
+  ungroupClip(projectRoot: string, episode: EpisodeInfo, name: string): Promise<{ children: string[]; removed: boolean; structure: ProjectStructure }> {
+    return invoke("ungroup_clip", { projectRoot, episode, name });
   },
   getCut(episodeId: string, implicitRoot: boolean, { scope, act }: CutTarget, cursor?: CutCursor): Promise<CutUpdate> {
     return invoke("get_cut", { episodeId, implicitRoot, scope, act: act ?? null, base: cursor?.snapshot });
+  },
+  /** Read a clip for the source player without replacing the open timeline. */
+  previewCut(episodeId: string, implicitRoot: boolean, act: string): Promise<CutState> {
+    return invoke("preview_cut", { episodeId, implicitRoot, act });
   },
   async previewClipDrag(snapshot: DragSnapshot, edit: DragEdit, target: CutNav): Promise<DragPreview> {
     const ready = prepareTrim(snapshot, edit, () => invoke("resolve_trim_durations", {
@@ -129,6 +174,18 @@ export const api = {
   ): Promise<string> {
     return invoke("export_cut", { episodeId, implicitRoot, outputPath, scope, act: act ?? null, subtitles });
   },
+  poolList(episodeId: string): Promise<PoolRow[]> {
+    return invoke("pool_list", { episodeId });
+  },
+  poolEdit(episodeId: string, assetId: string, patch: PoolPatch): Promise<PoolRow[]> {
+    return invoke("pool_edit", { episodeId, assetId, patch });
+  },
+  onPoolChanged(cb: (episodeId: string) => void): Promise<UnlistenFn> {
+    return listen<string>("mitty:pool-changed", e => cb(e.payload));
+  },
+  archiveAssetToPool(id: string, episodeId: string, implicitRoot: boolean): Promise<ProjectSnapshot> {
+    return invoke("archive_asset_to_pool", { id, episodeId, implicitRoot });
+  },
   archiveAssetToAct(
     id: string,
     episodeId: string,
@@ -164,8 +221,8 @@ export const api = {
   getStoryboard(episodeId: string, actId: string): Promise<StoryboardView> {
     return invoke("get_storyboard", { episodeId, actId });
   },
-  saveStoryboard(episodeId: string, actId: string, revision: string, shots: StoryboardShot[]): Promise<StoryboardView> {
-    return invoke("save_storyboard", { episodeId, actId, revision, shots });
+  saveStoryboard(episodeId: string, actId: string, revision: string, shots: StoryboardShot[], historyRestore = false): Promise<StoryboardView> {
+    return invoke("save_storyboard", { episodeId, actId, revision, shots, historyRestore });
   },
   prepareStoryboardReference(episodeId: string, actId: string, shotId: string, frame: StoryboardFrame, revision: string): Promise<string> {
     return invoke("prepare_storyboard_reference", { episodeId, actId, shotId, frame, revision });
@@ -185,8 +242,8 @@ export const api = {
   ): Promise<void> {
     return invoke("save_act_draft", { episodeId, implicitRoot, act, content });
   },
-  saveAssetSrt(id: string, srtContent: string, auto = false): Promise<Asset> {
-    return invoke("save_asset_srt", { id, srtContent, auto });
+  saveAssetSrt(id: string, srtContent: string, auto = false, expected?: string): Promise<Asset> {
+    return invoke("save_asset_srt", { id, srtContent, auto, expected });
   },
   importMediaFiles(
     targetRelDir: string,

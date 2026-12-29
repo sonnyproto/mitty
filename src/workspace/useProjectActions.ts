@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useState } from "react";
 import { flushSync } from "react-dom";
 import { api } from "../api";
 import { editing, saving } from "../control";
@@ -12,34 +12,19 @@ function cleanName(name: string) {
 }
 
 export function useProjectActions(
-  { memory, storyboards, applySnapshot, setStructure, isCurrent }: Project,
-  { libraryRef, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
-  { cutWrites }: ReturnType<typeof useCut>,
+  { projectRoot, assets, stats, memory, ideas, storyboards, applySnapshot, setStructure, isCurrent }: Project,
+  { nav, activeEpisode, libraryRef, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
+  { cutWrites, orderWrites, handleReorder }: ReturnType<typeof useCut>,
   { draftWrites, failedDraft, draftPath }: ReturnType<typeof useDraft>,
   setErrorBanner: (message: string | null) => void,
   onClose: () => void,
 ) {
-  const reorderPending = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
-  const handleReorder = useCallback(async (ep: EpisodeInfo, from: number, to: number) => {
-    if (reorderPending.current || from === to || !ep.acts[from] || !ep.acts[to]) return;
-    const names = ep.acts.slice();
-    names.splice(to, 0, ...names.splice(from, 1));
-    reorderPending.current = true;
-    try {
-      const next = await saving(api.orderActs(ep.id, names, ep.acts));
-      setStructure(next);
-    } catch (err) {
-      setErrorBanner(String(err));
-    } finally {
-      reorderPending.current = false;
-    }
-  }, [setStructure, setErrorBanner]);
 
   async function prepare(action: string) {
     if (!(await flushDocuments())) return false;
     // A blur triggered by the navigation button may still have a save in flight.
-    await Promise.all([draftWrites.current, cutWrites.current]);
+    await Promise.all([draftWrites.current, cutWrites.current, orderWrites.pending]);
     if (!isCurrent()) return false;
     if (draftPath && failedDraft.current === draftPath) {
       setErrorBanner("The draft could not be saved. Edit it to retry before " + action + ".");
@@ -80,6 +65,7 @@ export function useProjectActions(
         if (!snapshot) return; // Cancelled.
         await memory.refresh();
         storyboards.refresh();
+        if (ideas.snapshot().revision !== null) await ideas.refresh();
         if (!isCurrent()) return;
         flushSync(() => {
           applySnapshot(snapshot);
@@ -136,5 +122,38 @@ export function useProjectActions(
     }
   }
 
-  return { refreshing, refreshProject, handleBackToProjects, handleCreateBucket, handleRenameBucket, handleReorder, switchEpisode };
+  // A group is a new clip that plays the chosen ones back to back.
+  async function handleGroupClips(names: string[]) {
+    if (!activeEpisode || !(await prepare("grouping clips"))) return;
+    try {
+      const { clip, structure } = await saving(api.groupClips(projectRoot, activeEpisode, names));
+      if (!isCurrent()) return;
+      flushSync(() => {
+        setStructure(structure);
+        handleNavigate({ kind: "cut", episodeId: activeEpisode.id, scope: "act", act: clip });
+      });
+    } catch (err) {
+      setErrorBanner(String(err));
+    }
+  }
+
+  async function handleUngroupClip(name: string) {
+    if (!activeEpisode || !(await prepare("ungrouping clips"))) return;
+    try {
+      const { children, removed, structure } = await saving(api.ungroupClip(projectRoot, activeEpisode, name));
+      if (!isCurrent()) return;
+      flushSync(() => {
+        setStructure(structure);
+        if (!removed) return;
+        const open = "episodeId" in nav && nav.act === name;
+        if (open && children[0]) handleNavigate({ kind: "cut", episodeId: activeEpisode.id, scope: "act", act: children[0] });
+        else reconcile({ projectRoot, structure, assets, stats });
+      });
+    } catch (err) {
+      setErrorBanner(String(err));
+    }
+  }
+
+  return { refreshing, refreshProject, handleGroupClips, handleUngroupClip,
+    handleBackToProjects, handleCreateBucket, handleRenameBucket, handleReorder, switchEpisode };
 }

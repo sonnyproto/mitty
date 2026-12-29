@@ -139,7 +139,9 @@ pub(crate) type ShotLayers = BTreeMap<String, Vec<ResolvedLayer>>;
 pub(crate) fn for_monitor(cut: &CutTimeline) -> ShotLayers {
     cut.clips
         .iter()
-        .filter(|clip| clip.track == "v1")
+        .filter(|clip| {
+            clip.track == "v1" && crate::nesting::child_dir(&clip.asset_rel_path).is_none()
+        })
         .map(|clip| (clip.id.clone(), clip.resolved_layers()))
         .collect()
 }
@@ -285,6 +287,9 @@ impl LayerEdit {
             .ok_or_else(|| format!("clip not found: {key}"))?;
         if clip.track != "v1" {
             return Err("select a V1 shot to adjust its layers".into());
+        }
+        if crate::nesting::child_dir(&clip.asset_rel_path).is_some() {
+            return Err("open the nested clip to adjust its layers".into());
         }
         let anchor_sec = clip.in_sec;
         let composition = &mut clip.composition;

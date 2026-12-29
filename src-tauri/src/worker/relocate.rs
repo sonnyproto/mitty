@@ -1,9 +1,10 @@
 //! Keep editorial data, cut references and the index together when originals move.
+mod act_media;
 use super::{processing::thumbnail_name, ProjectRuntime};
 use crate::{
     manifest,
     models::{asset_id_for_rel_path, Asset, AssetStatus},
-    project,
+    nesting, project,
     sequence::Target,
     storyboard::Storyboard,
 };
@@ -65,6 +66,12 @@ impl ProjectRuntime {
         for ep in self.structure()?.episodes {
             for target in Target::editable(&ep) {
                 if let Target::Act(act) = &target {
+                    // When retiring an act the original folder is still
+                    // present. Leave its own documents intact for recovery.
+                    if folder && old.strip_suffix('/') == Some(project::act_dir(&ep, act).as_str())
+                    {
+                        continue;
+                    }
                     Storyboard::read(&self.root, &ep, act)?.relocate(old, new, folder)?;
                 }
                 let mut cut = target.read(&self.root, &ep)?;
@@ -72,7 +79,15 @@ impl ProjectRuntime {
                 for c in &mut cut.clips {
                     let mut repoint = |id: &mut String, path: &mut String| {
                         if (folder && path.starts_with(old)) || path == old {
-                            *path = format!("{new}{}", &path[old.len()..]);
+                            let next = format!("{new}{}", &path[old.len()..]);
+                            // Retiring a clip moves its media, never the clip a
+                            // block plays. Its use is reported instead.
+                            if nesting::child_dir(path).is_some()
+                                && nesting::child_dir(&next).is_none()
+                            {
+                                return;
+                            }
+                            *path = next;
                             *id = asset_id_for_rel_path(path);
                             changed = true;
                         }
@@ -104,8 +119,8 @@ impl ProjectRuntime {
         Ok(())
     }
 
-    /// Moves a generation file into `<episode>/acts/<act>/generations/<filename>`
-    /// and migrates its cached thumbnail or audio file without re-encoding.
+    /// Explicit -a requests from earlier clients keep the old disk layout.
+    /// New episode-level archives use the same move and cache handling.
     pub fn archive_to_act(
         self: &Arc<Self>,
         id: &str,
@@ -113,21 +128,43 @@ impl ProjectRuntime {
         implicit_root: bool,
         act: &str,
     ) -> Result<Asset, String> {
-        self.verify_documents()?;
         let ep = self.resolve_episode(Some(episode_id), Some(implicit_root))?;
         project::act(&ep, Some(act))?;
-        let target_dir = project::inside(
-            &self.root,
+        self.archive(
+            id,
+            &ep,
             &format!("{}/generations", project::act_dir(&ep, act)),
-        )?;
+        )
+    }
+
+    pub fn archive_to_pool(
+        self: &Arc<Self>,
+        id: &str,
+        episode_id: &str,
+        implicit_root: bool,
+    ) -> Result<Asset, String> {
+        let ep = self.resolve_episode(Some(episode_id), Some(implicit_root))?;
+        self.archive(id, &ep, &project::pool_dir(&ep))
+    }
+
+    fn archive(
+        self: &Arc<Self>,
+        id: &str,
+        ep: &crate::models::EpisodeInfo,
+        target: &str,
+    ) -> Result<Asset, String> {
+        self.verify_documents()?;
+        let target_dir = project::inside(&self.root, target)?;
         let mut asset = self.db.get_asset(id)?.ok_or("asset not found")?;
+        crate::ideas::require_production(&asset.rel_path)?;
+        project::check_source_episode(ep, &asset.rel_path)?;
         let src_abs = crate::project::inside(&self.root, &asset.rel_path)?;
         if !src_abs.is_file() {
             return Err("source file missing on disk".to_string());
         }
 
         std::fs::create_dir_all(&target_dir)
-            .map_err(|e| format!("failed to create act generations dir: {e}"))?;
+            .map_err(|e| format!("failed to create Generation Pool: {e}"))?;
 
         let file_name = src_abs
             .file_name()
@@ -138,46 +175,41 @@ impl ProjectRuntime {
         if dst_abs == src_abs {
             return Ok(asset);
         }
-        // Avoid overwriting an existing file with the same name
-        if dst_abs.try_exists().map_err(|e| e.to_string())?
-            || dst_abs.is_symlink()
-            || manifest::sidecar_srt_path(&dst_abs).exists()
-            || manifest::sidecar_srt_path(&dst_abs).is_symlink()
-        {
-            let stem = src_abs
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "clip".to_string());
-            let ext = src_abs
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            let mut n = 2usize;
-            while dst_abs.exists()
-                || dst_abs.is_symlink()
-                || manifest::sidecar_srt_path(&dst_abs).exists()
-                || manifest::sidecar_srt_path(&dst_abs).is_symlink()
-            {
-                dst_abs = target_dir.join(format!("{stem}_{n}{ext}"));
-                n += 1;
-            }
+        let old_srt = manifest::sidecar_srt_path(&src_abs);
+        if old_srt.is_symlink() || (old_srt.exists() && !old_srt.is_file()) {
+            return Err("Cannot move a redirected or non-file subtitle.".into());
         }
+        let stem = src_abs.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = src_abs.extension().unwrap_or_default().to_string_lossy();
+        // A matching offline board entry or orphaned subtitle also reserves a name.
+        let mut n = 2usize;
+        let new_rel = loop {
+            let rel = self
+                .normalize_rel_path(&dst_abs)
+                .ok_or("invalid archive path")?;
+            let sidecar = manifest::sidecar_srt_path(&dst_abs);
+            if !dst_abs.try_exists().map_err(|e| e.to_string())?
+                && !dst_abs.is_symlink()
+                && !sidecar.try_exists().map_err(|e| e.to_string())?
+                && !sidecar.is_symlink()
+                && !self.board()?.contains_prefix(&rel)
+            {
+                break rel;
+            }
+            dst_abs = target_dir.join(format!("{stem}_{n}.{ext}"));
+            n += 1;
+        };
 
-        std::fs::rename(&src_abs, &dst_abs)
-            .map_err(|e| format!("failed to archive file into act: {e}"))?;
+        std::fs::rename(&src_abs, &dst_abs).map_err(|e| format!("failed to archive media: {e}"))?;
 
         // Also move sidecar .srt if one already exists
-        let old_srt = manifest::sidecar_srt_path(&src_abs);
-        if old_srt.is_file() && !old_srt.is_symlink() {
+        if old_srt.is_file() {
             if let Err(e) = std::fs::rename(&old_srt, manifest::sidecar_srt_path(&dst_abs)) {
                 let _ = std::fs::rename(&dst_abs, &src_abs);
                 return Err(format!("cannot move subtitle: {e}"));
             }
         }
 
-        let new_rel = self
-            .normalize_rel_path(&dst_abs)
-            .ok_or_else(|| "failed to compute archived rel path".to_string())?;
         self.rewrite_references(&asset.rel_path, &new_rel, false)?;
         (asset.canvas_x, asset.canvas_y) = self.board()?.archive(&asset.rel_path, &new_rel);
         self.persist_manifest()?;
@@ -204,6 +236,7 @@ impl ProjectRuntime {
             return Ok(());
         }
         self.verify_documents()?;
+        self.check_relocation(old_clean, new_clean)?;
         let old_abs = crate::project::inside(&self.root, old_clean)?;
         let new_abs = crate::project::inside(&self.root, new_clean)?;
         if !old_abs.is_dir() {
@@ -215,6 +248,31 @@ impl ProjectRuntime {
 
         std::fs::rename(&old_abs, &new_abs).map_err(|e| format!("failed to rename folder: {e}"))?;
 
+        self.relocate_prefix(old_clean, new_clean)
+    }
+
+    /// A missing folder can still own a numbered take on the board.
+    /// Refuse to overwrite that history when renaming a different owner.
+    pub(crate) fn check_relocation(&self, old: &str, new: &str) -> Result<(), String> {
+        let board = self.board()?;
+        let assets = &board.data().assets;
+        let prefix = format!("{old}/");
+        for path in assets.keys().filter_map(|path| path.strip_prefix(&prefix)) {
+            let target = format!("{new}/{path}");
+            if assets.contains_key(&target) {
+                return Err(format!(
+                    "A saved media entry already uses {target}. Choose another name."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn relocate_prefix(
+        self: &Arc<Self>,
+        old_clean: &str,
+        new_clean: &str,
+    ) -> Result<(), String> {
         let old_prefix = format!("{old_clean}/");
         let new_prefix = format!("{new_clean}/");
 

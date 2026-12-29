@@ -8,10 +8,11 @@ import type { Asset } from "../types";
 
 type PlayVideo = (asset: Asset) => void;
 
-export function VideoPlayButton({ asset, onPlay }: { asset: Asset; onPlay: PlayVideo }) {
+// In a cut the source opens in the monitor. Elsewhere it opens a dialog.
+export function VideoPlayButton({ asset, onPlay, inline }: { asset: Asset; onPlay: PlayVideo; inline?: boolean }) {
   return (
     <button type="button" className="video-play" title={`Play video · ${asset.relPath}`}
-      aria-haspopup="dialog" aria-label={`Play video ${asset.name}`}
+      aria-haspopup={inline ? undefined : "dialog"} aria-label={`Play video ${asset.name}`}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); onPlay(asset); }}>
       <Play size={16} fill="currentColor" aria-hidden />
@@ -24,11 +25,25 @@ export function SourceRow({ asset, onPlay, children }: {
   asset?: Asset; onPlay: PlayVideo; children: ReactNode;
 }) {
   return (
-    <div className="source-row">
-      {asset?.mediaKind === "video" && <VideoPlayButton asset={asset} onPlay={onPlay} />}
+    <div className="source-row" data-asset-file={asset?.id}>
+      {asset?.mediaKind === "video" && <VideoPlayButton asset={asset} onPlay={onPlay} inline />}
       {children}
     </div>
   );
+}
+
+export function videoState(asset: string | undefined, el: HTMLVideoElement | null) {
+  return asset && el ? {
+    asset, time: el.currentTime, duration: el.duration, paused: el.paused,
+    videoWidth: el.videoWidth, videoHeight: el.videoHeight,
+    muted: el.muted, ended: el.ended, error: el.error?.code ?? null,
+  } : null;
+}
+
+// Sidecar captions of a source on its own clock.
+export function useSourceCues(asset: Asset) {
+  return useMemo(() => parseSrt(asset.srtText).filter(c => c.endSec > c.startSec)
+    .map((c, index) => ({ ...c, id: String(index) })), [asset.srtText]);
 }
 
 // Resolve against the current view so filtering, removing or replacing the
@@ -48,20 +63,15 @@ export function useVideoPreview(assets: Asset[]) {
 
   return {
     open, close, id: video?.id,
-    state() {
-      const el = player.current;
-      return video && el ? {
-        asset: video.id, time: el.currentTime, duration: el.duration, paused: el.paused,
-        videoWidth: el.videoWidth, videoHeight: el.videoHeight,
-        muted: el.muted, ended: el.ended, error: el.error?.code ?? null,
-      } : null;
-    },
+    state: () => videoState(video?.id, player.current),
     dialog: video && <VideoDialog key={request.src} asset={video} src={request.src} player={player} close={close} />,
   };
 }
 
-function VideoDialog({ asset, src, player, close }: {
+export function VideoDialog({ asset, src, player, close, from }: {
   asset: Asset; src: string; player: RefObject<HTMLVideoElement>; close: () => void;
+  /** Continue a preview that was already open in the monitor. */
+  from?: { at: number; play: boolean };
 }) {
   const { defaultStyle } = useSubtitleCatalog();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -70,8 +80,8 @@ function VideoDialog({ asset, src, player, close }: {
   const [expanded, setExpanded] = useState(false);
   const [aspect, setAspect] = useState(16 / 9);
   const [time, setTime] = useState(0);
-  const cues = useMemo(() => parseSrt(asset.srtText).filter(c => c.endSec > c.startSec)
-    .map((c, index) => ({ ...c, id: String(index) })), [asset.srtText]);
+  const cues = useSourceCues(asset);
+  const start = useRef(from ?? { at: 0, play: true });
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -86,8 +96,10 @@ function VideoDialog({ asset, src, player, close }: {
     const el = player.current;
     if (!el) return;
     let active = true;
+    const { at, play } = start.current;
+    if (at) el.addEventListener("loadedmetadata", () => { if (active) el.currentTime = at; }, { once: true });
     el.src = src;
-    void el.play().catch(error => {
+    if (play) void el.play().catch(error => {
       if (!active || error.name === "AbortError") return;
       if (error.name === "NotAllowedError") setBlocked(true);
       else setFailed(true);
@@ -150,7 +162,7 @@ function VideoDialog({ asset, src, player, close }: {
         <button type="button" aria-label="Close video preview" title="Close video preview (Esc)"
           aria-keyshortcuts="Escape" onClick={close}><X size={20} /></button>
       </div>
-      <div ref={stage} className="source-stage" hidden={failed}>
+      <div ref={stage} className="source-stage" data-asset-file={asset.id} hidden={failed}>
         <video ref={player} controls controlsList="nofullscreen" playsInline tabIndex={0} aria-label={asset.name}
           poster={thumbUrl(asset.thumbFile) ?? undefined} onPlaying={() => setBlocked(false)}
           onLoadedMetadata={e => {

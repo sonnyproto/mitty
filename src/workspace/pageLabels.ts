@@ -2,15 +2,17 @@ import { noteTitle, parentFolder } from "../memory";
 import { actPath, folderLabel, tabLabels } from "../storyTree";
 import type { Navigation } from "./useNavigation";
 
-export function pageLabels({ nav, activeEpisode, actTab, libraryTab }: Navigation) {
+export function pageLabels({ nav, single, activeEpisode, actTab, libraryTab }: Navigation) {
+  if (nav.kind === "ideas") return { breadcrumb: "Ideas", emptyHint: "" };
   if (nav.kind === "collection") return { breadcrumb: "", emptyHint: "" };
   if (nav.kind === "memory") {
     const parent = parentFolder(nav.path);
     const trail = parent ? parent.split("/") : [];
     return { breadcrumb: ["Memory", ...trail, noteTitle(nav.path)].join(" / "), emptyHint: "" };
   }
-  const epPrefix = "episodeId" in nav
+  const epPrefix = "episodeId" in nav && !single
     ? `${folderLabel("episode", nav.episodeId)} / ` : "";
+  if (nav.kind === "pool") return { breadcrumb: epPrefix + "Generation Pool", emptyHint: "Import images, video or audio." };
   if (nav.kind === "description") {
     const act = nav.act ? `${folderLabel("act", nav.act)} / ` : "";
     return { breadcrumb: `${epPrefix}${act}Description`, emptyHint: "" };
@@ -38,13 +40,13 @@ export function pageLabels({ nav, activeEpisode, actTab, libraryTab }: Navigatio
       breadcrumb: `${epPrefix}${actTitle} / ${tabLabels[actTab]}`,
       emptyHint:
         actTab === "selects"
-          ? `Open Generations in ${actTitle} and select the takes you want to keep.`
+          ? `Find favorites in the Generation Pool.`
           : `Drop generated takes into ${folder}generations/ or archive them from Unsorted.`,
     };
   }
   if (nav.kind === "cut") {
     return {
-      breadcrumb: `${epPrefix}Cut`,
+      breadcrumb: `${epPrefix}Timeline`,
       emptyHint: "",
     };
   }

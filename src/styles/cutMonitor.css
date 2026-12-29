@@ -93,14 +93,9 @@ body:has(.cut-layout.is-native)::before,
   margin-left: 6px;
 }
 
-.jl-hint {
-  font-size: 11px;
-  color: var(--on-surface-muted);
-  margin-right: 4px;
-}
-
 .cut-toast {
   font-size: 12px;
   font-weight: 500;
   color: #146c2e;
 }
+.cut-toast.is-problem { color: var(--warm-accent); }

@@ -22,6 +22,11 @@ export function preserveLayout(shots: StoryboardShot[]) {
     { ...shot, canvasX: 0, canvasY: i * ROW });
 }
 
+export function removeShot(shots: StoryboardShot[], index: number) {
+  const next = preserveLayout(shots).filter((_, i) => i !== index);
+  return { shots: next, selectedId: next[Math.min(index, next.length - 1)]?.id ?? null };
+}
+
 // Preserve the placement of existing strips once a shot has been positioned
 // by hand. Place a new strip below the insertion point, skipping occupied rows.
 export function insertShot(shots: StoryboardShot[], at: number, item: StoryboardShot) {
@@ -75,6 +80,8 @@ export function guidePath(from: Box, to: Box) {
   }
   const y1 = from.y + (dy > 0 ? from.height + 5 : -5);
   const y2 = to.y + (dy > 0 ? -8 : to.height + 8);
-  const x1 = from.x + 208, x2 = to.x + 208, mid = (y1 + y2) / 2;
+  // Left padding, the circled shot number gutter and half the picture width.
+  const center = 16 + 28 + 384 / 2;
+  const x1 = from.x + center, x2 = to.x + center, mid = (y1 + y2) / 2;
   return `M${x1} ${y1} C${x1} ${mid} ${x2} ${mid} ${x2} ${y2}`;
 }

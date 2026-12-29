@@ -19,10 +19,10 @@ export function homeState(error: string | null) {
 }
 
 export function workspaceCommands(
-  { projectRoot, structure, memory, storyboards, setStructure, isCurrent }: Project,
-  { nav, actTab, libraryTab, activeEpisode, activeEpisodeId, setActiveEpisodeId, entry, expanded,
+  { projectRoot, structure, assets, stats, memory, ideas, storyboards, setStructure, isCurrent }: Project,
+  { nav, reconcile, actTab, libraryTab, activeEpisode, activeEpisodeId, setActiveEpisodeId, entry, expanded,
     archiveTargetAct, setArchiveTargetAct, selectedId, setSelectedId, search, setSearch, camera, setCamera,
-    documentKey, libraryCanvasPath, section, libraryRef, transportRef, reflectRename, handleNavigate,
+    documentKey, libraryCanvasPath, section, ideaBoardId, libraryRef, transportRef, reflectRename, handleNavigate,
     openSection, handleExpand, actAtPlayhead }: Navigation,
   { canvasRef, scopedAssets, boardVoices }: Media,
   terminalRef: RefObject<TerminalControl>,
@@ -35,6 +35,8 @@ export function workspaceCommands(
       const terminal = terminalRef.current?.state();
       const board = nav.kind === "act" && actTab === "storyboard"
         ? storyboards.forAct(nav.episodeId, nav.act).snapshot() : null;
+      const ideasState = nav.kind === "ideas" ? ideas.snapshot() : null;
+      const activeBoard = ideasState?.boards.find(b => b.id === ideaBoardId) ?? ideasState?.boards[0];
       const video = canvasRef.current?.videoState() ?? transportRef.current?.videoState() ?? null;
       return {
         projectRoot, nav, episode: activeEpisode?.id,
@@ -48,10 +50,14 @@ export function workspaceCommands(
         actTab, target: archiveTargetAct, search, camera, selectedId, busy: editing(),
         assets: canvasRef.current ? scopedAssets.map(a => a.id) : [],
         voices: boardVoices.map(a => a.id),
-        preview: video?.asset ?? canvasRef.current?.current() ?? null,
+        preview: video?.asset ?? transportRef.current?.state().source?.id ?? canvasRef.current?.current() ?? null,
         video,
         library: libraryRef.current?.state() ?? null,
         memory: memory.summary(documentKey ?? libraryCanvasPath) ?? null,
+        ideas: ideasState ? {
+          revision: ideasState.revision, dirty: ideasState.dirty, conflict: ideasState.conflict, error: ideasState.error,
+          boardId: activeBoard?.id, boardCount: ideasState.boards.length, cardCount: activeBoard?.cards.length,
+        } : null,
         storyboard: board ? {
           revision: board.view?.revision ?? null, shotCount: board.view?.shots.length ?? 0,
           dirty: board.dirty, conflict: !!board.incoming, error: board.error,
@@ -65,12 +71,14 @@ export function workspaceCommands(
     if (cmd.type === "dismiss") return setErrorBanner(null);
     if (cmd.type === "prepare" || cmd.type === "refresh") {
       if (cmd.root !== projectRoot) throw new Error("active project changed");
-      if (cmd.type === "prepare" && cmd.writes && (memory.dirty || storyboards.dirty)) {
+      if (cmd.type === "prepare" && cmd.writes && (memory.dirty || storyboards.dirty || ideas.snapshot().dirty)) {
         throw new Error("busy: resolve unsaved document edits first");
       }
       if (cmd.type === "refresh") {
         if (cmd.structure) setStructure(cmd.structure);
         if (cmd.rename) reflectRename(cmd.rename);
+        // The clip on screen can be ungrouped or deleted from the terminal.
+        else if (cmd.structure) reconcile({ projectRoot, structure: cmd.structure, assets, stats });
         if (cmd.structure || cmd.rename) storyboards.refresh();
         if (cmd.memory || cmd.structure) return memory.refresh();
       }
@@ -94,12 +102,19 @@ export function workspaceCommands(
       }
       const ep = cmd.episode ? structure.episodes.find(e => e.id === cmd.episode) : activeEpisode;
       if (!ep) throw new Error("unknown episode");
-      if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown act");
+      if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown clip");
       handleExpand(ep.id, cmd.act ?? undefined, cmd.type === "expand");
       return;
     }
     if (cmd.type === "go") {
       if (cmd.scope && cmd.view !== "cut") throw new Error("--scope is only for the cut view");
+      if (cmd.view === "ideas") {
+        return ideas.refresh().then(() => {
+          if (!isCurrent()) throw new Error("active project changed");
+          flushSync(() => handleNavigate({ kind: "ideas" }));
+          return { kind: "ideas" };
+        });
+      }
       if (cmd.view === "memory" || cmd.view === "bible") {
         const path = cmd.view === "bible" ? "project.md" : cmd.name ?? ".";
         const owner = profileOwner(path);
@@ -139,27 +154,29 @@ export function workspaceCommands(
         if (!name || !folders.includes(name)) throw new Error("unknown " + view);
         if (cmd.tab === "voices") throw new Error("voices are only available for characters");
         target = { kind: view, name };
+      } else if (view === "pool") {
+        target = { kind: "pool", episodeId: ep.id };
       } else if (view === "generations") {
         target = { kind: "generations" };
       } else if (view === "description") {
-        if (name || cmd.tab) throw new Error("use -e EP and optionally -a ACT for a description");
+        if (name || cmd.tab) throw new Error("use -e EP and optionally -c CLIP for a description");
         target = { kind: "description", episodeId: ep.id, act: cmd.act ?? undefined };
       } else if (view === "cut") {
         const scope = cmd.scope ?? (cmd.act ? "act" : "original");
         if (scope === "act") {
           const act = cmd.act ?? name ?? actAtPlayhead(ep);
-          if (!ep.acts.includes(act)) throw new Error("unknown act");
+          if (!ep.acts.includes(act)) throw new Error("unknown clip");
           target = { kind: "cut", episodeId: ep.id, scope, act };
         } else {
-          if (cmd.act) throw new Error("only the act scope accepts --act");
+          if (cmd.act) throw new Error("only a single clip accepts --clip");
           target = { kind: "cut", episodeId: ep.id, scope };
         }
       } else {
         const act = cmd.act ?? name ?? (nav.kind === "act" && nav.episodeId === ep.id ? nav.act : ep.acts[0]);
-        if (!ep.acts.includes(act)) throw new Error("unknown act");
+        if (!ep.acts.includes(act)) throw new Error("unknown clip");
         target = { kind: "act", episodeId: ep.id, act };
       }
-      if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown act");
+      if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown clip");
       if (!("episodeId" in target)) setActiveEpisodeId(ep.id);
       if (cmd.act) setArchiveTargetAct(cmd.act);
       handleNavigate(target, view === "draft" || view === "storyboard" || view === "selects" ? view : undefined, cmd.tab ?? "all");
@@ -171,7 +188,7 @@ export function workspaceCommands(
     }
     if (cmd.type === "target") {
       const ep = cmd.episode ? structure.episodes.find(e => e.id === cmd.episode) : activeEpisode;
-      if (!ep?.acts.includes(cmd.name)) throw new Error("unknown archive act");
+      if (!ep?.acts.includes(cmd.name)) throw new Error("unknown archive clip");
       if (ep.id !== activeEpisodeId && nav.kind !== "generations") {
         throw new Error("open Unsorted with 'ui go generations' before changing the target episode");
       }
@@ -183,6 +200,7 @@ export function workspaceCommands(
       if (!transportRef.current) throw new Error("navigate to cut first");
       return transportRef.current.change(cmd);
     }
+    if (nav.kind === "ideas" && cmd.type === "search") return setSearch(cmd.query);
     if (!canvasRef.current) throw new Error("navigate to a canvas first");
     if (cmd.type === "search") return setSearch(cmd.query);
     if (cmd.type === "camera") {
@@ -201,7 +219,7 @@ export function workspaceCommands(
       const matched = scopedAssets.find(matches);
       if (!matched) throw new Error("asset outside this view; navigate or clear the filter");
       setSelectedId(matched.id);
-      const inset = entry ? LIBRARY_TAB_INSET : 0;
+      const inset = entry || nav.kind === "pool" ? LIBRARY_TAB_INSET : 0;
       setCamera(c => ({ ...c, x: 32 - matched.canvasX * c.zoom, y: inset + 40 - matched.canvasY * c.zoom }));
       if (cmd.type === "preview") {
         return canvasRef.current.preview(matched);

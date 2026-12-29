@@ -84,6 +84,11 @@
   font-size: 12px;
 }
 
+.tree-project .tree-episode-page, .tree-project > .tree-add-act, .tree-project > .tree-cut { padding-left: 11px; }
+.tree-ungroup { color: var(--on-surface-muted); }
+.tree-grouping { display: flex; gap: 6px; padding: 6px 4px; }
+.tree-grouping .tb-btn-ink { flex: 1; justify-content: center; }
+
 .tree-form {
   padding: 2px 4px;
 }

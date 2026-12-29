@@ -235,7 +235,6 @@ impl ProjectRuntime {
         let guard = self.edit_lock()?;
         let ep = self.resolve_episode(episode_id, None)?;
         let act = project::act(&ep, act_id)?;
-        let act_dir = project::act_dir(&ep, act);
         let board = Storyboard::read(&self.root, &ep, act)?;
         let revision = board.revision();
         project::check_expected(&revision, expected)?;
@@ -251,7 +250,7 @@ impl ProjectRuntime {
         }
         .as_deref()
         .ok_or("This storyboard frame has no image.")?;
-        let source = checked_image(self, &act_dir, rel)?;
+        let source = checked_image(self, &ep, rel)?;
         let mut file = File::open(&source).map_err(|e| e.to_string())?;
         drop(guard);
 
@@ -270,7 +269,7 @@ impl ProjectRuntime {
             &Storyboard::read(&self.root, &ep, act)?.revision(),
             Some(&revision),
         )?;
-        let current = checked_image(self, &act_dir, rel)?;
+        let current = checked_image(self, &ep, rel)?;
         let mut file = File::open(current).map_err(|e| e.to_string())?;
         if fingerprint(&mut file)? != original {
             return Err("revision conflict: the source image changed during preparation".into());

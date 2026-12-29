@@ -1,20 +1,25 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, ImagePlus, Play, Plus, Trash2, X } from "lucide-react";
-import { actPath, folderLabel } from "../storyTree";
+import type { PoolRow } from "../pool";
+import { folderLabel } from "../storyTree";
+import { useEditing } from "../control";
+import type { StoryboardSession } from "../workspace/storyboardSession";
+import { usePageHistory } from "../workspace/pageHistory";
 import { FramePicker, useBoardDialog } from "../storyboard/Frames";
 import { Preview } from "../storyboard/Preview";
-import { insertShot, preserveLayout } from "../storyboard/geometry";
+import { removeShotShortcut } from "../storyboard/shortcuts";
+import { insertShot, preserveLayout, removeShot } from "../storyboard/geometry";
 import { DirectorCanvas } from "../storyboard/DirectorCanvas";
 import { moveShot, newShot, sequence, shotLabel, timecode } from "../storyboard/sequence";
 import type { Asset, EpisodeInfo, StoryboardFrame, StoryboardShot } from "../types";
 
 interface Props {
   episode: EpisodeInfo;
-  act: string;
+  session: StoryboardSession;
   assets: Asset[];
+  poolRows: Map<string, PoolRow>;
   shots: StoryboardShot[];
-  onChange: (shots: StoryboardShot[]) => void;
   saving?: boolean;
   error?: string | null;
 }
@@ -38,23 +43,17 @@ function Details({ shot, label, change, close }: {
       <button className="tb-btn tb-icon" aria-label="Close shot details" onClick={close}><X size={18} /></button>
     </header>
     <div className="board-fields">
-      <label>Scene<input value={shot.scene ?? ""} placeholder="Scene heading"
-        onChange={e => change({ scene: e.target.value })} /></label>
-      <div className="board-name">
-        <label>Title<input value={shot.title} placeholder="Shot title"
-          onChange={e => change({ title: e.target.value })} /></label>
-        <label>Duration (s)
-          <input type="number" min="0.001" max="4294967.295" step="0.001" value={draft ?? shot.durationMs / 1000}
-            onChange={e => {
-              const el = e.target;
-              setDraft(el.value);
-              const next = Math.round(el.valueAsNumber * 1000);
-              if (el.value && el.validity.valid && next !== shot.durationMs) change({ durationMs: next });
-            }}
-            onBlur={() => setDraft(null)}
-            onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-        </label>
-      </div>
+      <label>Duration (s)
+        <input type="number" min="0.001" max="4294967.295" step="0.001" value={draft ?? shot.durationMs / 1000}
+          onChange={e => {
+            const el = e.target;
+            setDraft(el.value);
+            const next = Math.round(el.valueAsNumber * 1000);
+            if (el.value && el.validity.valid && next !== shot.durationMs) change({ durationMs: next });
+          }}
+          onBlur={() => setDraft(null)}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+      </label>
       {fields.map(([field, name, placeholder]) =>
         <label key={field}>{name}
           <textarea rows={field === "action" ? 3 : 2} value={shot[field] ?? ""} placeholder={placeholder}
@@ -65,8 +64,12 @@ function Details({ shot, label, change, close }: {
   </dialog>;
 }
 
-export function Storyboard({ episode, act, assets, shots, onChange, saving, error }: Props) {
-  const [selectedId, select] = useState<string | null>(null);
+export function Storyboard({ episode, session, assets, poolRows, shots, saving, error }: Props) {
+  const { actId: act, selectedId, select, edit: onChange, patch: change } = session;
+  const board = useRef<HTMLElement>(null);
+  const [gesture, setGesture] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  useEditing(confirming);
   const [picker, setPicker] = useState<{ id?: string; frame: StoryboardFrame } | null>(null);
   const [details, setDetails] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
@@ -76,47 +79,74 @@ export function Storyboard({ episode, act, assets, shots, onChange, saving, erro
     .map(asset => [asset.relPath, asset])), [assets]);
   const index = Math.max(0, shots.findIndex(shot => shot.id === selectedId));
   const shot = shots[index];
-  const label = shotLabel(index);
+  const label = shot ? shotLabel(timing.numbers[index]) : "First shot";
   const current = useRef<StoryboardShot[] | null>(shots);
   useLayoutEffect(() => {
     current.current = shots;
     return () => { current.current = null; };
   }, [shots]);
 
-  function change(at: number, patch: Partial<StoryboardShot>) {
-    const next = shots.slice();
-    next[at] = { ...shots[at], ...patch };
-    onChange(next);
-  }
+  useLayoutEffect(() => {
+    if (!gesture) return;
+    const finish = () => setGesture(false);
+    window.addEventListener("pointerup", finish, true);
+    window.addEventListener("pointercancel", finish, true);
+    window.addEventListener("blur", finish);
+    return () => {
+      window.removeEventListener("pointerup", finish, true);
+      window.removeEventListener("pointercancel", finish, true);
+      window.removeEventListener("blur", finish);
+    };
+  }, [gesture]);
+  const blocked = !!(gesture || confirming || picker || details || preview);
+  usePageHistory({
+    canUndo: !blocked && session.canUndo, canRedo: !blocked && session.canRedo,
+    undo: session.undo, redo: session.redo,
+  });
+  useEffect(() => {
+    if (blocked || !shot) return;
+    function key(event: KeyboardEvent) {
+      if (!removeShotShortcut(event, board.current)) return;
+      event.preventDefault();
+      void remove();
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+
   function add(at: number, imagePath: string | null = null) {
     const item = newShot(imagePath);
     const next = insertShot(shots, at, item);
-    select(item.id);
-    onChange(next);
+    onChange(next, item.id);
   }
   function move(to: number) {
     if (!shots[to] || index === to) return;
     const next = moveShot(preserveLayout(shots), index, to);
-    select(shot.id);
-    onChange(next);
+    onChange(next, shot.id);
   }
-  async function remove() {
+  async function remove(id = shot?.id) {
+    const at = shots.findIndex(item => item.id === id);
+    if (blocked || at < 0) return;
+    const target = shots[at];
+    if (target.id !== selectedId) select(target.id);
+    setConfirming(true);
     setDialogError("");
-    const name = shot.title ? label + " · " + shot.title : label;
+    const name = shotLabel(timing.numbers[at]);
     try {
       const ok = await confirm(
-        `Remove “${name}” from the storyboard for ${folderLabel("act", act)}? Its notes, marks and timing will be removed. Media files and the cut will stay unchanged.`,
-        { title: "Remove shot", kind: "warning", okLabel: "Remove shot", cancelLabel: "Cancel" });
+        `Delete “${name}” from the storyboard for ${folderLabel("act", act)}? Undo restores the shot, including its notes, marks and timing. Media files and the cut stay unchanged.`,
+        { title: "Delete shot", kind: "warning", okLabel: "Delete shot", cancelLabel: "Cancel" });
       if (!ok || current.current !== shots) return;
-      const next = preserveLayout(shots).filter(item => item.id !== shot.id);
-      select(next[Math.min(index, next.length - 1)]?.id ?? null);
-      onChange(next);
+      const next = removeShot(shots, at);
+      onChange(next.shots, next.selectedId);
     } catch (err) {
       setDialogError(String(err));
+    } finally {
+      setConfirming(false);
     }
   }
   function pick(id: string, frame: StoryboardFrame) {
-    select(id);
+    select(id, frame);
     setPicker({ id, frame });
   }
   const source = picker?.frame === "end" ? shot?.endImagePath : shot?.imagePath;
@@ -134,7 +164,13 @@ export function Storyboard({ episode, act, assets, shots, onChange, saving, erro
     else if (source !== path) change(index, { [frame === "start" ? "imagePath" : "endImagePath"]: path, marks });
   }
 
-  return <section className="storyboard" aria-label="Storyboard">
+  return <section ref={board} className="storyboard" aria-label="Storyboard" onBlurCapture={session.endTyping}
+    onPointerDownCapture={event => {
+      const target = event.target as Element;
+      if (event.button !== 2 && target.closest(".director-stage") && !target.closest("button,input,textarea")) {
+        setGesture(true);
+      }
+    }} onLostPointerCapture={() => setGesture(false)}>
     <header className="board-header">
       <h2>Storyboard</h2>
       <span className="board-count">{shots.length} {shots.length === 1 ? "shot" : "shots"}</span>
@@ -149,19 +185,20 @@ export function Storyboard({ episode, act, assets, shots, onChange, saving, erro
       </>}
     </header>
     {dialogError && <p role="alert">{dialogError}</p>}
-    {shot ? <DirectorCanvas episode={episode} act={act} shots={shots} starts={timing.starts} selected={index}
-      images={images} select={select} pick={pick} change={change} onChange={onChange} details={setDetails}>
+    {shot ? <DirectorCanvas episode={episode} act={act} shots={shots} timing={timing} selected={index}
+      images={images} select={select} frame={session.frame} revealId={session.revealId}
+      pick={pick} change={change} onChange={onChange} details={setDetails} remove={remove}>
       <button aria-label="Move earlier" title="Move earlier in playback order" disabled={!index}
         onClick={() => move(index - 1)}><ArrowLeft size={15} /></button>
       <button aria-label="Move later" title="Move later in playback order" disabled={index === shots.length - 1}
         onClick={() => move(index + 1)}><ArrowRight size={15} /></button>
       <button aria-label="Insert after" title="Insert shot after this one" onClick={() => add(index + 1)}>
         <Plus size={16} /><span>Insert after</span></button>
-      <button aria-label="Remove shot" title="Remove shot" aria-haspopup="dialog"
+      <button aria-label="Delete shot" title="Delete shot (Delete or Backspace)" aria-haspopup="dialog"
         onClick={() => void remove()}><Trash2 size={15} /></button>
     </DirectorCanvas> : <div className="storyboard-empty">
       <div className="board-sketch" aria-hidden="true">
-        {[0, 1, 2].map(i => <span key={i}>{shotLabel(i)}</span>)}
+        {[1, 2, 3].map(i => <span key={i}><b className="shot-number">{i}</b></span>)}
       </div>
       <h3>Plan the first shot</h3>
       <p>Place frames on the canvas, sketch camera moves and play through the sequence.</p>
@@ -172,7 +209,7 @@ export function Storyboard({ episode, act, assets, shots, onChange, saving, erro
       </div>
     </div>}
     {picker && (picker.id ? picker.id === shot?.id : !shot) &&
-      <FramePicker assets={assets} actRoot={actPath(episode, act)} current={source ?? null}
+      <FramePicker assets={assets} episode={episode} poolRows={poolRows} current={source ?? null}
         label={label + (picker.frame === "end" ? " · End frame" : "")}
         close={() => setPicker(null)} choose={path => void choose(path).catch(err => setDialogError(String(err)))} />}
     {details && shot?.id === details && <Details key={details} shot={shot} label={label}

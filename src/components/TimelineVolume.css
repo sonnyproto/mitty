@@ -1,0 +1,34 @@
+/* The same box as the waveform, a little inside it. */
+.tl-volume {
+  position: absolute;
+  inset: calc(var(--strip) + 4px) 0 4px;
+  z-index: 2;
+  pointer-events: none;
+}
+.tl-volume-line {
+  position: absolute;
+  inset-inline: min(8px, 20%);
+  height: 11px;
+  transform: translateY(50%);
+  cursor: ns-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+.tl-volume-line[data-fixed="true"] { pointer-events: none; }
+.tl-volume-line::before {
+  content: "";
+  position: absolute;
+  inset: 4.5px calc(-1 * min(8px, 20%));
+  border-radius: 2px;
+  background: #1f2937;
+  box-shadow: 0 0 0 1px #ffffffd9;
+  opacity: 0.55;
+}
+.tl-volume-line[data-changed="true"]::before { background: var(--primary); opacity: 0.9; }
+.tl-volume-line:hover::before, .tl-clip.is-selected .tl-volume-line::before { opacity: 1; }
+.tl-volume-line:hover::before { inset-block: 4px; background: var(--primary); }
+.tl-volume-line[data-muted="true"]::before {
+  background: repeating-linear-gradient(90deg, #6b7280 0 6px, transparent 6px 10px);
+  box-shadow: none;
+}
+.tl-clip-level { flex: none; display: inline-flex; font: 600 10px var(--font-mono); }

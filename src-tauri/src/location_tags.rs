@@ -74,7 +74,10 @@ fn load(path: &Path) -> Result<Tags, String> {
     }
 }
 
-fn identities(root: &Path, episodes: &[EpisodeInfo]) -> Result<HashMap<String, String>, String> {
+pub(crate) fn identities(
+    root: &Path,
+    episodes: &[EpisodeInfo],
+) -> Result<HashMap<String, String>, String> {
     let mut ids = HashMap::new();
     let mut unique = HashSet::new();
     for ep in episodes {
@@ -87,6 +90,29 @@ fn identities(root: &Path, episodes: &[EpisodeInfo]) -> Result<HashMap<String, S
         }
     }
     Ok(ids)
+}
+
+/// Shared by location links and permanent generation numbers. The marker
+/// moves with acts/ when an implicit episode gains a folder.
+pub(crate) fn ensure_identity(
+    root: &Path,
+    ep: &EpisodeInfo,
+    ids: &mut HashMap<String, String>,
+) -> Result<String, String> {
+    if let Some(id) = ids.get(&ep.id) {
+        return Ok(id.clone());
+    }
+    let file = marker(root, ep)?;
+    let dir = file.parent().ok_or("Missing acts directory")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let id = Uuid::new_v4().to_string();
+    // Never replace an identity added by an external edit.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    writeln!(tmp, "{id}").map_err(|e| e.to_string())?;
+    tmp.persist_noclobber(file).map_err(|e| e.to_string())?;
+    ids.insert(ep.id.clone(), id.clone());
+    Ok(id)
 }
 
 fn resolve(tags: &Tags, ids: &HashMap<String, String>) -> Vec<String> {
@@ -125,20 +151,8 @@ impl ProjectRuntime {
             if current != change.episodes {
                 tags.episodes.clear();
                 for ep in requested {
-                    if !ids.contains_key(&ep.id) {
-                        let file = marker(&self.root, &ep)?;
-                        let dir = file.parent().ok_or("Missing acts directory")?;
-                        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                        let id = Uuid::new_v4().to_string();
-                        // Never replace an identity added by an external edit.
-                        let mut tmp =
-                            tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-                        use std::io::Write;
-                        writeln!(tmp, "{id}").map_err(|e| e.to_string())?;
-                        tmp.persist_noclobber(file).map_err(|e| e.to_string())?;
-                        ids.insert(ep.id.clone(), id);
-                    }
-                    tags.episodes.push(ids[&ep.id].clone());
+                    tags.episodes
+                        .push(ensure_identity(&self.root, &ep, &mut ids)?);
                 }
                 let json = serde_json::to_string_pretty(&tags).map_err(|e| e.to_string())?;
                 manifest::atomic_write(&path, format!("{json}\n").as_bytes())?;

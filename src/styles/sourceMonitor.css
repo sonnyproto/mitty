@@ -1,0 +1,135 @@
+/* A small player over the cut monitor. Keep it opaque: on macOS the frame is
+   a window onto the native picture underneath. */
+.source-monitor {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  container: source / inline-size;
+  color: #e8edf5;
+  background: #0d1017;
+  cursor: default;
+}
+.source-monitor > header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 7px 16px 10px;
+  background: linear-gradient(#0a0d14c9, transparent);
+  pointer-events: none;
+}
+.source-monitor > header strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 550;
+}
+.source-tag {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: white;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.source-monitor button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.source-monitor button:hover:enabled { background: #ffffff2b; }
+.source-monitor button:disabled { opacity: 0.4; cursor: default; }
+.source-monitor :focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
+.source-picture {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: black;
+}
+.source-picture > video { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.source-frame { position: relative; height: 100%; aspect-ratio: 16 / 9; overflow: hidden; }
+.source-voice { padding: 34px 26px 14px; background: #10151f; color: #7f8ba0; }
+.source-wave { display: flex; align-items: center; gap: 2px; width: 100%; height: min(100%, 150px); }
+.source-wave span { flex: 1; min-width: 1px; border-radius: 2px; background: #465166; }
+.source-wave span[data-played="true"] { background: #6dd58c; }
+.source-message { margin: auto; padding: 16px 24px; font-size: 12.5px; line-height: 1.5; text-align: center; }
+.source-picture > .source-message { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; background: #0d1017e0; }
+.source-problem { position: absolute; inset: auto 10px 8px; margin: 0; font-size: 11.5px; text-align: center; color: #ffcf9a; }
+.source-bar {
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 6px;
+}
+.source-seek { flex: 1; min-width: 0; margin: 0; cursor: pointer; accent-color: #8ab4f8; }
+.source-bar .timecode { margin: 0; font-size: 11px; color: #aeb8c9; white-space: nowrap; }
+.source-monitor > .source-captions { position: absolute; right: 8px; bottom: 40px; z-index: 2; background: #171920b0; }
+.source-captions[aria-pressed="true"] { color: #b2d3ff; }
+@container source (max-width: 300px) {
+  .source-bar .timecode, .source-tag { display: none; }
+}
+
+/* Dragging a row of the source bin onto the timeline. */
+body[data-source-drag] { user-select: none; -webkit-user-select: none; }
+body[data-source-drag] * { cursor: grabbing !important; }
+.source-ghost {
+  position: fixed;
+  left: 14px;
+  top: 12px;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 240px;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: white;
+  font: 550 12px var(--font-sans);
+  box-shadow: 0 6px 20px #0000003d;
+  pointer-events: none;
+}
+.source-ghost span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-ghost small { flex-shrink: 0; font: 11px var(--font-mono); opacity: 0.85; }
+.source-ghost[data-over="false"] { opacity: 0.72; }
+.tl-drop {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  z-index: 4;
+  min-width: 2px;
+  border: 2px dashed var(--primary);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+  pointer-events: none;
+}
+/* Dragging over empty track picks every clip the box touches. */
+.tl-box {
+  position: absolute;
+  z-index: 11;
+  border: 1.5px solid var(--primary);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  pointer-events: none;
+}
+.tl-canvas:has(.tl-box) { user-select: none; -webkit-user-select: none; }

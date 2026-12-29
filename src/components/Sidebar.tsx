@@ -2,17 +2,20 @@ import { MemoryTree } from "./MemoryTree";
 import type { ProjectMemory } from "../memory";
 import { EpisodeTree, type EpisodeTreeProps } from "./EpisodeTree";
 import { EpisodeSwitcher } from "./EpisodeSwitcher";
-import { useEffect, useMemo, useState, type Ref } from "react";
+import { useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
 import { Sparkles, ArrowLeft, RefreshCw } from "lucide-react";
 import { libraryCounts, type LibraryControl } from "../library";
+import type { ClipTree } from "../clipOutline";
 import { LibraryBrowser } from "./LibraryBrowser";
 import type { BucketKind, EpisodeInfo, ProjectSection, ProjectStructure } from "../types";
 
-interface SidebarProps extends Omit<EpisodeTreeProps, "episode" | "episodes" | "onCreateBucket" | "onRenameBucket"> {
+interface SidebarProps extends Omit<EpisodeTreeProps, "episode" | "episodes" | "clips" | "onCreateBucket" | "onRenameBucket"> {
   activeEpisode: EpisodeInfo | null;
+  clips: ClipTree | null;
   onSwitchEpisode: (episode: EpisodeInfo) => void;
   projectRoot: string;
   section: ProjectSection | null;
+  ideasSidebar?: ReactNode;
   libraryRef: Ref<LibraryControl>;
   memory: ProjectMemory;
   onMemoryRename: (oldPath: string, newPath: string) => void;
@@ -32,10 +35,14 @@ export function Sidebar({
   activeEpisode,
   onSwitchEpisode,
   section,
+  ideasSidebar,
   libraryRef,
   memory,
   onMemoryRename,
   structure,
+  clips,
+  onGroup,
+  onUngroup,
   assets,
   actTab,
   expanded,
@@ -52,9 +59,9 @@ export function Sidebar({
 }: SidebarProps) {
   const { counts, unsorted: unarchivedGenCount } = useMemo(() => libraryCounts(assets), [assets]);
   // Shared items leave the current directory in place.
-  const [lastSection, setLastSection] = useState<ProjectSection>("episode");
-  useEffect(() => { if (section) setLastSection(section); }, [section]);
-  const directory = section ?? lastSection;
+  const [lastSection, setLastSection] = useState<Exclude<ProjectSection, "ideas">>("episode");
+  useEffect(() => { if (section && section !== "ideas") setLastSection(section); }, [section]);
+  const directory = section && section !== "ideas" ? section : lastSection;
   const folderName =
     projectRoot.split(/[/\\]/).filter(Boolean).pop() ?? projectRoot;
 
@@ -80,12 +87,15 @@ export function Sidebar({
           episodes={structure.episodes} choose={onSwitchEpisode} create={name => onCreateBucket("episode", name)} />
       </div>
 
-      <LibraryBrowser projectRoot={projectRoot} control={libraryRef} structure={structure} counts={counts} nav={nav}
+      {section === "ideas" ? ideasSidebar : <LibraryBrowser projectRoot={projectRoot} control={libraryRef} structure={structure} counts={counts} nav={nav}
         section={directory}
         episodes={directory === "episode" && <>
-          {activeEpisode && <EpisodeTree key={activeEpisode.id}
+          {activeEpisode && clips && <EpisodeTree key={activeEpisode.id}
             episode={activeEpisode}
             episodes={structure.episodes}
+            clips={clips}
+            onGroup={onGroup}
+            onUngroup={onUngroup}
             assets={assets}
             nav={nav}
             actTab={actTab}
@@ -121,7 +131,7 @@ export function Sidebar({
             <span className="sb-count">{unarchivedGenCount}</span>
           </button>
         )}
-      </LibraryBrowser>
+      </LibraryBrowser>}
     </aside>
   );
 }

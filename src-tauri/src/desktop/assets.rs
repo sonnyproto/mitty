@@ -1,8 +1,9 @@
 use super::AppState;
 use crate::{
     edit, manifest, media,
-    models::{self, Asset, ProjectSnapshot},
+    models::{self, Asset, AssetTags, ProjectSnapshot},
     project,
+    worker::pool::{PoolPatch, PoolRow},
 };
 use std::path::PathBuf;
 use tauri::State;
@@ -42,6 +43,18 @@ pub(crate) fn set_reference_rejected(
 }
 
 #[tauri::command]
+pub(crate) fn set_asset_tags(
+    id: String,
+    tags: AssetTags,
+    expected_tags: AssetTags,
+    state: State<'_, AppState>,
+) -> Result<Asset, String> {
+    let rt = state.active()?;
+    let _guard = rt.edit_lock()?;
+    rt.set_asset_tags(&id, tags, &expected_tags)
+}
+
+#[tauri::command]
 pub(crate) async fn layer_image(
     rel_path: String,
     state: State<'_, AppState>,
@@ -65,14 +78,48 @@ pub(crate) async fn layer_image(
 }
 
 #[tauri::command]
+pub(crate) async fn asset_shots(
+    id: String,
+    mtime_ms: i64,
+    size_bytes: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::media::Shots, String> {
+    state.active()?.shots(&id, mtime_ms, size_bytes).await
+}
+
+/// Raw bytes, kept out of cut snapshots. See `media::extract_levels`.
+#[tauri::command]
+pub(crate) async fn waveform_levels(
+    id: String,
+    mtime_ms: i64,
+    size_bytes: u64,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let rt = state.active()?;
+    rt.waveform_levels(&id, mtime_ms, size_bytes)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
 pub(crate) fn save_asset_srt(
     id: String,
     srt_content: String,
     auto: Option<bool>,
+    expected: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Asset, String> {
     let rt = state.active()?;
     let _guard = rt.edit_lock()?;
+    if let Some(expected) = expected {
+        let asset = rt.db.get_asset(&id)?.ok_or("asset not found")?;
+        let file = project::inside(&rt.root, &asset.rel_path)?;
+        if manifest::load_sidecar_srt(&file).unwrap_or_default() != expected {
+            return Err(
+                "Subtitles changed on disk. Refresh the project before editing them.".into(),
+            );
+        }
+    }
     let content = if auto.unwrap_or(false) {
         let assets = rt.db.list_assets(None, false)?;
         edit::auto_srt(&srt_content, project::find_asset(&assets, &id)?.duration_ms)
@@ -80,6 +127,39 @@ pub(crate) fn save_asset_srt(
         srt_content
     };
     rt.save_asset_srt(&id, &content)
+}
+
+#[tauri::command]
+pub(crate) fn pool_list(
+    episode_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PoolRow>, String> {
+    state.active()?.pool(Some(&episode_id), None)
+}
+
+#[tauri::command]
+pub(crate) fn pool_edit(
+    episode_id: String,
+    asset_id: String,
+    patch: PoolPatch,
+    state: State<'_, AppState>,
+) -> Result<Vec<PoolRow>, String> {
+    state
+        .active()?
+        .pool(Some(&episode_id), Some((&asset_id, patch)))
+}
+
+#[tauri::command]
+pub(crate) fn archive_asset_to_pool(
+    id: String,
+    episode_id: String,
+    implicit_root: bool,
+    state: State<'_, AppState>,
+) -> Result<ProjectSnapshot, String> {
+    let rt = state.active()?;
+    let _guard = rt.edit_lock()?;
+    rt.archive_to_pool(&id, &episode_id, implicit_root)?;
+    rt.snapshot()
 }
 
 #[tauri::command]

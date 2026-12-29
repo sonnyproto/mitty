@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, CircleAlert, ContactRound, Maximize2 } from "lucide-react";
 import { noteTitle, type NoteSession, type ProjectMemory } from "../memory";
 import { useEditing } from "../control";
+import { useDocumentHistory } from "../workspace/useDocumentHistory";
 import { profileOwner } from "../library";
 import { descriptionOwner, descriptionTitle } from "../storyTree";
 import { profileFields, ProfileFields } from "./ProfileFields";
@@ -19,6 +20,7 @@ export function MemoryView({ memory, session, onExpand }: {
     return () => { void memory.release(session); };
   }, [memory, session]);
 
+  const editor = useDocumentHistory(text, value => session.edit(value), !!onExpand);
   const [markdown, setMarkdown] = useState(false);
   const owner = profileOwner(session.path);
   const story = descriptionOwner(session.path);
@@ -26,8 +28,8 @@ export function MemoryView({ memory, session, onExpand }: {
   const form = owner && doc ? profileFields(text, owner.kind) : null;
   const title = story ? descriptionTitle(story.act) : noteTitle(session.path);
   const placeholder = !story ? "Write a note…" : story.act
-    ? "In a few sentences, describe what happens, who is involved and why this act matters."
-    : "Summarize the episode in a few sentences. What changes from the opening to the end?";
+    ? "In a few sentences, describe what happens, who is involved and why this clip matters."
+    : "Summarize the story in a few sentences. What changes from the opening to the end?";
   const heading = form?.header.trim().replace(/^# /, "");
   const subtitle = heading?.startsWith(title + " · ") ? heading.slice(title.length + 3) : heading;
   const fullPath = doc?.source ?? (story ? title : doc?.legacy || owner ? session.path : "memory/" + session.path);
@@ -35,7 +37,7 @@ export function MemoryView({ memory, session, onExpand }: {
     : session.dirty ? "Saving…" : doc.exists ? "Synced" : story ? "New description" : owner ? "New profile" : "Not found";
   return (
     <div className="draft-page memory-page">
-      <div className="draft-sheet"
+      <div className="draft-sheet" ref={editor.sheet}
         onBlur={() => { if (!error) void session.flush(); }}
         onKeyDown={e => {
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -91,13 +93,13 @@ export function MemoryView({ memory, session, onExpand }: {
             <button type="button" className="tb-btn tb-btn-ink" onClick={() => session.resolve(true)}>Save my version</button>
           </div>
         </div>}
-        {form && !markdown ? <ProfileFields form={form} onEdit={value => session.edit(value)} /> :
+        {form && !markdown ? <ProfileFields form={form} onEdit={editor.edit} /> :
         doc && (doc.exists || !projectNote || session.dirty) && <textarea
           aria-label={title}
-          className="draft-editor"
+          className="draft-editor" data-history-field="markdown"
           placeholder={placeholder}
           value={text}
-          onChange={e => session.edit(e.target.value)}
+          onChange={event => editor.edit(event.target.value, event)}
         />}
       </div>
     </div>

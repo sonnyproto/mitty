@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>AI native creative engine for AI filmmakers</strong><br>
-  Write scripts, storyboard scenes, compare takes, and cut episodes in one project folder.
+  Write scripts, storyboard scenes, compare takes, and cut clips into films in one project folder.
 </p>
 
 <p align="center">
@@ -38,11 +38,11 @@ Arrange frames on the **Storyboard** canvas, draw motion paths, and write camera
 
 ### Compare takes
 
-Import footage from a camera or video generator. Hover for a silent preview and collect your picks in **Selects**. Share character artwork, voices, and location references across episodes.
+Collect footage in the **Generation Pool**. Give each take a title, stack versions and reuse a favorite across clips. Share character artwork, voices, and location references across episodes.
 
 ### Edit picture, sound, and subtitles
 
-In **Act cut**, trim picture and dialogue independently, layer a voiceover on the second audio track, and time subtitles against the waveform. Preview each line over the original footage as you edit.
+On a clip’s **Timeline**, trim picture and dialogue independently, layer a voiceover on the second audio track, and time subtitles against the waveform. Preview each line over the original footage as you edit.
 
 [![Arnold Buckley delivers a televised address in Age of Cats. Mitty’s Act cut shows the subtitled preview above the caption, video, and audio tracks.](docs/images/mitty-act-cut.png)](docs/images/mitty-act-cut.png)
 
@@ -50,7 +50,7 @@ In **Act cut**, trim picture and dialogue independently, layer a voiceover on th
 
 ### Assemble and export
 
-Arrange acts in **Episode cut** and render a 1080p MP4 at 24 fps locally. Burn subtitles into the picture or export them as a separate SRT file.
+Export any clip as a 1080p MP4 at 24 fps, rendered locally. Burn subtitles into the picture or export them as a separate SRT file.
 
 ## Quick start
 
@@ -66,43 +66,44 @@ pnpm tauri dev
 ### Make your first cut
 
 1. Click **New Project**, enter a name and location, then click **Create**.
-2. Under **Episode 01 → Act 01**, open **Generations**, click **Import** and choose a video.
-3. Click **Select** on the take. Open **Selects** and click **+** to add it to the timeline.
-4. Open **Act cut** and press <kbd>Space</kbd> to preview. Open **Episode cut** and choose **Export episode** to save the MP4.
+2. Open **Generation Pool**, click **Import** and choose a video.
+3. Choose **Clip 01** under **Add to**, then click **+** on the take to append it to the timeline.
+4. Open **Timeline** under **Clip 01** and press <kbd>Space</kbd> to preview. Choose **Export clip** to save the MP4.
 
 [Desktop guide](docs/Desktop.md) · [Keyboard shortcuts](docs/Desktop.md#keyboard-shortcuts) · [Project folder layout](docs/Desktop.md#project-folder-layout)
 
-## Assemble an episode
+## Group clips into a film
 
-Click the project name to switch episodes. Each **Act cut** appears as one block in **Episode cut**. Drag a block to reorder the acts or double-click it to edit the picture, audio and subtitles.
+Every shot, scene and finished film is a clip. Choose **Group clips** to play several as one, then drag the group as a single block, put it inside a longer clip or export it on its own. Double-click a block to edit the clip inside. The change shows up everywhere it plays.
 
-Keep character profiles beside their artwork and voices. Tag a shared location with every episode that uses it. Style captions on **S1** and export a clean MP4, an MP4 with subtitles or a separate SRT.
+Keep character profiles beside their artwork and voices. Style captions on **S1** and export a clean MP4, an MP4 with subtitles or a separate SRT.
 
 ### Edit from the command line
 
-The desktop app and CLI share a Rust engine. With the project open, commands reach the running editor. With it closed, you can still import media, change a cut, and render an episode.
+The desktop app and CLI share a Rust engine. With the project open, commands reach the running editor. With it closed, you can still import media, change a timeline, and render a clip.
 
-Run `pnpm cli:install` in the repository and add `~/.local/bin` to your `PATH`. Try this example in a folder containing a video named `take.mp4`. It creates a project and exports `episode.mp4` beside the source.
+Run `pnpm cli:install` in the repository and add `~/.local/bin` to your `PATH`. Try this example in a folder containing a video named `take.mp4`. It creates a project and exports `clip.mp4` beside the source.
 
 ```sh
 mitty init first-cut
 cd first-cut
-mitty import ../take.mp4 -a act-01
-mitty cut append episodes/ep-01/acts/act-01/generations/take.mp4 -a act-01
-mitty cut export ../episode.mp4 --scope episode
+mitty import ../take.mp4 -e ep-01
+mitty cut append episodes/ep-01/generations/take.mp4 -c act-01
+mitty cut export ../clip.mp4 -c act-01
 ```
 
 ### Work with an agent
 
-Open **Terminal** inside Mitty to start a shell in the project folder. Codex or Claude Code can read the episode outline, look up approved images, and inspect the current cut without loading every draft or scanning your media folders.
+Open **Terminal** inside Mitty to start a shell in the project folder. Codex or Claude Code can read the story outline, look up approved images, and inspect the current cut without loading every draft or scanning your media folders.
 
 ```sh
 mitty description list
 mitty asset list --references
-mitty cut show -e ep-01 -a act-01
+mitty clip list
+mitty cut show -c act-01
 ```
 
-Scripts, profiles, and notes are Markdown files. Each act stores its timeline in `cut.yaml`. The CLI returns JSON and supports revision checks so an agent can detect an edit you made after it read the timeline.
+Scripts, profiles, and notes are Markdown files. Each clip stores its timeline in `cut.yaml`. The CLI returns JSON and supports revision checks so an agent can detect an edit you made after it read the timeline.
 
 [CLI guide](docs/CLI.md) · [Control the desktop](docs/CLI.md#control-the-desktop-app) · [Concurrent edits](docs/CLI.md#concurrent-edits-and-compatibility)
 

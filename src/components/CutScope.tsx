@@ -1,26 +1,31 @@
 import { memo, useMemo, useEffect, useRef, useState, type PointerEvent } from "react";
-import { ArrowDown, ArrowUp, GripVertical, Scissors } from "lucide-react";
+import { ArrowDown, ArrowUp, CornerLeftUp, GripVertical, Scissors } from "lucide-react";
 import { useEditing } from "../control";
-import { folderLabel } from "../storyTree";
+import { seconds, type ClipTree } from "../clipOutline";
+import { folderLabel, sectionOrder } from "../storyTree";
 import type { ActSection, CutNav, EpisodeInfo, ReorderActs } from "../types";
 
 interface ScopeProps {
   episode: EpisodeInfo;
   nav: CutNav;
+  clips: ClipTree;
+  /** The project has no other episodes, so clips are the only structure. */
+  single: boolean;
   currentAct: () => string;
   onChange: (next: CutNav) => void;
 }
 
-export function CutSwitcher({ episode, nav, currentAct, onChange }: ScopeProps) {
+export function CutSwitcher({ episode, nav, clips, single, currentAct, onChange }: ScopeProps) {
   const base = { kind: "cut", episodeId: episode.id } as const;
+  const scopes = ([
+    ["episode", single ? "All clips" : "Episode", "Preview and export all clips in order"],
+    ["act", "Clip", "Edit, preview and export one clip"],
+    ["original", "Original", "Edit the original timeline separately"],
+  ] as const).filter(([scope]) => !single || scope === "act" || scope === nav.scope || (scope === "original" && clips.original));
   return (
     <div className="cut-switcher">
-      <div className="seg-tabs" role="group" aria-label="Render scope">
-        {([
-          ["episode", "Episode", "Preview and export all acts in order"],
-          ["act", "Act", "Edit, preview and export one act"],
-          ["original", "Original", "Edit the original episode timeline separately"],
-        ] as const).map(([scope, label, title]) => (
+      {scopes.length > 1 && <div className="seg-tabs" role="group" aria-label="Render scope">
+        {scopes.map(([scope, label, title]) => (
           <button key={scope} type="button" title={title} aria-pressed={nav.scope === scope}
             disabled={scope === "act" && !episode.acts.length}
             className={`seg-tab${nav.scope === scope ? " is-active" : ""}`}
@@ -30,9 +35,15 @@ export function CutSwitcher({ episode, nav, currentAct, onChange }: ScopeProps) 
             {label}
           </button>
         ))}
-      </div>
+      </div>}
+      {nav.scope === "act" && clips.parents(nav.act).map(name => (
+        <button key={name} type="button" className="tb-btn clip-parent" title={`Open ${folderLabel("act", name)}, which plays this clip`}
+          onClick={() => onChange({ ...base, scope: "act", act: name })}>
+          <CornerLeftUp size={13} aria-hidden /><span>{folderLabel("act", name)}</span>
+        </button>
+      ))}
       {nav.scope === "act" && episode.acts.length > 1 && (
-        <select className="archive-target-select" aria-label="Act to edit" value={nav.act}
+        <select className="archive-target-select" aria-label="Clip to edit" value={nav.act}
           title={folderLabel("act", nav.act)}
           onChange={event => onChange({ ...base, scope: "act", act: event.target.value })}>
           {episode.acts.map(name => <option key={name} value={name}>{folderLabel("act", name)}</option>)}
@@ -42,12 +53,12 @@ export function CutSwitcher({ episode, nav, currentAct, onChange }: ScopeProps) 
   );
 }
 
-interface GripProps { episode: EpisodeInfo; name: string; reorder: ReorderActs; index?: number }
+interface GripProps { episode: EpisodeInfo; names: readonly string[]; name: string; reorder: ReorderActs; index?: number }
 
 // Pointer capture works in the desktop WebView even with native file drops enabled.
 // Resolve the nearest row in this episode only, including expanded folders of varying heights.
-export function ActGrip({ episode, name, reorder, index }: GripProps) {
-  const from = index ?? episode.acts.indexOf(name);
+export function ActGrip({ episode, names, name, reorder, index }: GripProps) {
+  const from = index ?? names.indexOf(name);
   const drag = useRef<{ pointer: number; rows: HTMLElement[]; to: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   useEditing(dragging);
@@ -61,7 +72,7 @@ export function ActGrip({ episode, name, reorder, index }: GripProps) {
     if (!state || state.pointer !== event.pointerId) return;
     clear();
     setDragging(false);
-    if (commit && state.to !== from) reorder(episode, from, state.to);
+    if (commit && state.to !== from) reorder(episode, name, names[state.to]);
   };
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     const state = drag.current;
@@ -85,7 +96,7 @@ export function ActGrip({ episode, name, reorder, index }: GripProps) {
     });
     if (state.to !== from) state.rows[state.to].dataset.drop = state.to < from ? "before" : "after";
   };
-  if (episode.acts.length < 2) return null;
+  if (names.length < 2) return null;
   return (
     <button
       type="button" className={`act-grip${dragging ? " is-dragging" : ""}`}
@@ -96,7 +107,7 @@ export function ActGrip({ episode, name, reorder, index }: GripProps) {
         const list = event.currentTarget.closest("[data-act-list]");
         if (!list) return;
         const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-act-row]"));
-        if (rows.length !== episode.acts.length) return;
+        if (rows.length !== names.length) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { pointer: event.pointerId, rows, to: from };
         setDragging(true);
@@ -108,7 +119,8 @@ export function ActGrip({ episode, name, reorder, index }: GripProps) {
       onKeyDown={event => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
-        reorder(episode, from, from + (event.key === "ArrowUp" ? -1 : 1));
+        const target = names[from + (event.key === "ArrowUp" ? -1 : 1)];
+        if (target !== undefined) reorder(episode, name, target);
       }}
     ><GripVertical size={15} /></button>
   );
@@ -125,28 +137,29 @@ interface OrderProps {
 
 export const ActOrder = memo(function ActOrder({ episode, sections, current, reorder, seek, edit }: OrderProps) {
   const lookup = useMemo(() => new Map(sections.map(s => [s.act, s])), [sections]);
+  const names = useMemo(() => sectionOrder(episode, sections), [episode, sections]);
   return (
     <div className="cut-bin act-order" data-act-list>
-      <div className="cut-bin-head"><span>ACT ORDER</span><span>{episode.acts.length}</span></div>
+      <div className="cut-bin-head"><span>CLIP ORDER</span><span>{names.length}</span></div>
       <div className="act-order-list">
-        {episode.acts.map((name, index) => {
+        {names.map((name, index) => {
           const section = lookup.get(name);
           const label = folderLabel("act", name);
           const duration = section?.durationSec ?? 0;
           const active = name === current;
           return (
             <div data-act-row key={name} className={`act-order-row${active ? " is-current" : ""}`}>
-              <ActGrip episode={episode} name={name} reorder={reorder} index={index} />
+              <ActGrip episode={episode} names={names} name={name} reorder={reorder} index={index} />
               <button type="button" className="act-position"
                 title={duration ? "Jump to " + label : "Edit " + label}
                 onClick={() => section && duration ? seek(section.startSec) : edit(name)}>
                 <span>{label}</span>
-                <small>{duration ? `${Number(duration.toFixed(2))}s` : "Empty"}</small>
+                <small>{duration ? seconds(duration) : "Empty"}</small>
               </button>
               <button type="button" title={"Move " + label + " up"} disabled={!index}
-                onClick={() => reorder(episode, index, index - 1)}><ArrowUp size={13} /></button>
-              <button type="button" title={"Move " + label + " down"} disabled={index === episode.acts.length - 1}
-                onClick={() => reorder(episode, index, index + 1)}><ArrowDown size={13} /></button>
+                onClick={() => reorder(episode, name, names[index - 1])}><ArrowUp size={13} /></button>
+              <button type="button" title={"Move " + label + " down"} disabled={index === names.length - 1}
+                onClick={() => reorder(episode, name, names[index + 1])}><ArrowDown size={13} /></button>
               <button type="button" title={"Edit " + label}
                 onClick={() => edit(name)}><Scissors size={13} /></button>
             </div>

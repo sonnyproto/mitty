@@ -58,6 +58,12 @@
   min-width: 0;
 }
 
+.topbar-left > :is(.archive-target-wrap, .cut-switcher) {
+  flex-shrink: 0;
+  max-width: calc(100% - 16px);
+  white-space: nowrap;
+}
+
 .topbar-right {
   flex-shrink: 0;
 }
@@ -136,6 +142,7 @@
 }
 
 .archive-target-select {
+  min-width: 0;
   max-width: min(220px, 20vw);
   text-overflow: ellipsis;
   height: 28px;
@@ -207,6 +214,16 @@
 }
 
 .tb-btn.tb-icon { width: 34px; padding: 0; justify-content: center; }
+
+.page-history {
+  display: flex;
+  background: var(--surface-lowest);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.page-history .tb-icon { background: transparent; box-shadow: none; }
+.page-history .tb-icon:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
 .settings-dialog {
   width: 384px;
@@ -297,7 +314,7 @@
   box-shadow: 0 0 0 2px var(--primary-container), 0 2px 6px rgba(11, 87, 208, 0.08);
 }
 
-@media (max-width: 1320px) {
+@media (max-width: 1390px) {
   .project-tabs button { padding-inline: 12px; }
   .topbar .search-input { width: 150px; }
   .topbar.has-context .topbar-left { grid-row: 2; grid-column: 1 / -1; padding: 0 10px; }
@@ -340,4 +357,15 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+}
+
+/* Keep all four project section names visible at the minimum window size. */
+@media (max-width: 1220px) {
+  .project-tabs button { padding-inline: 9px; }
+  .project-tabs button svg { display: none; }
+}
+@media (max-width: 1040px) {
+  .project-tabs { gap: 0; }
+  .project-tabs button { padding-inline: 8px; font-size: 13px; }
+  .topbar-right { gap: 5px; }
 }

@@ -39,6 +39,17 @@ pub(crate) struct DesktopCutState {
     native: Option<crate::native_playback::Registration>,
     pub(crate) subtitles: std::sync::Arc<subtitles::SubtitleTrack>,
     highlights: subtitles::HighlightMap,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    program: Option<ProgramView>,
+}
+
+/// What the monitor plays while this timeline contains other clips. The
+/// authored blocks and their spans above still drive the timeline itself.
+#[derive(Serialize)]
+struct ProgramView {
+    clips: Vec<TimelineClip>,
+    playback: PlaybackPlan,
+    problems: Vec<String>,
 }
 
 // A splice uses coordinates in the previous array, never in a partially
@@ -124,21 +135,75 @@ fn changed_clips(old: &CutTimeline, new: &CutTimeline) -> Option<Vec<usize>> {
 
 impl DesktopCutState {
     pub(crate) fn new(rt: &ProjectRuntime, state: impl Into<SharedCutState>) -> Self {
-        let state = state.into();
+        Self::build(rt, state.into(), true)
+    }
+
+    /// A clip shown in the source player. It plays in the WebView, so it must
+    /// not push the open timeline's plan out of the native registry.
+    pub(crate) fn preview(rt: &ProjectRuntime, state: SharedCutState) -> Self {
+        Self::build(rt, state, false)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn build(rt: &ProjectRuntime, state: SharedCutState, native: bool) -> Self {
+        #[cfg(target_os = "macos")]
+        let register = |cut: &CutTimeline, playback: &PlaybackPlan, layers: &layers::ShotLayers| {
+            native
+                .then(|| rt.native_plans.register(rt, cut, playback, layers))
+                .flatten()
+        };
         let playback = state.cut.playback_plan();
+        let mut layers = layers::for_monitor(&state.cut);
+        if let Some(program) = &state.program {
+            let subtitles = program.cut.subtitles.clone().unwrap_or_default();
+            #[cfg(target_os = "macos")]
+            let native = {
+                let opened = layers::for_monitor(&program.cut);
+                let native = register(&program.cut, &program.playback, &opened);
+                layers.extend(opened);
+                native
+            };
+            #[cfg(not(target_os = "macos"))]
+            layers.extend(layers::for_monitor(&program.cut));
+            return Self {
+                snapshot: Uuid::new_v4().to_string(),
+                #[cfg(target_os = "macos")]
+                native,
+                highlights: subtitles::track_highlights(&subtitles),
+                subtitles,
+                layers,
+                playback,
+                program: Some(ProgramView {
+                    clips: program.cut.clips.clone(),
+                    playback: program.playback.clone(),
+                    problems: program.problems.clone(),
+                }),
+                state,
+            };
+        }
         let subtitles = subtitles::effective_with_playback(&rt.root, &state.cut, Some(&playback));
         let highlights = subtitles::track_highlights(&subtitles);
-        let layers = layers::for_monitor(&state.cut);
         Self {
             snapshot: Uuid::new_v4().to_string(),
             #[cfg(target_os = "macos")]
-            native: rt.native_plans.register(rt, &state.cut, &playback, &layers),
+            native: register(&state.cut, &playback, &layers),
             state,
             subtitles,
             highlights,
             layers,
             playback,
+            program: None,
         }
+    }
+
+    // A child can change without touching this file or its revision.
+    fn same_program(&self, state: &SharedCutState) -> bool {
+        let old = &self.state;
+        old.revision == state.revision
+            && old.can_undo == state.can_undo
+            && old.can_redo == state.can_redo
+            && old.cut.clips == state.cut.clips
+            && old.program == state.program
     }
 
     fn update(
@@ -149,6 +214,13 @@ impl DesktopCutState {
         sidecars_changed: bool,
         base: &str,
     ) -> Result<String, String> {
+        if self.state.program.is_some() || state.program.is_some() {
+            if !sources_changed && self.same_program(&state) {
+                return encode(&serde_json::json!({ "unchanged": base }));
+            }
+            *self = Self::new(rt, state);
+            return encode(self);
+        }
         let old = &self.state;
         let changed = if state.revision != old.revision {
             let Some(indices) = changed_clips(&old.cut, &state.cut) else {
@@ -292,10 +364,11 @@ impl CutCache {
         let Some(monitor) = cache.as_mut() else {
             return false;
         };
-        let cut = &monitor.view.state.cut;
-        if monitor.target != Target::Episode && cut.subtitles.is_some() {
+        let state = &monitor.view.state;
+        if monitor.target != Target::Episode && state.cut.subtitles.is_some() {
             return false;
         }
+        let cut = state.program.as_ref().map_or(&*state.cut, |p| &p.cut);
         let changed = cut.clips.iter().any(|clip| {
             let media = Path::new(&clip.asset_rel_path);
             clip.track == "v1"

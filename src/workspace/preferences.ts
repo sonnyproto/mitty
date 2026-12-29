@@ -3,10 +3,11 @@ import type { RecentProject } from "../components/ProjectsHome";
 
 const RECENT_KEY = "mitty:recent-projects";
 const TERMINAL_VISIBLE_KEY = "mitty:terminal-visible";
+const SHOTS_VISIBLE_KEY = "mitty:shots-visible";
 
-function loadTerminalVisibility() {
+function loadVisibility(key: string) {
   try {
-    return localStorage.getItem(TERMINAL_VISIBLE_KEY) !== "false";
+    return localStorage.getItem(key) !== "false";
   } catch {
     return true;
   }
@@ -31,17 +32,28 @@ function saveRecentProjects(list: RecentProject[]) {
   }
 }
 
-export function useTerminalVisibility() {
-  const [terminalVisible, setTerminalVisible] = useState(loadTerminalVisibility);
-  const changeTerminalVisibility = (visible: boolean) => {
-    setTerminalVisible(visible);
+function useVisibility(key: string) {
+  const [visible, setVisible] = useState(() => loadVisibility(key));
+  const change = useCallback((next: boolean) => {
+    setVisible(next);
     try {
-      localStorage.setItem(TERMINAL_VISIBLE_KEY, String(visible));
+      localStorage.setItem(key, String(next));
     } catch {
       // Keep the layout usable for this session if storage is unavailable.
     }
-  };
+  }, [key]);
+  return [visible, change] as const;
+}
+
+export function useTerminalVisibility() {
+  const [terminalVisible, changeTerminalVisibility] = useVisibility(TERMINAL_VISIBLE_KEY);
   return { terminalVisible, changeTerminalVisibility };
+}
+
+/** Whether the timeline shows the shots inside each video. */
+export function useShotVisibility() {
+  const [showShots, changeShowShots] = useVisibility(SHOTS_VISIBLE_KEY);
+  return { showShots, changeShowShots };
 }
 
 export function useRecentProjects() {

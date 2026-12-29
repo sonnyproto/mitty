@@ -8,6 +8,7 @@ import {
   Archive,
   Check,
   EyeOff,
+  Tags,
   Subtitles,
   Loader2,
   AlertCircle,
@@ -15,6 +16,8 @@ import {
 } from "lucide-react";
 import type { Asset, TrashHandler } from "../types";
 import { TrashButton } from "./TrashButton";
+import { ImageTagList } from "./ImageTags";
+import { PoolCaption, type PoolCard } from "./PoolCard";
 import { VideoPlayButton } from "./VideoPreview";
 import { formatDuration, thumbUrl, videoSourceUrl } from "../api";
 import { previewSrtSummary } from "../srt";
@@ -49,6 +52,7 @@ export function ReferenceToggle({ asset, onToggle }: {
 
 interface AssetNodeProps {
   asset: Asset;
+  poolCard?: PoolCard;
   isSelected: boolean;
   isHoveringVideo: boolean;
   voice?: { progress: number; error?: string };
@@ -62,6 +66,7 @@ interface AssetNodeProps {
   onMouseLeave: (asset: Asset) => void;
   onTogglePick: (e: React.MouseEvent, asset: Asset) => void;
   onToggleReference?: (asset: Asset) => void;
+  onEditTags: (image: Asset) => void;
   onTrash: TrashHandler;
   onToggleAudio: (asset: Asset) => void;
   onPlayVideo: (asset: Asset) => void;
@@ -72,6 +77,7 @@ interface AssetNodeProps {
 
 export const AssetNode = React.memo(function AssetNode({
   asset,
+  poolCard,
   isSelected,
   isHoveringVideo,
   voice,
@@ -85,6 +91,7 @@ export const AssetNode = React.memo(function AssetNode({
   onMouseLeave,
   onTogglePick,
   onToggleReference,
+  onEditTags,
   onTrash,
   onToggleAudio,
   onPlayVideo,
@@ -108,6 +115,9 @@ export const AssetNode = React.memo(function AssetNode({
   const hoverFailed = hoverSrc && hoverSrc === failedHover;
 
   const isAudio = asset.mediaKind === "audio";
+  const canTag = !!poolCard || asset.mediaKind === "image";
+  const tags = canTag ? Object.entries(asset.tags) : [];
+  const favoriteLabel = asset.picked ? "Remove from favorites" : "Add to favorites";
   const isPlayingAudio = !!voice && !voice.error;
   const voiceError = voice?.error ?? (!asset.audioFile && asset.status === "error"
     ? "Preview unavailable. Check the source and refresh the project." : undefined);
@@ -120,7 +130,10 @@ export const AssetNode = React.memo(function AssetNode({
 
   return (
     <div
-      className={`arena-node-wrap${editingSrt ? " is-editing-srt" : ""}`}
+      data-asset-file={asset.id}
+      className={`arena-node-wrap${editingSrt ? " is-editing-srt" : ""}${
+        poolCard && poolCard.versions.length > 1 ? " is-pool-stack" : ""
+      }`}
       style={{
         width: NODE_WIDTH,
         transform: `translate3d(${asset.canvasX}px, ${asset.canvasY}px, 0)`,
@@ -129,7 +142,8 @@ export const AssetNode = React.memo(function AssetNode({
       <div
         className={`arena-block${isSelected ? " is-selected" : ""}${
           asset.picked ? " is-picked" : ""
-        }${isAudio ? " is-audio" : ""}${compactVoice ? " is-voice" : ""}`}
+        }${isAudio ? " is-audio" : ""}${compactVoice ? " is-voice" : ""}${poolCard ? " is-pool" : ""}`}
+        data-pool-kind={poolCard ? asset.mediaKind : undefined}
         style={{ width: NODE_WIDTH, height: compactVoice ? VOICE_HEIGHT : NODE_HEIGHT }}
         onPointerDown={(e) => onPointerDown(e, asset)}
         onMouseEnter={() => { setFailedHover(null); onMouseEnter(asset); }}
@@ -158,9 +172,9 @@ export const AssetNode = React.memo(function AssetNode({
                 </button>
                 <span className="audio-tag">
                   <Volume2 size={11} />
-                  {compactVoice ? "VOICE" : "VOICE / AUDIO"}
+                  {poolCard ? "AUDIO" : compactVoice ? "VOICE" : "VOICE / AUDIO"}
                 </span>
-                {asset.durationMs !== null && (
+                {!poolCard && asset.durationMs !== null && (
                   <span className="audio-dur">
                     {formatDuration(asset.durationMs)}
                   </span>
@@ -218,7 +232,12 @@ export const AssetNode = React.memo(function AssetNode({
 
           <div className="block-actions">
             <TrashButton className="block-icon-btn" label={asset.name} item={{ kind: "asset", id: asset.id }} onTrash={onTrash} />
-            {archiveLabel && onArchiveToAct && (
+            {canTag && <button type="button" className="block-icon-btn"
+              title={poolCard ? "Edit tags" : "Edit image tags"} aria-label={`Edit tags for ${asset.name}`} aria-haspopup="dialog"
+              onPointerDown={e => e.stopPropagation()} onClick={() => onEditTags(asset)}>
+              <Tags size={14} aria-hidden />
+            </button>}
+            {!poolCard && archiveLabel && onArchiveToAct && (
               <button
                 type="button"
                 className="block-pill-btn"
@@ -230,7 +249,7 @@ export const AssetNode = React.memo(function AssetNode({
                 <span>→ {archiveLabel}</span>
               </button>
             )}
-            {pickActionLabel ? (
+            {!poolCard && pickActionLabel ? (
               <button
                 type="button"
                 className={`block-pill-btn${asset.picked ? " is-picked" : ""}`}
@@ -261,14 +280,16 @@ export const AssetNode = React.memo(function AssetNode({
                 )}
                 <button
                   type="button"
-                  className={`block-icon-btn${asset.picked ? " is-picked" : ""}`}
-                  title={compactVoice ? asset.picked ? "Unpick primary voice" : "Mark primary voice"
+                  className={`block-icon-btn${poolCard ? " pool-favorite" : ""}${asset.picked ? " is-picked" : ""}`}
+                  aria-label={poolCard ? `Favorite ${asset.name}` : undefined}
+                  aria-pressed={poolCard ? asset.picked : undefined}
+                  title={poolCard ? favoriteLabel : compactVoice ? asset.picked ? "Unpick primary voice" : "Mark primary voice"
                     : asset.picked ? "Unpick" : "Pick frame"}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => onTogglePick(e, asset)}
                 >
                   <Star
-                    size={11}
+                    size={poolCard ? 15 : 11}
                     fill={asset.picked ? "currentColor" : "none"}
                   />
                 </button>
@@ -276,9 +297,10 @@ export const AssetNode = React.memo(function AssetNode({
             )}
           </div>
 
-          {asset.mediaKind === "video" && (
+          <ImageTagList className="block-image-tags" tags={tags} pool={!!poolCard} />
+          {asset.mediaKind === "video" && (!poolCard || hoverFailed || asset.status !== "ready") && (
             <div className="block-pill-bottom">
-              {asset.durationMs !== null && (
+              {!poolCard && asset.durationMs !== null && (
                 <span>{formatDuration(asset.durationMs)}</span>
               )}
               {hoverFailed ? <span>Hover preview unavailable</span> : asset.status !== "ready" && (
@@ -290,17 +312,17 @@ export const AssetNode = React.memo(function AssetNode({
           )}
         </div>
 
-        <div className="block-caption">
+        {poolCard ? <PoolCaption card={poolCard} asset={asset} /> : <div className="block-caption">
           <span className="block-title" title={asset.relPath}>
             {asset.name}
           </span>
           {asset.picked && <span className="pick-dot" title="Picked" />}
           {onToggleReference && <ReferenceToggle asset={asset} onToggle={onToggleReference} />}
-        </div>
+        </div>}
       </div>
 
       {/* Inline sidecar .srt subtitle strip underneath selected Act clips */}
-      {showSrtStrip && onSaveSrt && (
+      {showSrtStrip && onSaveSrt && (!poolCard || asset.mediaKind === "video") && (
         <div
           className="srt-strip"
           onPointerDown={(e) => e.stopPropagation()}

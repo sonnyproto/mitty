@@ -486,6 +486,9 @@ fn sidecars(root: &Path, cut: &CutTimeline, playback: Option<&PlaybackPlan>) -> 
     };
     for &(start, end, clip_index) in spans {
         let clip = &cut.clips[clip_index];
+        if crate::nesting::child_dir(&clip.asset_rel_path).is_some() {
+            continue; // A nested clip brings its own captions.
+        }
         let source = cache.entry(&clip.asset_rel_path).or_insert_with(|| {
             project::inside(root, &clip.asset_rel_path)
                 .ok()

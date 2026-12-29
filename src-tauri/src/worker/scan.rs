@@ -94,6 +94,39 @@ impl ProjectRuntime {
         Ok(jobs)
     }
 
+    /// Register only the new files. Importing into a board must not trigger
+    /// a recursive rescan and re-probe of every take in the production.
+    pub(crate) fn index_imports(
+        self: &Arc<Self>,
+        paths: Vec<String>,
+    ) -> Result<Vec<Asset>, String> {
+        let mut assets = Vec::with_capacity(paths.len());
+        let mut manifest_dirty = false;
+        for rel in paths {
+            let path = crate::project::inside(&self.root, &rel)?;
+            let Discovery {
+                asset,
+                needs_work,
+                added_editorial,
+            } = self
+                .register_file(&path, &rel, true)?
+                .ok_or_else(|| format!("Cannot index imported media: {rel}"))?;
+            manifest_dirty |= added_editorial;
+            self.emit("mitty:asset-updated", &asset);
+            if self.app.is_some() && needs_work {
+                drop(self.enqueue_processing(asset.clone(), path));
+            }
+            assets.push(asset);
+        }
+        if manifest_dirty {
+            self.persist_manifest()?;
+        }
+        if self.app.is_some() {
+            self.emit("mitty:stats", self.stats());
+        }
+        Ok(assets)
+    }
+
     fn register_file(
         &self,
         abs_path: &Path,
@@ -169,6 +202,7 @@ impl ProjectRuntime {
             {
                 if existing.picked != editorial.picked
                     || existing.reference_rejected != editorial.reference_rejected
+                    || existing.tags != editorial.tags
                     || existing.note != editorial.note
                     || existing.canvas_x != editorial.x
                     || existing.canvas_y != editorial.y
@@ -176,6 +210,7 @@ impl ProjectRuntime {
                 {
                     existing.picked = editorial.picked;
                     existing.reference_rejected = editorial.reference_rejected;
+                    existing.tags = editorial.tags;
                     existing.note = editorial.note;
                     existing.canvas_x = editorial.x;
                     existing.canvas_y = editorial.y;
@@ -223,6 +258,7 @@ impl ProjectRuntime {
             canvas_y: editorial.y,
             picked: editorial.picked,
             reference_rejected: editorial.reference_rejected,
+            tags: editorial.tags,
             note: editorial.note,
             srt_text,
             error: None,
@@ -241,15 +277,25 @@ impl ProjectRuntime {
             return;
         };
 
+        let idea = crate::ideas::is_media(&rel_path);
         if !abs_path.exists() {
             if let Ok(Some(removed_id)) = self.db.remove_by_rel_path(&rel_path) {
-                self.desktop_cut.sources_changed();
                 self.emit("mitty:asset-removed", removed_id);
                 self.emit("mitty:stats", self.stats());
-                if let Ok(structure) = self.structure() {
-                    self.emit("mitty:structure-updated", structure);
+                if !idea {
+                    self.desktop_cut.sources_changed();
+                    if let Ok(structure) = self.structure() {
+                        self.emit("mitty:structure-updated", structure);
+                    }
                 }
             }
+            return;
+        }
+
+        // The watcher can also see imports that the command already indexed.
+        // Ideas never alter production folders or invalidate the live cut.
+        if idea {
+            let _ = self.index_imports(vec![rel_path]);
             return;
         }
 

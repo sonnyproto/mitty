@@ -56,12 +56,14 @@ pub(crate) fn save_storyboard(
     act_id: String,
     revision: String,
     shots: Vec<StoryboardShot>,
+    history_restore: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<StoryboardView, String> {
-    state.active()?.storyboard(
+    state.active()?.edit_storyboard(
         Some(&episode_id),
         Some(&act_id),
         Some((shots, Some(&revision))),
+        history_restore.unwrap_or(false),
     )
 }
 

@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { IdeasSession } from "../ideas/session";
+import { ideasApi } from "../ideas/api";
+import { isIdeaMedia } from "../library";
 import { ProjectMemory } from "../memory";
 import { saving, type WindowAction } from "../control";
 import { ProjectStoryboards } from "./storyboardSession";
@@ -12,7 +15,7 @@ export interface WorkspaceControl {
   reloadDraft: () => void;
 }
 
-type Session = ProjectSnapshot & { memory: ProjectMemory; storyboards: ProjectStoryboards; created: boolean };
+type Session = ProjectSnapshot & { memory: ProjectMemory; ideas: IdeasSession; storyboards: ProjectStoryboards; created: boolean };
 export type Project = NonNullable<ReturnType<typeof useProject>["project"]>;
 
 // Keep one subscription across navigation. A fresh memory store identifies
@@ -22,6 +25,15 @@ export function useProject() {
   const [session, setSession] = useState<Session | null>(null);
   const memory = session?.memory;
   const storyboards = session?.storyboards;
+  const ideas = session?.ideas;
+  // Separate inspiration originals at the session boundary, including watcher updates.
+  const media = useMemo(() => {
+    const assets: Asset[] = [], ideaAssets: Asset[] = [];
+    for (const item of session?.assets ?? []) {
+      (isIdeaMedia(item.relPath) ? ideaAssets : assets).push(item);
+    }
+    return { assets, ideaAssets };
+  }, [session?.assets]);
   const current = useRef(memory);
   useLayoutEffect(() => { current.current = memory; }, [memory]);
   const isCurrent = useCallback(() => !!memory && current.current === memory, [memory]);
@@ -35,6 +47,15 @@ export function useProject() {
   const applySnapshot = useCallback((snapshot: ProjectSnapshot) => {
     if (snapshot.projectRoot === memory?.root) patch(memory, () => snapshot);
   }, [patch, memory]);
+
+  useEffect(() => {
+    if (!ideas) return;
+    let active = true;
+    const changed = ideasApi.watch(root => {
+      if (active && current.current?.root === root && ideas.snapshot().revision !== null) void ideas.refresh();
+    });
+    return () => { active = false; void changed.then(unlisten => unlisten()); };
+  }, [ideas]);
 
   useEffect(() => {
     if (!storyboards) return;
@@ -82,10 +103,14 @@ export function useProject() {
 
   return {
     workspace,
-    project: session && { ...session, setAssets, setStructure, applySnapshot, isCurrent },
+    project: session && { ...session, ...media, setAssets, setStructure, applySnapshot, isCurrent },
     open: (snapshot: ProjectSnapshot, created: boolean) =>
       setSession({
         ...snapshot, created, memory: new ProjectMemory(snapshot.projectRoot),
+        ideas: new IdeasSession({
+          load: () => ideasApi.load(snapshot.projectRoot),
+          save: (boards, revision) => saving(ideasApi.save(snapshot.projectRoot, boards, revision)),
+        }),
         storyboards: new ProjectStoryboards({
           getStoryboard: api.getStoryboard,
           saveStoryboard: (...args) => saving(api.saveStoryboard(...args)),

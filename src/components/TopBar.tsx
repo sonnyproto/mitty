@@ -1,16 +1,36 @@
 import { useRef } from "react";
-import { Clapperboard, MapPin, Search, Settings, Terminal, Plus, UsersRound, X } from "lucide-react";
-import { folderKey, folderLabel } from "../storyTree";
+import { Clapperboard, Lightbulb, MapPin, Plus, Redo2, Search, Settings, Terminal, Undo2, UsersRound, X } from "lucide-react";
+import { folderLabel } from "../storyTree";
 import type { EpisodeInfo, ProjectSection } from "../types";
+import { useHistoryControls } from "../workspace/pageHistory";
+
+function HistoryControls() {
+  const history = useHistoryControls();
+  return (
+    <div className="page-history" role="group" aria-label="Edit history"
+      onMouseDown={event => event.preventDefault()}>
+      <button type="button" className="tb-btn tb-icon" aria-label="Undo" title="Undo (⌘Z or Ctrl+Z)"
+        aria-keyshortcuts="Meta+Z Control+Z" disabled={!history?.canUndo} onClick={() => history?.undo()}>
+        <Undo2 size={17} aria-hidden />
+      </button>
+      <button type="button" className="tb-btn tb-icon" aria-label="Redo" title="Redo (⌘⇧Z, Ctrl+Shift+Z or Ctrl+Y)"
+        aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z Control+Y" disabled={!history?.canRedo} onClick={() => history?.redo()}>
+        <Redo2 size={17} aria-hidden />
+      </button>
+    </div>
+  );
+}
 
 const sections = [
-  { id: "episode", label: "Episodes", icon: Clapperboard },
+  { id: "episode", label: "Clips", icon: Clapperboard },
   { id: "character", label: "Characters", icon: UsersRound },
   { id: "location", label: "Locations", icon: MapPin },
+  { id: "ideas", label: "Ideas", icon: Lightbulb },
 ] as const;
 
 interface TopBarProps {
   section: ProjectSection | null;
+  episodes: boolean;
   onOpenSection: (section: ProjectSection) => void;
   breadcrumb: string;
   cutControls?: React.ReactNode;
@@ -31,6 +51,7 @@ interface TopBarProps {
 
 export function TopBar({
   section,
+  episodes,
   onOpenSection,
   breadcrumb,
   cutControls,
@@ -44,7 +65,7 @@ export function TopBar({
   onTerminalVisibleChange,
 }: TopBarProps) {
   const settings = useRef<HTMLDialogElement>(null);
-  const showArchiveTarget = archiveTarget && (archiveTarget.episodes.length > 1 || archiveTarget.episodes[0]?.acts.length > 1);
+  const showArchiveTarget = archiveTarget && archiveTarget.episodes.length > 1;
   return (
     <header className={`topbar${cutControls || showArchiveTarget ? " has-context" : ""}`} data-tauri-drag-region>
       <div className="project-tabs" role="tablist" aria-label="Project sections">
@@ -64,7 +85,7 @@ export function TopBar({
               document.getElementById(`section-${next}`)?.focus();
               onOpenSection(next);
             }}>
-            <Icon size={18} aria-hidden /> {label}
+            <Icon size={18} aria-hidden /> {id === "episode" && episodes ? "Episodes" : label}
           </button>
         ))}
       </div>
@@ -79,20 +100,14 @@ export function TopBar({
             <span>Archive to</span>
             <select
               className="archive-target-select"
-              value={folderKey(archiveTarget.selectedEpisode, archiveTarget.selectedAct)}
+              value={archiveTarget.selectedEpisode}
               onChange={event => {
-                const [episode, act] = event.target.value.split("/");
-                archiveTarget.onChange(episode, act);
+                const target = archiveTarget.episodes.find(e => e.id === event.target.value);
+                if (target) archiveTarget.onChange(target.id, target.acts[0] ?? "");
               }}
             >
               {archiveTarget.episodes.map(ep => (
-                <optgroup key={ep.id} label={folderLabel("episode", ep.id)}>
-                  {ep.acts.map(act => (
-                    <option key={act} value={folderKey(ep.id, act)}>
-                      {folderLabel("episode", ep.id)} / {folderLabel("act", act)}
-                    </option>
-                  ))}
-                </optgroup>
+                <option key={ep.id} value={ep.id}>{folderLabel("episode", ep.id)} pool</option>
               ))}
             </select>
           </label>
@@ -118,8 +133,8 @@ export function TopBar({
             <input
               type="text"
               className="search-input"
-              placeholder="Filter media…"
-              aria-label="Filter media in this view"
+              placeholder={section === "ideas" ? "Find in idea bank…" : "Filter media…"}
+              aria-label={section === "ideas" ? "Find in idea bank" : "Filter media in this view"}
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               disabled={!hasProject}
@@ -128,7 +143,7 @@ export function TopBar({
               <button
                 type="button"
                 className="search-clear"
-                aria-label="Clear media filter"
+                aria-label={section === "ideas" ? "Clear idea bank search" : "Clear media filter"}
                 onClick={() => onSearchChange("")}
               >
                 <X size={11} />
@@ -137,6 +152,7 @@ export function TopBar({
           </div>
         )}
 
+        <HistoryControls />
         <button
           type="button"
           className={`tb-btn${terminalVisible ? " is-active" : ""}`}

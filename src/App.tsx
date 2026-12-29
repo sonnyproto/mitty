@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { ProjectsHome } from "./components/ProjectsHome";
 import { saving, useDesktopControl } from "./control";
+import { PageHistoryProvider } from "./workspace/pageHistory";
 import { useRecentProjects } from "./workspace/preferences";
 import { useProject } from "./workspace/useProject";
 import { Workspace } from "./workspace/Workspace";
@@ -70,7 +71,11 @@ export function App() {
     throw new Error("open a project first");
   });
 
-  if (project) return <Workspace key={project.projectRoot} project={project} control={workspace} onClose={close} />;
+  if (project) return (
+    <PageHistoryProvider key={project.projectRoot}>
+      <Workspace project={project} control={workspace} onClose={close} />
+    </PageHistoryProvider>
+  );
   return (
     <ProjectsHome
       recent={recentProjects}

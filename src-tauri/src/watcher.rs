@@ -13,6 +13,7 @@ pub enum WatchSignal {
     BoardManifest,
     CutManifest,
     Draft,
+    Ideas,
     Storyboard,
     Memory,
     Structure,
@@ -41,6 +42,7 @@ impl ProjectWatcher {
                 let mut seen_board = false;
                 let mut seen_cut = false;
                 let mut seen_draft = false;
+                let mut seen_ideas = false;
                 let mut seen_storyboard = false;
                 let mut seen_structure = false;
                 let mut seen_paths = std::collections::HashSet::new();
@@ -99,6 +101,13 @@ impl ProjectWatcher {
                         if !seen_cut {
                             seen_cut = true;
                             let _ = tx.send(WatchSignal::CutManifest);
+                        }
+                        continue;
+                    }
+                    if path == root_for_cb.join(crate::ideas::FILE) {
+                        if !seen_ideas {
+                            seen_ideas = true;
+                            let _ = tx.send(WatchSignal::Ideas);
                         }
                         continue;
                     }

@@ -1,8 +1,9 @@
 use super::{AppState, Open};
 use crate::{
+    cut_history::OrderChange,
     location_tags,
     memory::current_process_rss_mb,
-    models::{PipelineStats, ProjectSnapshot, ProjectStructure},
+    models::{EpisodeInfo, PipelineStats, ProjectSnapshot, ProjectStructure},
     project, trash,
 };
 use std::path::PathBuf;
@@ -136,13 +137,12 @@ pub(crate) async fn location_tags(
 
 #[tauri::command]
 pub(crate) fn order_acts(
-    episode_id: String,
-    names: Vec<String>,
-    previous: Vec<String>,
+    project_root: String,
+    episode: EpisodeInfo,
+    change: OrderChange,
     state: State<'_, AppState>,
 ) -> Result<ProjectStructure, String> {
-    let rt = state.active()?;
-    rt.order_acts(&episode_id, &names, Some(&previous))
+    state.active_at(&project_root)?.order_acts(&episode, change)
 }
 
 #[tauri::command]

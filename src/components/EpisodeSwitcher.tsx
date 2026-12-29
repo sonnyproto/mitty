@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Check, ChevronDown, Clapperboard, Plus, X } from "lucide-react";
+import { useBackdropClose } from "../backdropClose";
 import { useEditing } from "../control";
 import { folderLabel } from "../storyTree";
 import type { EpisodeInfo } from "../types";
@@ -37,7 +38,10 @@ export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose
 
   // Release the modal editing guard before the app flushes outstanding saves.
   const close = () => flushSync(() => setMode(null));
+  const backdrop = useBackdropClose(close);
 
+  // Clips and groups are the whole structure until a second episode exists.
+  if (episodes.length < 2) return <div className="sb-current-project is-static" title={projectRoot}><strong>{project}</strong></div>;
   return <>
     <button type="button" className="sb-current-project" ref={trigger}
       title={`Switch episode · ${projectRoot}`} aria-label={`Switch episode · ${project} · ${label}`}
@@ -48,7 +52,7 @@ export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose
     </button>
     {open && <dialog className="episode-switcher" ref={dialog} aria-labelledby="episode-switch-title"
       onCancel={e => { e.preventDefault(); close(); }}
-      onClick={e => { if (e.target === e.currentTarget) close(); }}
+      {...backdrop}
       onKeyDown={e => e.stopPropagation()}>
       <div className="episode-switch-content">
         <header>
@@ -82,7 +86,7 @@ export function EpisodeSwitcher({ project, projectRoot, active, episodes, choose
                 onClick={() => { close(); choose(ep); }}>
                 <Clapperboard size={17} aria-hidden />
                 <span>{name}</span>
-                <small>{ep.acts.length} {ep.acts.length === 1 ? "act" : "acts"}</small>
+                <small>{ep.acts.length} {ep.acts.length === 1 ? "clip" : "clips"}</small>
                 {current && <Check size={17} aria-hidden />}
               </button>;
             })}

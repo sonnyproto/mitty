@@ -80,6 +80,7 @@ fn move_pair(to: f64) -> Edit {
     Edit::Move {
         clip: "v".into(),
         to,
+        also: vec![],
         solo: false,
     }
 }
@@ -277,6 +278,19 @@ fn switching_acts_episodes_original_and_projects_keeps_stacks_independent() {
     assert!(rt
         .edit_cut(&ep, &Target::Episode, &move_pair(3.0), &[], None)
         .is_err());
+    let reorder = serde_json::from_value(json!(["act-02", "act-01"])).unwrap();
+    rt.order_acts(&ep, reorder).unwrap();
+    let reordered = rt.resolve_episode(Some(&ep.id), None).unwrap();
+    assert!(
+        rt.read_cut_shared(&reordered, &Target::Episode, None)
+            .unwrap()
+            .can_undo
+    );
+    assert!(
+        !rt.read_cut_shared(&ep2, &Target::Episode, None)
+            .unwrap()
+            .can_undo
+    );
     assert!(!other.step(Undo).unwrap().can_redo);
     assert_eq!(f.read().cut.clips[0].start_sec, 1.0);
     assert!(!f.step(Undo).unwrap().can_undo);
@@ -285,6 +299,12 @@ fn switching_acts_episodes_original_and_projects_keeps_stacks_independent() {
     assert!(f.step(Redo).is_err());
     let lease = ProjectRuntime::try_lease(&rt.root).unwrap().unwrap();
     let reopened = ProjectRuntime::open(rt.root.clone(), None, lease).unwrap();
+    let undo = serde_json::from_value(json!("undo")).unwrap();
+    reopened.order_acts(&reordered, undo).unwrap();
+    assert_eq!(
+        reopened.resolve_episode(Some(&ep.id), None).unwrap().acts,
+        reordered.acts
+    );
     assert!(
         !reopened
             .edit_lock()
@@ -338,7 +358,10 @@ fn missing_clips_or_layers_block_restoration_without_consuming_the_step() {
     f.step(Undo).unwrap();
     assert_eq!(f.text(), BEFORE);
 
-    f.edit(Edit::Delete { clip: "a".into() });
+    f.edit(Edit::Delete {
+        clip: "a".into(),
+        also: vec![],
+    });
     let take = f.rt.root.join("take.mov");
     fs::remove_file(&take).unwrap();
     assert!(f.step(Undo).unwrap_err().contains("take.mov"));
@@ -367,6 +390,95 @@ async fn live_cli_edit_uses_desktop_history_but_keeps_cli_shape() {
     assert_eq!(serde_json::to_value(repeated).unwrap(), result);
     f.step(Undo).unwrap();
     assert_eq!(f.text(), BEFORE);
+}
+
+#[tokio::test]
+async fn episode_order_round_trips_cli_changes_without_touching_act_content_or_history() {
+    let f = Fixture::new();
+    f.rt.create("act", "Empty", Some(&f.ep)).unwrap();
+    f.rt.create("act", "End", Some(&f.ep)).unwrap();
+    let episode = || f.rt.resolve_episode(Some(&f.ep.id), None).unwrap();
+    let assembly = || {
+        f.rt.read_cut_shared(&episode(), &Target::Episode, None)
+            .unwrap()
+    };
+    let step = |direction| {
+        f.rt.order_acts(&episode(), OrderChange::Step(direction))
+            .unwrap()
+    };
+    let initial = episode();
+    assert!(!assembly().can_undo);
+    let cmd =
+        cli::Cli::try_parse_from(["mitty", "act", "order", "Empty", "act-01", "End"]).unwrap();
+    cli::execute(&f.rt, &cmd, true).await.unwrap();
+    assert_eq!(episode().acts, ["Empty", "act-01", "End"]);
+    assert!(assembly().can_undo);
+    assert!(!assembly().can_redo);
+    assert!(!f.read().can_undo);
+    assert!(f.rt.order_acts(&initial, OrderChange::Step(Undo)).is_err());
+
+    // Editing a clip after a reorder is independent of undoing the reorder.
+    f.edit(move_pair(1.0));
+    let text = f.text();
+    step(Undo);
+    assert_eq!(episode().acts, initial.acts);
+    assert!(!assembly().can_undo && assembly().can_redo);
+    f.rt.order_acts(&episode(), OrderChange::Set(initial.acts.clone()))
+        .unwrap();
+    assert!(f
+        .rt
+        .order_acts(&episode(), OrderChange::Set(Vec::new()))
+        .is_err());
+    assert!(assembly().can_redo);
+    step(Redo);
+    assert_eq!(episode().acts, ["Empty", "act-01", "End"]);
+    assert_eq!(f.text(), text);
+    assert!(f.read().can_undo);
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+    assert!(assembly().can_undo);
+
+    step(Undo);
+    let mut reverse = initial.acts;
+    reverse.reverse();
+    f.rt.order_acts(&episode(), OrderChange::Set(reverse.clone()))
+        .unwrap();
+    assert!(assembly().can_undo && !assembly().can_redo);
+    step(Redo);
+    assert_eq!(episode().acts, reverse);
+}
+
+#[test]
+fn episode_order_history_rejects_external_replacements_and_changed_act_membership() {
+    let f = Fixture::new();
+    f.rt.create("act", "B", Some(&f.ep)).unwrap();
+    let episode = || f.rt.resolve_episode(Some(&f.ep.id), None).unwrap();
+    let reverse = || {
+        let ep = episode();
+        let mut names = ep.acts.clone();
+        names.reverse();
+        f.rt.order_acts(&ep, OrderChange::Set(names)).unwrap();
+    };
+    let assembly = || {
+        f.rt.read_cut_shared(&episode(), &Target::Episode, None)
+            .unwrap()
+    };
+    reverse();
+    let ep = episode();
+    assert!(assembly().can_undo);
+    let path = sequence::order_path(&f.rt.root, &ep).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    manifest::atomic_write(&path, &bytes).unwrap();
+    f.rt.order_acts(&ep, OrderChange::Step(Undo)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!assembly().can_undo && !assembly().can_redo);
+
+    reverse();
+    let stale = episode();
+    fs::create_dir(f.rt.root.join(project::act_dir(&stale, "New"))).unwrap();
+    assert!(f.rt.order_acts(&stale, OrderChange::Step(Undo)).is_err());
+    assert!(!assembly().can_undo && !assembly().can_redo);
+    assert_eq!(episode().acts.last().unwrap(), "New");
 }
 
 #[tokio::test]

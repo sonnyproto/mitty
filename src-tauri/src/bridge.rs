@@ -321,7 +321,11 @@ fn serve(app: &AppHandle, req: Request, token: &str) -> Reply {
                 rt.emit("mitty:memory-changed", &rt.root)
             }
             Action::Draft(_) => rt.emit("mitty:draft-changed", ()),
+            Action::Ideas(_) => rt.emit("mitty:ideas-changed", &rt.root),
             Action::Storyboard(_) => rt.emit("mitty:storyboard-changed", &rt.root),
+            // The pool command already published the changed episode. No
+            // index, tree or cut data changed with the editorial fields.
+            Action::Pool(_) => {}
             _ => {
                 if let Ok(snapshot) = rt.snapshot() {
                     rt.emit("mitty:board-reloaded", snapshot.assets);

@@ -41,7 +41,15 @@ impl CutReply {
             .cut
             .subtitles
             .is_none()
-            .then(|| subtitles::effective(root, &state.cut))
+            .then(|| match &state.program {
+                Some(program) => program
+                    .cut
+                    .subtitles
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default(),
+                None => subtitles::effective(root, &state.cut),
+            })
             .filter(|track| !track.cues.is_empty());
         Self {
             episode: episode.to_owned(),

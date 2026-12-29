@@ -40,6 +40,7 @@ impl ProjectRuntime {
                     WatchSignal::CutManifest => rt.emit("mitty:cut-changed", ()),
                     WatchSignal::Memory => rt.emit("mitty:memory-changed", &rt.root),
                     WatchSignal::Draft => rt.emit("mitty:draft-changed", ()),
+                    WatchSignal::Ideas => rt.emit("mitty:ideas-changed", &rt.root),
                     WatchSignal::Storyboard => rt.emit("mitty:storyboard-changed", &rt.root),
                     WatchSignal::Structure => {
                         if let Ok(structure) = rt.structure() {
@@ -89,6 +90,7 @@ impl ProjectRuntime {
 
     pub fn save_asset_srt(&self, id: &str, srt_content: &str) -> Result<Asset, String> {
         let asset = self.db.get_asset(id)?.ok_or("asset not found")?;
+        crate::ideas::require_production(&asset.rel_path)?;
         let abs = crate::project::inside(&self.root, &asset.rel_path)?;
         if manifest::sidecar_srt_path(&abs).is_symlink() {
             return Err("symbolic link in subtitle path".into());

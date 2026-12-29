@@ -239,3 +239,27 @@ fn ipc_accepts_only_control_fields_and_bounded_project_plans() {
     data["spans"] = json!([{"path":"/tmp/path.mov"}]);
     assert!(serde_json::from_value::<Command>(data).is_err());
 }
+
+#[test]
+fn volume_reaches_every_visible_part_of_a_clip() {
+    let (_dir, rt, mut cut) = fixture();
+    let key = register(&rt, &cut).unwrap();
+    let original = cut.clone();
+    cut.clips[2].volume_db = 12.;
+    cut.clips[3].muted = true;
+    assert!(needs_registration(&original, &cut, &[2]));
+    let louder = register(&rt, &cut).unwrap();
+    assert_ne!(louder, key);
+    let message = open(&louder).message(&rt).unwrap();
+    let payload: Value = serde_json::from_slice(message.as_bytes()).unwrap();
+    let points = payload["spans"][3]["gain"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    for (point, at) in points.iter().zip([0., 2.]) {
+        assert_eq!(point[0], at);
+        assert!((point[1].as_f64().unwrap() - 3.981).abs() < 0.001);
+    }
+    assert_eq!(
+        payload["spans"][4]["gain"],
+        json!([[1., 0.], [6.5, 0.], [7., 0.]])
+    );
+}

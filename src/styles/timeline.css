@@ -1,12 +1,12 @@
 /* Lower Timeline Tracks */
 .cut-timeline {
   /* Leave room for platforms that reserve space for a horizontal scrollbar. */
-  height: 232px;
+  height: 276px;
   flex-shrink: 0;
   display: flex;
   background: var(--surface-low);
 }
-:where(.is-assembled) > .cut-timeline { height: 252px; }
+:where(.is-assembled) > .cut-timeline { height: 296px; }
 
 .tl-labels {
   width: 58px;
@@ -27,7 +27,6 @@
 }
 
 .tl-toolbar,
-.tl-history,
 .tl-zoom {
   display: flex;
   align-items: center;
@@ -95,7 +94,12 @@
 }
 
 .tl-row-a {
-  height: 46px;
+  height: 68px;
+}
+@media (max-height: 740px) {
+  .cut-timeline { height: 250px; }
+  :where(.is-assembled) > .cut-timeline { height: 270px; }
+  .tl-row-a { height: 55px; }
 }
 
 .tl-row-s { height: 36px; }
@@ -180,20 +184,56 @@
   .tl-clip-v1 .tl-clip-meta { display: none; }
 }
 
-.tl-clip-a1 {
-  background: var(--tertiary-container);
-  color: var(--on-tertiary-container);
+/* Sound: the name in a strip, the waveform below it. */
+.tl-clip-a1, .tl-clip-a2 {
+  --strip: 16px;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 7px;
+}
+.tl-clip-a1 { background: #e4f6ea; --strip-color: #2a7f4d; }
+.tl-clip-a2 { background: #f3edfd; --strip-color: #6f55b9; }
+.tl-clip-a1::before, .tl-clip-a2::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--strip);
+  background: var(--strip-color);
+  pointer-events: none;
+}
+.tl-clip-a1 > .tl-clip-meta, .tl-clip-a2 > .tl-clip-meta {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--strip);
+  padding: 0 8px;
+  color: white;
+  font-size: 10.5px;
 }
 
-.tl-clip-a2 {
-  background: var(--lavender-container);
-  color: var(--on-lavender-container);
+/* A nested clip reads as a stack, on every track it plays. */
+.tl-clip.is-nested {
+  box-shadow: inset 0 0 0 1px #7f9fcf, inset 0 4px 0 #7f9fcf66;
 }
+.tl-clip.is-nested .tl-clip-meta { font-weight: 600; }
+.tl-clip-a1.is-nested, .tl-clip-a2.is-nested { --strip-color: #5b7db3; }
 
 .tl-clip.is-selected {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
   box-shadow: 0 2px 8px rgba(11, 87, 208, 0.18);
+}
+
+/* Pictures, the strip and the waveform cover an outline, so draw it above them. */
+.tl-clip:is(.tl-clip-v1, .tl-clip-a1, .tl-clip-a2).is-selected { outline: none; }
+.tl-clip:is(.tl-clip-v1, .tl-clip-a1, .tl-clip-a2).is-selected::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 2.5px solid var(--primary);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  pointer-events: none;
 }
 
 .tl-clip-thumb {
@@ -207,18 +247,9 @@
 
 .tl-clip-wf {
   position: absolute;
-  inset: 5px min(6px, 15%);
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 0.35;
+  top: var(--strip);
+  height: calc(100% - var(--strip));
   pointer-events: none;
-}
-
-.tl-clip-wf span {
-  flex: 1;
-  background: currentColor;
-  border-radius: 99px;
 }
 
 .tl-clip-meta {

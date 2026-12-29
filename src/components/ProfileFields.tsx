@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
 import type { LibraryKind } from "../types";
 
 const fields = {
@@ -44,12 +44,16 @@ export function profileFields(text: string, kind: LibraryKind) {
 
 type Form = NonNullable<ReturnType<typeof profileFields>>;
 
-export function ProfileFields({ form, onEdit }: { form: Form; onEdit: (text: string) => void }) {
+export function ProfileFields({ form, onEdit }: {
+  form: Form;
+  onEdit: (text: string, event: ChangeEvent<HTMLTextAreaElement>) => void;
+}) {
   const [local, setLocal] = useState(form);
   // Keep multiline edits stable while typing. Discard this projection whenever
   // a different document arrives from Memory, an external editor, or the CLI.
   const { text, header, newline, sections } = local.text === form.text ? local : form;
-  function update(index: number, value: string) {
+  function update(index: number, event: ChangeEvent<HTMLTextAreaElement>) {
+    const value = event.target.value;
     const edited = sections.map((field, i) => i !== index ? field : {
       ...field, value: value.replace(/\r?\n/g, newline),
     });
@@ -71,7 +75,7 @@ export function ProfileFields({ form, onEdit }: { form: Form; onEdit: (text: str
       next += before + field.value + after;
     }
     setLocal({ text: next, header, newline, sections: edited });
-    onEdit(next);
+    onEdit(next, event);
   }
   return (
     <div className="profile-fields">
@@ -80,10 +84,10 @@ export function ProfileFields({ form, onEdit }: { form: Form; onEdit: (text: str
           {label}
           <textarea
             rows={Math.min(10, Math.max(3, value.split("\n").length + 1))}
-            aria-label={label}
+            aria-label={label} data-history-field={index + "-" + label}
             placeholder="Add details…"
             value={value}
-            onChange={event => update(index, event.target.value)}
+            onChange={event => update(index, event)}
           />
         </label>
       ))}

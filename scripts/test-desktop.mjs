@@ -76,7 +76,7 @@ try {
   windowAction("expand", "-e", "ep-01", "-a", "act-01");
   assert.deepEqual(state().tree, defaultTree);
   assert.throws(() => windowAction("expand", "-e", "missing"), /unknown episode/);
-  assert.throws(() => windowAction("collapse", "-a", "unknown"), /unknown act/);
+  assert.throws(() => windowAction("collapse", "-a", "unknown"), /unknown clip/);
   assert.throws(() => windowAction("quit"), /close the project/);
   assert.equal(state().desktopPid, app.pid);
   assert.equal(cli("--active","status").stats.watching, true);
@@ -108,7 +108,7 @@ try {
   assert.equal(edit("description", "list").items[0].summary, "Episode overview");
   assert.equal(edit("description", "list", "-e", "ep-01").items[0].summary, changedAct.content);
   assert.deepEqual(edit("memory", "list").entries, []);
-  assert.throws(() => windowAction("go", "description", "-a", "missing"), /unknown act/);
+  assert.throws(() => windowAction("go", "description", "-a", "missing"), /unknown clip/);
   edit("memory", "mkdir", "记录/世界观");
   const docName = "记录/世界观/城市.md";
   const blank = edit("memory", "create", docName);
@@ -496,14 +496,57 @@ try {
   assert.equal(paused.audio.a1.paused, true);
   await delay(220);
   assert.equal(state().transport.playhead, paused.playhead);
+  // A level above the original goes through a gain node and keeps playing.
+  edit("cut", "volume", paused.active.a1, "--db", "6", "-a", "final");
+  await awaitTransport(t => t.audio.a1?.gain > 1.99 && t.audio.a1.gain < 2);
   windowAction("play");
-  await awaitTransport(t => t.playhead > paused.playhead + 0.15);
+  const louder = await awaitTransport(t => t.playhead > paused.playhead + 0.15);
+  assert.equal(louder.audio.a1.error, null);
+  assert.ok(louder.audio.a1.time > paused.audio.a1.time);
   windowAction("seek", "0.25");
   const resumed = await awaitTransport(t => t.playhead > 0.4 && t.playhead < 1.2);
   assert.equal(resumed.audio.a1.paused, false);
   assert.ok(resumed.audio.a1.time < 1.5);
   assert.ok(resumed.audio.a1.seeks > later.audio.a1.seeks);
   windowAction("stop");
+
+  // The source player sits over the monitor and leaves the cut where it was.
+  windowAction("seek", "0.5");
+  const sourceAt = async condition => {
+    for (let i = 0; i < 60; i++) {
+      const current = state();
+      if (current.transport.source && condition(current.transport.source, current)) return current;
+      await delay(80);
+    }
+    assert.fail(JSON.stringify(state().transport));
+  };
+  windowAction("preview", moved.id);
+  await checkVideo(moved.id);
+  windowAction("pause");
+  const heldSource = await sourceAt(s => !s.playing);
+  assert.equal(heldSource.transport.source.kind, "video");
+  assert.equal(heldSource.preview, moved.id);
+  assert.equal(heldSource.video.paused, true);
+  assert.equal(heldSource.transport.playhead, 0.5);
+  windowAction("preview", moved.id);
+  await sourceAt(s => s.playing && s.time >= heldSource.transport.source.time);
+  assert.throws(() => windowAction("preview", "missing"), /outside this cut/);
+  edit("asset", "pick", voice.id);
+  windowAction("preview", voice.id);
+  const heard = await sourceAt(s => s.kind === "audio" && s.playing && s.time > 0.25);
+  assert.equal(heard.preview, voice.id);
+  assert.equal(heard.video, null, "one source plays at a time");
+  // Another clip plays without opening it, including its own sound.
+  windowAction("preview", "episodes/ep-01/acts/act-01/cut.yaml");
+  const nestedSource = await sourceAt(s => s.kind === "clip" && s.playing && s.time > 0.3);
+  assert.equal(nestedSource.transport.act, "final");
+  assert.equal(nestedSource.transport.playing, false);
+  assert.equal(nestedSource.transport.playhead, 0.5);
+  windowAction("play");
+  assert.equal(state().transport.source, null, "the cut takes the monitor back");
+  windowAction("stop");
+  console.log("PASS: video, voice and clip previews over the monitor");
+
   windowAction("go","cut","--scope","episode");
   let assembly = await verifyScope("episode",3);
   assert.deepEqual(assembly.sections.map(s => s.act),["act-01","final"]);
@@ -523,7 +566,7 @@ try {
   windowAction("stop");
   assert.deepEqual(readdirSync(legacyDir), [legacyName], "imports and playback must leave the old video cache alone");
   console.log("PASS: original 1280×720 playback despite a legacy 540p preview, dual audio clocks, split and act boundaries, pause, resume and seek");
-  assert.throws(() => windowAction("layers"), /open an act/);
+  assert.throws(() => windowAction("layers"), /open a clip/);
   edit("act","order","final","act-01");
   for (let i=0; i<50 && state().transport?.sections[0]?.act !== "final"; i++) await delay(50);
   assembly = await verifyScope("episode",3);
@@ -544,6 +587,38 @@ try {
   windowAction("go","cut","--scope","original");
   assert.equal((await verifyScope("original",5)).clips.length,5);
   windowAction("go","cut","--scope","act","-a","final");
+  await verifyScope("act",2);
+
+  // A group plays its clips from their own timelines. Open it, play across
+  // both, edit one inside while the group is on screen, then release them.
+  const lengths = Object.fromEntries(edit("clip","list").clips.map(c => [c.name, c.durationSec]));
+  assert.deepEqual(edit("clip","group","act-01","final","--as","合集"), { clip: "合集" });
+  assert.deepEqual(state().tree[0].acts.map(a => a.name),["合集","final","act-01"]);
+  windowAction("go","cut","-c","合集");
+  const nested = await verifyScope("act",4);
+  assert.ok(Math.abs(nested.duration - lengths.final - lengths["act-01"]) < 0.001);
+  assert.deepEqual(nested.problems, []);
+  assert.notEqual(nested.picture, nested.active.v1);
+  assert.throws(() => windowAction("layers"), /open the nested clip/);
+  assert.throws(() => edit("clip","insert","合集","--into","final"), /cannot contain itself/);
+  windowAction("play");
+  const inner = await awaitTransport(t => t.playhead > 0.5);
+  assert.equal(inner.audio.a1.error, null);
+  assert.ok(Math.abs(inner.audio.a1.time - inner.playhead) < 0.3);
+  windowAction("pause");
+  windowAction("seek", String(lengths.final + 0.1));
+  const following = await awaitTransport(t => t.active.a1 !== inner.active.a1);
+  assert.equal(following.picture, null);
+  const added = edit("cut","append",moved.id,"-c","act-01").cut.clips.at(-1).id;
+  const grown = await awaitTransport(t => t.duration > nested.duration + 0.5);
+  assert.ok(Math.abs(grown.duration - lengths.final - edit("clip","list").clips.find(c => c.name === "act-01").durationSec) < 0.001);
+  edit("cut","delete",added,"-c","act-01");
+  await awaitTransport(t => Math.abs(t.duration - nested.duration) < 0.001);
+  assert.deepEqual(edit("clip","ungroup","合集"), { children: ["final","act-01"], removed: true });
+  assert.deepEqual(state().tree[0].acts.map(a => a.name),["final","act-01"]);
+  assert.notEqual(state().nav.act, "合集", "the removed group must not stay on screen");
+  console.log("PASS: grouped clips, nested playback, live edits inside a group and ungrouping");
+  windowAction("go","cut","-c","final");
   await verifyScope("act",2);
   edit("act","rename","final","结尾");
   assert.equal((await verifyScope("act",2)).act,"结尾");
@@ -570,6 +645,28 @@ try {
   assert.equal(branch("ep-02").expanded, true);
   assert.equal(state().actTab, "selects");
   assert.deepEqual(state().assets, []);
+  const poolInputs = edit("import", "-e", "ep-02", layerPng, layerPng);
+  assert.ok(poolInputs.every(a => a.relPath.startsWith("episodes/ep-02/generations/")));
+  windowAction("go", "pool", "-e", "ep-02");
+  const poolIds = poolInputs.map(a => a.id).sort();
+  const checkPool = async ids => {
+    for (let i = 0; i < 65 && state().assets.length !== ids.length; i++) await delay(50);
+    assert.deepEqual(state().assets.sort(), ids);
+    assert.equal(state().nav.kind, "pool");
+  };
+  await checkPool(poolIds);
+  const [v1, v2] = edit("pool", "list", "-e", "ep-02");
+  edit("pool", "edit", v2.assetId, "-e", "ep-02", "--title", "Night city", "--model", "Example", "--group", String(v1.number));
+  await checkPool([v1.assetId]);
+  windowAction("search", "Night city");
+  await checkPool([v2.assetId]);
+  windowAction("search", "");
+  edit("pool", "edit", v2.assetId, "-e", "ep-02", "--group", String(v2.number));
+  await checkPool(poolIds);
+  const numbered = edit("pool", "list", "-e", "ep-02");
+  assert.equal(numbered[1].number, v2.number);
+  assert.equal(numbered[1].title, "Night city");
+  console.log("PASS: episode pool import, live version stacking, version search and stable numbers");
   windowAction("go", "cut", "-e", "ep-02");
   assert.deepEqual(state().transport.clips, []);
   windowAction("go", "generations");
@@ -617,7 +714,26 @@ try {
   console.log("PASS: one All canvas, shared profile revision, media filtering and voice playback");
   windowAction("go", "character", "甲", "--tab", "visuals");
   assert.deepEqual(core().sort(), allIds);
+  const tagged = (...filters) => edit("asset", "list", "--references", "--character", "甲",
+    ...filters.flatMap(pair => ["--tag", pair]));
+  edit("asset", "tag", refs[0].id, "画风", "动漫");
+  edit("asset", "tag", refs[0].id, "view", "side profile");
+  edit("asset", "tag", refs[1].id, "画风", "真人");
+  assert.deepEqual(tagged("画风=动漫", "view=side profile").map(a => a.id), [refs[0].id]);
+  assert.deepEqual(tagged("画风=真人", "view=side profile"), []);
+  windowAction("search", "动漫");
+  for (let i = 0; i < 40 && state().assets.length !== 1; i++) await delay(50);
+  assert.deepEqual(state().assets, [refs[0].id]);
+  edit("asset", "tag", refs[0].id, "画风", "真人");
+  for (let i = 0; i < 40 && state().assets.length; i++) await delay(50);
+  assert.deepEqual(state().assets, [], "the existing media filter follows connected tag edits");
+  windowAction("search", "");
+  edit("asset", "untag", refs[0].id, "view");
+  assert.deepEqual(tagged("画风=真人").map(a => a.id).sort(), allIds);
+  assert.deepEqual(tagged("view=side profile"), []);
   edit("asset", "reject", refs[0].id);
+  assert.deepEqual(tagged("画风=真人").map(a => a.id), [refs[1].id]);
+  console.log("PASS: per-image tags, connected updates, intersection and Core filtering");
   assert.deepEqual(core(), [refs[1].id]);
   assert.deepEqual(state().assets.sort(), allIds, "rejected cards must remain on the canvas");
   edit("asset", "reject", refs[1].id);
@@ -626,21 +742,56 @@ try {
   assert.equal(review.length, 2);
   assert.ok(review.every(a => a.referenceRejected));
   assert.deepEqual(edit("asset", "list", "--character", "甲").map(a => a.id), [voice.id]);
+  windowAction("go", "ideas");
+  const emptyIdeas = edit("ideas", "get");
+  assert.equal(state().ideas.boardId, "inbox");
+  assert.equal(existsSync(join(project, "ideas", "boards.json")), false);
+  const [idea] = edit("ideas", "import", layerPng);
+  assert.deepEqual(edit("ideas", "media").map(a => a.id), [idea.id]);
+  assert.equal(edit("asset", "list").some(a => a.id === idea.id), false);
+  assert.equal(edit("asset", "list", "--references").some(a => a.id === idea.id), false);
+  const ideas = [{ ...emptyIdeas.boards[0], cards: [
+    { id: "art", mediaPath: idea.relPath, text: "Study", x: 8, y: 4, width: 300, height: 200, color: "" },
+    { id: "note", text: "临时想法", x: 360, y: 80, width: 210, height: 180, color: "#fff2bb" },
+  ], links: [{ id: "a", from: "note", to: "art" }] },
+  { id: "sky", name: "Skyline", cards: [], links: [], strokes: [] }];
+  const updatedIdeas = edit("ideas", "set", "--text", JSON.stringify(ideas), "--expect", emptyIdeas.revision);
+  for (let i = 0; i < 55 && state().ideas?.revision !== updatedIdeas.revision; i++) await delay(80);
+  assert.deepEqual(state().ideas, { boardId: "inbox", boardCount: 2, cardCount: 2,
+    dirty: false, conflict: false, error: null, revision: updatedIdeas.revision });
+  windowAction("search", "Study");
+  assert.equal(state().search, "Study");
+  assert.throws(() => edit("ideas", "set", "--text", JSON.stringify(ideas), "--expect", emptyIdeas.revision), /revision conflict/);
+  windowAction("go", "character", "甲", "--tab", "visuals");
+  assert.equal(state().ideas, null);
+  assert.deepEqual(state().assets.sort(), allIds);
+  windowAction("go", "ideas");
+  assert.equal(state().ideas.cardCount, 2);
+  assert.equal(state().search, "");
+  console.log("PASS: project Ideas stay separate from production media and follow connected edits");
   windowAction("close");
   assert.equal(state().projectRoot,null);
   assert.equal(edit("status").stats.watching,false);
   assert.deepEqual(core(), []);
+  assert.equal(edit("ideas", "get").revision, updatedIdeas.revision);
   const otherProject = join(tmp, "A different film");
   windowAction("open", otherProject, "--create");
   assert.deepEqual(terminal("list").tabs.map(t => [t.id, t.name]), [[1, "Terminal 1"]]);
   assert.deepEqual(state().tree, defaultTree);
   assert.deepEqual(state().library,{query:"",kind:null,collapsed:[],count:0});
+  windowAction("go", "ideas");
+  assert.equal(state().ideas.boardCount, 1);
+  assert.equal(state().ideas.cardCount, 0);
+  assert.deepEqual(cli("--active", "ideas", "media"), []);
   windowAction("go","memory");
   assert.deepEqual(state().memory.expanded, ["."]);
   assert.deepEqual(cli("--active", "memory", "list").entries, []);
   windowAction("close");
   windowAction("forget",otherProject);
   windowAction("open",project);
+  windowAction("go", "ideas");
+  assert.equal(state().ideas.revision, updatedIdeas.revision);
+  assert.equal(state().ideas.cardCount, 2);
   assert.deepEqual(core(), []);
   edit("asset", "restore", refs[1].id);
   assert.deepEqual(core(), [refs[1].id]);
@@ -748,6 +899,10 @@ try {
         return t.native?.status === "ready" && condition(t, t.native);
       });
       await nativeAt((t, p) => !p.playing);
+      // The WebView reads each waveform through the real command, not the indexed bars.
+      const sounds = edit("cut", "show", ...scope).cut.clips.filter(c => c.track !== "v1").length;
+      await nativeAt(t => t.timeline.detailedWaveforms === sounds);
+      console.log(`PASS: ${sounds} detailed waveforms from the desktop command`);
       windowAction("seek", "0.25");
       const before = await nativeAt((t, p) => !p.playing && p.seq > 0 && Math.abs(p.time - 0.25) < 0.01);
       assert.deepEqual([before.native.width, before.native.height], [1280, 720]);
@@ -763,8 +918,14 @@ try {
         assert.equal(updated.playhead, before.playhead);
       }
       edit("cut", "fade", before.active.a1, "--in", "0.5", "--out", "0", ...scope);
-      const start = await nativeAt((t, p) => !p.playing && p.seq === 0 && Math.abs(p.time - 0.25) < 0.01);
-      console.log("PASS: picture fades retain the native session and A1 fades replace the silent mix");
+      await nativeAt((t, p) => !p.playing && p.seq === 0 && Math.abs(p.time - 0.25) < 0.01);
+      // The volume of a linked picture belongs to its sound and also replaces the mix.
+      windowAction("seek", "0.3");
+      await nativeAt((t, p) => p.seq > 0 && Math.abs(p.time - 0.3) < 0.01);
+      edit("cut", "volume", first.id, "--db", "9", ...scope);
+      assert.equal(edit("cut", "show", ...scope).cut.clips.find(c => c.id === before.active.a1).volumeDb, 9);
+      const start = await nativeAt((t, p) => !p.playing && p.seq === 0 && Math.abs(p.time - 0.3) < 0.01);
+      console.log("PASS: picture fades retain the native session and A1 fades and volumes replace the silent mix");
       windowAction("play");
       const moving = await nativeAt((t, p) => p.playing && p.time > 0.55);
       assert.ok(Math.abs(moving.native.time - moving.playhead) < 0.25);
@@ -792,6 +953,20 @@ try {
       await nativeAt((t, p) => p.playing && p.time > 0.1 && p.time < 1);
       windowAction("stop");
       await nativeAt((t, p) => !p.playing && p.time < 0.01 && t.playhead === 0);
+
+      // The native player opens nested clips itself, including their voices.
+      edit("clip", "group", "结尾", "act-01", "--as", "合集", "-e", "序");
+      windowAction("go", "cut", "-e", "序", "-c", "合集");
+      await verifyScope("act", 4);
+      windowAction("seek", "1.25");
+      await nativeAt((t, p) => !p.playing && Math.abs(p.time - 1.25) < 0.01 && t.picture !== t.active.v1);
+      windowAction("play");
+      const through = await nativeAt((t, p) => p.playing && p.time > 1.8);
+      assert.ok(Math.abs(through.native.time - through.playhead) < 0.25);
+      windowAction("stop");
+      edit("clip", "ungroup", "合集", "-e", "序");
+      console.log("PASS: native playback through nested clips");
+
       const originalScope = ["-e", "序", "--scope", "original"];
       windowAction("go", "cut", ...originalScope);
       const layered = await verifyScope("original", 5);
@@ -802,12 +977,17 @@ try {
       assert.equal(adjusted.selectedLayerId, "badge");
       windowAction("layers", "--close");
       windowAction("play");
-      const composite = await nativeAt((t, p) => p.playing && p.time > 0.5 &&
-        t.monitor?.time > 0.25 && !t.monitor.paused, "native-audio");
+      // The picture can run ahead while the native clock starts. It has to
+      // settle on that clock, so wait for the two to agree. A busy machine
+      // can reach the end of this short cut first. Play it again then.
+      const composite = await nativeAt((t, p) => {
+        if (!t.playing) windowAction("play");
+        return p.playing && p.time > 0.5 && t.monitor?.time > 0.25 && !t.monitor.paused &&
+          Math.abs(t.monitor.time - p.time) < 0.3;
+      }, "native-audio");
       assert.equal(composite.selectedLayerId, null);
       assert.equal(composite.monitor.muted, true);
       assert.equal(composite.monitor.error, null);
-      assert.ok(Math.abs(composite.monitor.time - composite.native.time) < 0.3);
       const renderer = composite.compositor;
       assert.ok(["webgl2", "dom"].includes(renderer.mode));
       if (renderer.mode === "webgl2") {

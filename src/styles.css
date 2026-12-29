@@ -11,6 +11,7 @@
 @import "./styles/videoPreview.css";
 @import "./styles/assetMedia.css";
 @import "./styles/assetActions.css";
+@import "./styles/assetFileMenu.css";
 @import "./styles/srtEditor.css";
 @import "./styles/draftView.css";
 @import "./styles/storyboard.css";
@@ -20,6 +21,7 @@
 @import "./styles/cutView.css";
 @import "./styles/cutMonitor.css";
 @import "./styles/shotLayers.css";
+@import "./styles/sourceMonitor.css";
 @import "./styles/cutLayout.css";
 @import "./styles/cutScope.css";
 @import "./styles/timeline.css";
@@ -27,5 +29,8 @@
 @import "./styles/statusHud.css";
 @import "./styles/projectsHome.css";
 @import "./styles/imagePreview.css";
+@import "./styles/imageTags.css";
 @import "./styles/newProject.css";
+@import "./styles/ideas.css";
+@import "./styles/ideasCanvas.css";
 @import "./styles/utilities.css";

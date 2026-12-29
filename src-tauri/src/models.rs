@@ -61,6 +61,35 @@ impl AssetStatus {
     }
 }
 
+pub type AssetTags = BTreeMap<String, String>;
+
+pub(crate) fn tag_text(text: &str) -> Result<&str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Image tag keys and values cannot be blank.".into());
+    }
+    Ok(text)
+}
+
+pub(crate) fn tag_key(key: &str) -> Result<&str, String> {
+    if key.contains('=') {
+        return Err("Image tag keys cannot contain '='.".into());
+    }
+    tag_text(key)
+}
+
+pub(crate) fn normalized_tags(tags: AssetTags) -> Result<AssetTags, String> {
+    let mut result = AssetTags::new();
+    for (key, value) in tags {
+        let key = tag_key(&key)?;
+        let value = tag_text(&value)?;
+        if result.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("Duplicate image tag key: {key}"));
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
@@ -83,6 +112,8 @@ pub struct Asset {
     pub picked: bool,
     #[serde(default)]
     pub reference_rejected: bool,
+    #[serde(default)]
+    pub tags: AssetTags,
     pub note: String,
     pub srt_text: Option<String>,
     pub error: Option<String>,
@@ -102,8 +133,29 @@ pub struct AssetEditorial {
     // independent of take selection and starred voices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reference_rejected: bool,
+    #[serde(default, skip_serializing_if = "AssetTags::is_empty")]
+    pub tags: AssetTags,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<Generation>,
+}
+
+/// Authored metadata follows the source through renames and legacy act moves.
+/// The episode UUID distinguishes moving a source to a different pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Generation {
+    pub episode: String,
+    pub number: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub group: u32,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f64; 2]>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +167,9 @@ pub struct BoardManifest {
     pub version: u32,
     #[serde(default)]
     pub assets: BTreeMap<String, AssetEditorial>,
+    /// Last number issued per episode UUID, including deleted originals.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pool_counters: BTreeMap<String, u32>,
 }
 
 fn default_version() -> u32 {
@@ -127,6 +182,7 @@ impl Default for BoardManifest {
             version: 1,
             extra: BTreeMap::new(),
             assets: BTreeMap::new(),
+            pool_counters: BTreeMap::new(),
         }
     }
 }
@@ -193,6 +249,15 @@ pub struct ClipData {
     pub fade_in_sec: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fade_out_sec: f64,
+    /// Decibels above or below the source, on sound clips only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub volume_db: f64,
+    /// Silent for now. The volume above stays for later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// This block plays another clip through to its end, however long it gets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_end: bool,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -214,6 +279,12 @@ pub struct CutTimeline {
     pub subtitles: Option<Arc<crate::subtitles::SubtitleTrack>>,
 }
 
+impl PartialEq for CutTimeline {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_metadata(other) && self.clips == other.clips
+    }
+}
+
 impl Default for CutTimeline {
     fn default() -> Self {
         Self {
@@ -228,13 +299,16 @@ impl Default for CutTimeline {
 pub(crate) type GainEnvelopes = BTreeMap<String, GainEnvelope>;
 
 /// Derived for a particular cut snapshot. Indices address its clips directly.
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaybackPlan {
     pub duration_sec: f64,
     pub v1: Vec<Span>,
     pub a1: Vec<Span>,
     pub a2: Vec<Span>,
+    // Nested clips can bring more voices than A1 and A2. Authored cuts cannot.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub voices: BTreeMap<String, Vec<Span>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub envelopes: GainEnvelopes,
 }
@@ -275,6 +349,10 @@ impl CutTimeline {
             v1: self.track_spans("v1"),
             a1: self.track_spans("a1"),
             a2: self.track_spans("a2"),
+            voices: self.sound_tracks()[2..]
+                .iter()
+                .map(|track| ((*track).to_owned(), self.track_spans(track)))
+                .collect(),
             envelopes: self
                 .clips
                 .iter()
@@ -284,6 +362,19 @@ impl CutTimeline {
                 })
                 .collect(),
         }
+    }
+
+    /// Every sound lane, in mixing order.
+    pub(crate) fn sound_tracks(&self) -> Vec<&str> {
+        let mut tracks = vec!["a1", "a2"];
+        let more: std::collections::BTreeSet<_> = self
+            .clips
+            .iter()
+            .map(|clip| clip.track.as_str())
+            .filter(|track| !matches!(*track, "v1" | "a1" | "a2"))
+            .collect();
+        tracks.extend(more);
+        tracks
     }
 
     pub fn duration_sec(&self) -> f64 {

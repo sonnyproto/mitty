@@ -2,6 +2,8 @@ export type MediaKind = "video" | "image" | "audio";
 
 export type AssetStatus = "pending" | "thumb_ready" | "ready" | "error";
 
+export type AssetTags = Record<string, string>;
+
 export interface Asset {
   id: string;
   relPath: string;
@@ -21,6 +23,7 @@ export interface Asset {
   canvasY: number;
   picked: boolean;
   referenceRejected: boolean;
+  tags: AssetTags;
   note: string;
   srtText: string | null;
   error: string | null;
@@ -141,6 +144,11 @@ export interface TimelineClip {
   durationSec: number;
   fadeInSec?: number;
   fadeOutSec?: number;
+  /** Decibels from the original level. Sound clips only. */
+  volumeDb?: number;
+  muted?: boolean;
+  /** A nested clip that follows the end of its source. */
+  toEnd?: boolean;
   composition?: Composition;
 }
 
@@ -154,7 +162,25 @@ export interface ActSection {
   durationSec: number;
 }
 
-export type ReorderActs = (ep: EpisodeInfo, from: number, to: number) => void;
+/** One clip and the clips its timeline plays. Derived, never stored. */
+export interface ClipRow {
+  name: string;
+  durationSec: number;
+  clipCount: number;
+  children: string[];
+  topLevel: boolean;
+  firstVideoId?: string;
+  problem?: string;
+}
+
+export interface ClipOutline {
+  episode: string;
+  clips: ClipRow[];
+  original: boolean;
+}
+
+// Move a clip to the place of another visible one.
+export type ReorderActs = (ep: EpisodeInfo, name: string, target: string) => void;
 export type CutTarget = { scope: "episode" | "original"; act?: undefined } | { scope: "act"; act: string };
 export type CutNav = { kind: "cut"; episodeId: string } & CutTarget;
 export type DescriptionNav = { kind: "description"; episodeId: string; act?: string };
@@ -210,16 +236,27 @@ export interface CutTimeline {
 export type CutHistoryDirection = "undo" | "redo";
 
 export type PlaybackSpan = [startSec: number, endSec: number, clipIndex: number];
-// Rust sends clip-local [seconds, gain] points only for clips with a fade.
+// Rust sends clip-local [seconds, gain] points only for clips with a fade or a volume.
 export type GainEnvelopes = Record<string, [seconds: number, gain: number][]>;
 export type PlaybackPlan = Record<TimelineClip["track"], PlaybackSpan[]> & {
   durationSec: number;
   envelopes?: GainEnvelopes;
+  /** Sound beyond A2, when nested clips overlap the outer timeline's sound. */
+  voices?: Record<string, PlaybackSpan[]>;
 };
+
+/** Every nested clip opened down to its media. Only for playback. */
+export interface CutProgram {
+  clips: TimelineClip[];
+  playback: PlaybackPlan;
+  problems: string[];
+}
 
 export interface CutState {
   cut: CutTimeline;
   playback: PlaybackPlan;
+  /** Present only while this timeline plays other clips. */
+  program?: CutProgram;
   // An opaque handle supplied only for cuts supported by the native player.
   nativePlan?: string;
   nativeAudioOnly?: boolean;
@@ -261,7 +298,7 @@ export type ActTab = "draft" | "storyboard" | "selects" | "generations";
 export type LibraryTab = "all" | "visuals" | "voices" | "profile";
 
 export type LibraryKind = "character" | "location" | "prop";
-export type ProjectSection = "character" | "location" | "episode";
+export type ProjectSection = "character" | "location" | "episode" | "ideas";
 export type BucketKind = LibraryKind | "act" | "episode";
 
 export type TrashItem =
@@ -274,10 +311,12 @@ export type TrashItem =
 export type TrashHandler = (item: TrashItem) => void;
 
 export type NavSection =
+  | { kind: "ideas" }
   | { kind: "collection"; collection: "character" | "location"; filtered?: boolean }
   | { kind: "memory"; path: string }
   | { kind: LibraryKind; name: string }
   | { kind: "generations" }
+  | { kind: "pool"; episodeId: string; act?: never }
   | { kind: "act"; episodeId: string; act: string }
   | DescriptionNav
   | CutNav;

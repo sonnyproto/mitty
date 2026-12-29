@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -107,11 +107,17 @@ impl StoryboardShot {
     }
 }
 
-fn checked_image(rt: &ProjectRuntime, act_dir: &str, path: &str) -> Result<PathBuf, String> {
-    if !Path::new(path).starts_with(act_dir) && !project::is_library_image(path, MediaKind::Image) {
-        return Err("Choose an image in this act or the shared library.".into());
+fn image_path(rt: &ProjectRuntime, ep: &EpisodeInfo, path: &str) -> Result<PathBuf, String> {
+    if !project::in_pool(ep, path) && !project::is_library_image(path, MediaKind::Image) {
+        return Err(
+            "Choose an image in this episode’s Generation Pool or the shared library.".into(),
+        );
     }
-    let file = project::inside(&rt.root, path)?;
+    project::inside(&rt.root, path)
+}
+
+fn checked_image(rt: &ProjectRuntime, ep: &EpisodeInfo, path: &str) -> Result<PathBuf, String> {
+    let file = image_path(rt, ep, path)?;
     if !file.is_file()
         || !rt
             .db
@@ -141,6 +147,34 @@ pub(crate) struct Storyboard {
     path: PathBuf,
     original: Option<String>,
     document: Document,
+}
+
+// Undo can put a missing or rejected frame back on its original shot even
+// after the deletion was saved. Remember only displaced assignments, never
+// image data. New assignments and reference preparation still require Core.
+#[derive(Default)]
+pub(crate) struct FrameHistory {
+    revision: String,
+    removed: VecDeque<(String, usize, String)>,
+}
+
+impl FrameHistory {
+    fn contains(&self, shot: &str, slot: usize, path: &str) -> bool {
+        self.removed
+            .iter()
+            .rev()
+            .any(|(id, i, image)| id == shot && *i == slot && image == path)
+    }
+
+    fn remember(&mut self, displaced: Vec<(String, usize, String)>) {
+        const LIMIT: usize = 1024;
+        for entry in displaced {
+            if self.removed.len() == LIMIT {
+                self.removed.pop_front();
+            }
+            self.removed.push_back(entry);
+        }
+    }
 }
 
 fn read_file(path: &Path) -> Result<Option<String>, String> {
@@ -266,14 +300,17 @@ impl Storyboard {
     fn replace(
         &mut self,
         rt: &ProjectRuntime,
-        act_dir: &str,
+        ep: &EpisodeInfo,
         mut shots: Vec<StoryboardShot>,
+        history: &mut FrameHistory,
+        restoring: bool,
     ) -> Result<(), String> {
         validate(&shots)?;
-        let previous: HashMap<_, _> = self.document.shots.iter().map(|s| (&s.id, s)).collect();
+        let mut previous: HashMap<_, _> = self.document.shots.iter().map(|s| (&s.id, s)).collect();
         let mut checked = HashSet::new();
+        let mut displaced = Vec::new();
         for shot in &mut shots {
-            let old = previous.get(&shot.id);
+            let old = previous.remove(&shot.id);
             if let Some(old) = old {
                 for (key, value) in &old.extra {
                     shot.extra
@@ -282,19 +319,38 @@ impl Storyboard {
                 }
             }
             let before = old.map_or([None, None], |s| s.frames());
-            for (frame, prior) in shot.frames().into_iter().zip(before) {
+            for (slot, (frame, prior)) in shot.frames().into_iter().zip(before).enumerate() {
+                if frame == prior {
+                    continue;
+                }
+                if let Some(image) = prior {
+                    displaced.push((shot.id.clone(), slot, image.to_owned()));
+                }
                 let Some(path) = frame else { continue };
                 // Check each assignment separately, allowing unchanged frames
                 // to go offline or become rejected even if the other changes.
-                if prior == Some(path) || !checked.insert(path) {
+                if checked.contains(path) {
                     continue;
                 }
-                checked_image(rt, act_dir, path)?;
+                if restoring && history.contains(&shot.id, slot, path) {
+                    image_path(rt, ep, path)?;
+                    continue;
+                }
+                checked_image(rt, ep, path)?;
+                checked.insert(path);
             }
         }
         if self.document.shots != shots {
+            for shot in previous.into_values() {
+                for (slot, frame) in shot.frames().into_iter().enumerate() {
+                    if let Some(image) = frame {
+                        displaced.push((shot.id.clone(), slot, image.to_owned()));
+                    }
+                }
+            }
             self.document.shots = shots;
             self.save()?;
+            history.remember(displaced);
         }
         Ok(())
     }
@@ -307,17 +363,94 @@ impl ProjectRuntime {
         act_id: Option<&str>,
         change: Option<(Vec<StoryboardShot>, Option<&str>)>,
     ) -> Result<StoryboardView, String> {
-        let _guard = self.edit_lock()?;
+        self.edit_storyboard(episode_id, act_id, change, false)
+    }
+
+    pub(crate) fn edit_storyboard(
+        &self,
+        episode_id: Option<&str>,
+        act_id: Option<&str>,
+        change: Option<(Vec<StoryboardShot>, Option<&str>)>,
+        restoring: bool,
+    ) -> Result<StoryboardView, String> {
+        let mut guard = self.edit_lock()?;
         let ep = self.resolve_episode(episode_id, None)?;
         let act = project::act(&ep, act_id)?;
         let mut board = Storyboard::read(&self.root, &ep, act)?;
+        let mut revision = board.revision();
+        let histories = &mut guard.storyboard_frames;
+        if histories
+            .get(&board.path)
+            .is_some_and(|h| h.revision != revision)
+        {
+            histories.remove(&board.path);
+        }
         if let Some((shots, expected)) = change {
-            project::check_expected(&board.revision(), expected)?;
-            board.replace(self, &project::act_dir(&ep, act), shots)?;
+            project::check_expected(&revision, expected)?;
+            let history = histories.entry(board.path.clone()).or_default();
+            board.replace(self, &ep, shots, history, restoring)?;
+            revision = board.revision();
+            history.revision.clone_from(&revision);
         }
         Ok(StoryboardView {
-            revision: board.revision(),
+            revision,
             shots: board.document.shots,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_after_autosave_can_only_relink_the_same_offline_frame() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        project::init(&root).unwrap();
+        let plan = root.join("episodes/ep-01/acts/act-01/storyboard.json");
+        let lease = ProjectRuntime::try_lease(&root).unwrap().unwrap();
+        let rt = ProjectRuntime::open(root, None, lease).unwrap();
+        let original = serde_json::json!({
+            "id": "first", "durationMs": 1300, "notes": "Keep",
+            "imagePath": "assets/locations/Station/start.png",
+            "endImagePath": "assets/locations/Station/end.png"
+        });
+        let document = serde_json::json!({"version": 1, "shots": [original]});
+        fs::write(&plan, document.to_string()).unwrap();
+        let saved = rt.storyboard(None, None, None).unwrap();
+        let removed = rt
+            .storyboard(None, None, Some((vec![], Some(&saved.revision))))
+            .unwrap();
+        let restore = |shots, rev: &str, undo| {
+            rt.edit_storyboard(
+                None,
+                None,
+                Some((serde_json::from_value(shots).unwrap(), Some(rev))),
+                undo,
+            )
+        };
+        let mut swapped = original.clone();
+        swapped["imagePath"] = original["endImagePath"].clone();
+        let mut duplicate = original.clone();
+        duplicate["id"] = "copy".into();
+        for attempt in [
+            serde_json::json!([swapped]),
+            serde_json::json!([original, duplicate]),
+        ] {
+            assert!(restore(attempt, &removed.revision, true).is_err());
+        }
+        let shots = || document["shots"].clone();
+        assert!(restore(shots(), &removed.revision, false).is_err());
+        assert!(restore(shots(), &saved.revision, true).is_err());
+        let restored = restore(shots(), &removed.revision, true).unwrap();
+        assert_eq!(restored.revision, saved.revision);
+        rt.storyboard(None, None, Some((vec![], Some(&restored.revision))))
+            .unwrap();
+
+        // An unrelated disk revision ends the old undo chain.
+        fs::write(&plan, r#"{"version":1,"shots":[],"other":true}"#).unwrap();
+        let external = rt.storyboard(None, None, None).unwrap();
+        assert!(restore(shots(), &external.revision, true).is_err());
     }
 }

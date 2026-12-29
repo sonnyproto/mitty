@@ -14,16 +14,17 @@ export interface DragSnapshot {
   resolving?: Promise<void>;
 }
 
-// Capture candidates once. Rust decides which linked clips actually change.
+// Capture candidates once: the dragged clips, and for a trim the clips beside
+// them that stop it or give way. Rust decides which of them actually change.
 // Keep compositions, extension fields, waveforms and the rest of the cut off IPC.
-export function dragSnapshot(cut: CutTimeline, selected: TimelineClip, assets: ReadonlyMap<string, Asset>): DragSnapshot {
-  const clips = cut.clips
-    .filter(c => c.id === selected.id || (selected.linkId != null && c.linkId === selected.linkId))
+export function dragSnapshot(candidates: readonly TimelineClip[], dragged: ReadonlySet<string>, assets: ReadonlyMap<string, Asset>): DragSnapshot {
+  const clips = candidates
     .map(({ id, linkId, track, assetId, assetRelPath, startSec, inSec, durationSec, fadeInSec, fadeOutSec }) =>
       ({ id, linkId, track, assetId, assetRelPath, startSec, inSec, durationSec, fadeInSec, fadeOutSec }));
   const durationsMs: Record<string, number> = Object.create(null);
   const unresolved = new Set<string>();
   for (const { id, assetId } of clips) {
+    if (!dragged.has(id)) continue;
     const asset = assets.get(assetId);
     if (!asset || asset.mediaKind === "image") continue;
     if (asset.durationMs && asset.durationMs > 0) durationsMs[assetId] = asset.durationMs;

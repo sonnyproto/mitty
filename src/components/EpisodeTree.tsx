@@ -1,23 +1,29 @@
 import { InlineNameField, folderNameError } from "./InlineNameField";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlignLeft, ChevronRight, FileText, Folder, FolderOpen, Images, PanelsTopLeft, Pencil, Plus, Scissors, Star,
+  AlignLeft, ChevronRight, FileText, Folder, FolderOpen, Group, Images, PanelsTopLeft, Pencil, Plus, Scissors, Square,
+  SquareCheck, Ungroup,
 } from "lucide-react";
 import { useEditing } from "../control";
 import { ActGrip } from "./CutScope";
-import { countTakes, descriptionTitle, folderKey, folderLabel, nextFolder, tabLabels, type StoryKind } from "../storyTree";
+import { inPool } from "../pool";
+import { seconds, type ClipTree } from "../clipOutline";
+import { folderKey, folderLabel, nextFolder, tabLabels, type StoryKind } from "../storyTree";
 import type { ActTab, Asset, EpisodeInfo, NavSection, ReorderActs, TrashHandler } from "../types";
 import { TrashButton } from "./TrashButton";
 
 export interface EpisodeTreeProps {
   episode: EpisodeInfo;
   episodes: EpisodeInfo[];
+  clips: ClipTree;
   assets: Asset[];
   nav: NavSection;
   actTab: ActTab;
   expanded: Set<string>;
   onReorder: ReorderActs;
   onTrash: TrashHandler;
+  onGroup: (names: string[]) => void;
+  onUngroup: (name: string) => void;
   onExpand: (episode: string, act: string | undefined, open: boolean) => void;
   onNavigate: (next: NavSection, tab?: ActTab) => void;
   onCreateBucket: (kind: StoryKind, name: string, parent?: EpisodeInfo) => void;
@@ -27,13 +33,13 @@ export interface EpisodeTreeProps {
 const pages = [
   { tab: "draft", icon: FileText },
   { tab: "storyboard", icon: PanelsTopLeft },
-  { tab: "selects", icon: Star },
-  { tab: "generations", icon: Images },
 ] as const;
 
 interface EditFolder {
   parent?: EpisodeInfo;
   oldName?: string;
+  /** A clip used in two groups has two rows. */
+  place?: string;
 }
 
 export function StoryNameField({ edit, siblings, onSave, onCancel, modal = false }: {
@@ -49,7 +55,7 @@ export function StoryNameField({ edit, siblings, onSave, onCancel, modal = false
   const initial = folderLabel(kind, suggestion);
   return (
     <InlineNameField className="sb-create-form tree-form" initial={initial}
-      label={(oldName ? "Rename " : "New ") + kind}
+      label={(oldName ? "Rename " : "New ") + (parent ? "clip" : "episode")}
       submitLabel={modal ? "Create episode" : undefined}
       cancelInitialOnBlur={!oldName}
       resolve={value => ({
@@ -61,15 +67,23 @@ export function StoryNameField({ edit, siblings, onSave, onCancel, modal = false
 }
 
 export function EpisodeTree({
-  episode: ep, episodes, assets, nav, actTab, expanded, onExpand, onReorder, onNavigate, onCreateBucket, onRenameBucket, onTrash,
+  episode: ep, episodes, clips, assets, nav, actTab, expanded, onExpand, onReorder, onNavigate, onCreateBucket, onRenameBucket,
+  onGroup, onUngroup, onTrash,
 }: EpisodeTreeProps) {
   const [edit, setEdit] = useState<EditFolder | null>(null);
+  // Null outside selection. Command or Shift-click starts one directly.
+  const [picked, setPicked] = useState<string[] | null>(null);
   useEditing(edit !== null);
-  const counts = useMemo(() => countTakes(assets, episodes), [assets, episodes]);
+  const poolCount = useMemo(() => assets.filter(a => inPool(ep, a.relPath)).length, [assets, ep]);
+  const poolActive = nav.kind === "pool" && nav.episodeId === ep.id;
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     root.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
   }, [nav, actTab]);
+  // Episodes stay available in projects that already use more than one.
+  const single = episodes.length < 2;
+  const top = clips.top;
+  const chosen = top.filter(name => picked?.includes(name));
 
   const field = (target: EditFolder) => {
     const kind = target.parent ? "act" : "episode";
@@ -87,32 +101,69 @@ export function EpisodeTree({
     );
   };
 
-  const folder = (ep: EpisodeInfo, act: string | undefined, children: () => ReactNode) => {
+  const toggle = (name: string, range: boolean) => setPicked(old => {
+    const anchor = old?.at(-1);
+    if (range && anchor && anchor !== name) {
+      const [from, to] = [top.indexOf(anchor), top.indexOf(name)].sort((a, b) => a - b);
+      return [...new Set([...old!.slice(0, -1), ...top.slice(from, to + 1).filter(item => item !== name), name])];
+    }
+    return old?.includes(name) ? old.filter(item => item !== name) : [...old ?? [], name];
+  });
+
+  const description = (act?: string) => {
+    const current = nav.kind === "description" && nav.episodeId === ep.id && nav.act === act;
+    return <button
+      type="button"
+      className={`sb-item tree-page${!act ? " tree-episode-page" : ""}${current ? " is-active" : ""}`}
+      aria-current={current ? "page" : undefined}
+      onClick={() => onNavigate({ kind: "description", episodeId: ep.id, act })}
+    >
+      <AlignLeft className="sb-item-icon" size={14} aria-hidden />
+      <span className="sb-item-label">Description</span>
+    </button>;
+  };
+
+  const folder = (act: string | undefined, outer: string[], children: () => ReactNode) => {
     const key = folderKey(ep.id, act);
-    const open = expanded.has(key);
+    const place = [...outer, act ?? ""].join("/");
+    const open = expanded.has(key) && !(act && picked);
     const kind = act ? "act" : "episode";
     const id = act ?? ep.id;
     const label = folderLabel(kind, id);
     const parent = act ? ep : undefined;
-    const active = "episodeId" in nav && nav.episodeId === ep.id &&
-      (!act || nav.act === act);
-    const describing = nav.kind === "description" && nav.episodeId === ep.id && nav.act === act;
-    const rename = () => setEdit({ parent, oldName: id });
-    const Icon = open ? FolderOpen : Folder;
+    const active = "episodeId" in nav && nav.episodeId === ep.id && (!act || nav.act === act);
+    const rename = () => setEdit({ parent, oldName: id, place });
+    const row = act ? clips.row(act) : undefined;
+    const inner = act ? clips.children(act) : [];
+    const nested = !!act && !!outer.length;
+    const selecting = !!act && !nested && !!picked;
+    const checked = selecting && picked!.includes(act);
+    const Icon = selecting ? checked ? SquareCheck : Square : inner.length ? Group : open ? FolderOpen : Folder;
+    const detail = row && [
+      row.durationSec > 0 && seconds(row.durationSec),
+      inner.length > 0 && `${inner.length} ${inner.length === 1 ? "clip" : "clips"} inside`,
+      row.problem,
+    ].filter(Boolean).join(" · ");
     return (
-      <div key={key} data-act-list={act ? undefined : true} className={`tree-folder tree-${kind}`} role="group" aria-label={label}>
-        {edit?.oldName === id && edit.parent?.id === parent?.id ? field(edit) : (
-          <div className="sb-item-row" data-act-row={act ? true : undefined}>
-            {act && <ActGrip episode={ep} name={act} reorder={onReorder} />}
+      <div key={place} data-act-list={act ? undefined : true} className={`tree-folder tree-${kind}`} role="group" aria-label={label}>
+        {edit?.oldName === id && edit.place === place ? field(edit) : (
+          <div className="sb-item-row" data-act-row={act && !nested ? true : undefined}>
+            {act && !nested && !selecting && <ActGrip episode={ep} names={top} name={act} reorder={onReorder} />}
             <button
               type="button"
               className={`sb-item tree-toggle${active && !open ? " has-current" : ""}`}
-              title={label}
-              aria-expanded={open}
+              title={detail ? `${label} · ${detail}` : label}
+              aria-expanded={selecting ? undefined : open}
+              aria-pressed={selecting ? checked : undefined}
               aria-keyshortcuts="F2"
-              onClick={() => onExpand(ep.id, act, !open)}
-              onDoubleClick={rename}
+              onClick={event => {
+                if (selecting || (act && !nested && (event.metaKey || event.ctrlKey || event.shiftKey))) {
+                  toggle(act!, event.shiftKey);
+                } else onExpand(ep.id, act, !open);
+              }}
+              onDoubleClick={selecting ? undefined : rename}
               onKeyDown={event => {
+                if (selecting) return;
                 if (event.key === "F2") rename();
                 else if (event.key === "ArrowRight" || event.key === "ArrowLeft")
                   onExpand(ep.id, act, event.key === "ArrowRight");
@@ -120,88 +171,119 @@ export function EpisodeTree({
                 event.preventDefault();
               }}
             >
-              <ChevronRight className="tree-chevron" size={14} aria-hidden />
+              {!selecting && <ChevronRight className="tree-chevron" size={14} aria-hidden />}
               <Icon className="tree-icon" size={16} aria-hidden />
               <span className="sb-item-label">{label}</span>
             </button>
-            <button type="button" className="sb-rename-btn" title={`Rename ${kind}`}
+            {!selecting && <button type="button" className="sb-rename-btn" title={act ? "Rename clip" : "Rename episode"}
               aria-label={`Rename ${label}`} onClick={rename}>
               <Pencil size={12} aria-hidden />
-            </button>
-            {(act ? ep.acts.length > 1 : !ep.implicitRoot && episodes.length > 1) &&
+            </button>}
+            {!selecting && (act ? !nested && ep.acts.length > 1 : !ep.implicitRoot) &&
               <TrashButton className="sb-rename-btn" label={label} onTrash={onTrash}
                 item={act ? { kind, episode: ep.id, act, implicit: ep.implicitRoot } :
                   { kind: "episode", episode: ep.id }} />}
           </div>
         )}
         {open && <div className="tree-children">
-          <button
-            type="button"
-            className={`sb-item tree-page${!act ? " tree-episode-page" : ""}${describing ? " is-active" : ""}`}
-            aria-current={describing ? "page" : undefined}
-            onClick={() => onNavigate({ kind: "description", episodeId: ep.id, act })}
-          >
-            <AlignLeft className="sb-item-icon" size={14} aria-hidden />
-            <span className="sb-item-label">{descriptionTitle(act)}</span>
-          </button>
+          {description(act)}
           {children()}
         </div>}
       </div>
     );
   };
 
-  return (
-    <div ref={root} className="sb-group episode-tree" role="group" aria-label="Current episode">
-      {folder(ep, undefined, () => (
-        <>
-          {ep.acts.map(act => folder(ep, act, () => {
-            const count = counts.get(folderKey(ep.id, act));
-            const editingCut = nav.kind === "cut" && nav.episodeId === ep.id && nav.act === act;
-            return <>{pages.map(({ tab, icon: Icon }) => {
-              const current = nav.kind === "act" && nav.episodeId === ep.id && nav.act === act && actTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`sb-item tree-page${current ? " is-active" : ""}`}
-                  aria-current={current ? "page" : undefined}
-                  onClick={() => onNavigate({ kind: "act", episodeId: ep.id, act }, tab)}
-                >
-                  <Icon className="sb-item-icon" size={14} aria-hidden />
-                  <span className="sb-item-label">{tabLabels[tab]}</span>
-                  {(tab === "generations" || tab === "selects") && !!count?.[tab] && <span className="sb-count">{count[tab]}</span>}
-                </button>
-              );
-            })}
-              <button
-                type="button"
-                className={`sb-item tree-page${editingCut ? " is-active" : ""}`}
-                aria-current={editingCut ? "page" : undefined}
-                onClick={() => onNavigate({ kind: "cut", episodeId: ep.id, scope: "act", act })}
-                title={`Edit and export ${folderLabel("act", act)}`}
-              >
-                <Scissors className="sb-item-icon" size={14} aria-hidden />
-                <span className="sb-item-label">Act cut</span>
-              </button>
-            </>;
-          }))}
-          {edit?.parent?.id === ep.id && !edit.oldName ? field(edit) :
-            <button type="button" className="sb-item tree-add-act"
-              title={`New act in ${folderLabel("episode", ep.id)}`} onClick={() => setEdit({ parent: ep })}>
-              <Plus size={14} aria-hidden /> New act
-            </button>}
+  const clip = (act: string, outer: string[]): ReactNode => folder(act, outer, () => {
+    const editingCut = nav.kind === "cut" && nav.episodeId === ep.id && nav.act === act;
+    // A hand-written loop cannot be opened forever.
+    const inner = clips.children(act).filter(name => name !== act && !outer.includes(name));
+    return <>
+      {pages.map(({ tab, icon: Icon }) => {
+        const current = nav.kind === "act" && nav.episodeId === ep.id && nav.act === act && actTab === tab;
+        return (
           <button
+            key={tab}
             type="button"
-            className={`sb-item tree-page tree-cut${nav.kind === "cut" && nav.scope !== "act" && nav.episodeId === ep.id ? " is-active" : ""}`}
-            aria-current={nav.kind === "cut" && nav.scope !== "act" && nav.episodeId === ep.id ? "page" : undefined}
-            onClick={() => onNavigate({ kind: "cut", scope: "episode", episodeId: ep.id })}
-            title={`Preview and export ${folderLabel("episode", ep.id)} in act order`}
+            className={`sb-item tree-page${current ? " is-active" : ""}`}
+            aria-current={current ? "page" : undefined}
+            onClick={() => onNavigate({ kind: "act", episodeId: ep.id, act }, tab)}
           >
-            <Scissors className="sb-item-icon" size={15} aria-hidden />
-            <span className="sb-item-label">Episode cut</span>
+            <Icon className="sb-item-icon" size={14} aria-hidden />
+            <span className="sb-item-label">{tabLabels[tab]}</span>
           </button>
-        </>
-      ))}
+        );
+      })}
+      <button
+        type="button"
+        className={`sb-item tree-page${editingCut ? " is-active" : ""}`}
+        aria-current={editingCut ? "page" : undefined}
+        onClick={() => onNavigate({ kind: "cut", episodeId: ep.id, scope: "act", act })}
+        title={`Edit and export ${folderLabel("act", act)}`}
+      >
+        <Scissors className="sb-item-icon" size={14} aria-hidden />
+        <span className="sb-item-label">Timeline</span>
+      </button>
+      {inner.map(name => clip(name, [...outer, act]))}
+      {!outer.length && inner.length > 0 && <button type="button" className="sb-item tree-page tree-ungroup"
+        title="Keep the clips inside and remove this group" onClick={() => onUngroup(act)}>
+        <Ungroup className="sb-item-icon" size={14} aria-hidden />
+        <span className="sb-item-label">Ungroup</span>
+      </button>}
+    </>;
+  });
+
+  const contents = () => {
+    const wholeCut = nav.kind === "cut" && nav.scope !== "act" && nav.episodeId === ep.id;
+    // Without episodes the assembly is only open when a command asked for it.
+    const scope = !single || (wholeCut && nav.scope === "episode") ? "episode" : "original";
+    return <>
+      <button type="button" className={`sb-item tree-page tree-episode-page${poolActive ? " is-active" : ""}`}
+        aria-current={poolActive ? "page" : undefined}
+        onClick={() => onNavigate({ kind: "pool", episodeId: ep.id })}>
+        <Images className="sb-item-icon" size={15} aria-hidden />
+        <span className="sb-item-label">Generation Pool</span>
+        <span className="sb-count" title="Source files">{poolCount}</span>
+      </button>
+      {top.map(act => clip(act, []))}
+      {picked ? <div className="tree-grouping" role="group" aria-label="Group clips">
+        <button type="button" className="tb-btn tb-btn-ink" disabled={chosen.length < 2}
+          onClick={() => { setPicked(null); onGroup(chosen); }}>
+          <Group size={13} aria-hidden /> {chosen.length < 2 ? "Choose clips" : `Group ${chosen.length} clips`}
+        </button>
+        <button type="button" className="tb-btn" onClick={() => setPicked(null)}>Cancel</button>
+      </div> : edit?.parent && !edit.oldName ? field(edit) : <>
+        <button type="button" className="sb-item tree-add-act"
+          title={single ? "New clip" : `New clip in ${folderLabel("episode", ep.id)}`} onClick={() => setEdit({ parent: ep })}>
+          <Plus size={14} aria-hidden /> New clip
+        </button>
+        {top.length > 1 && <button type="button" className="sb-item tree-add-act"
+          title="Choose clips to combine. Each one stays editable." onClick={() => setPicked([])}>
+          <Group size={14} aria-hidden /> Group clips
+        </button>}
+      </>}
+      {(!single || wholeCut || clips.original) && <button
+        type="button"
+        className={`sb-item tree-page tree-cut${wholeCut ? " is-active" : ""}`}
+        aria-current={wholeCut ? "page" : undefined}
+        onClick={() => onNavigate({ kind: "cut", scope, episodeId: ep.id })}
+        title={scope === "original" ? "The separate timeline kept from an older project"
+          : single ? "Preview and export all clips in order"
+          : `Preview and export ${folderLabel("episode", ep.id)} in clip order`}
+      >
+        <Scissors className="sb-item-icon" size={15} aria-hidden />
+        <span className="sb-item-label">{scope === "original" ? "Original cut" : single ? "All clips" : "Episode cut"}</span>
+      </button>}
+    </>;
+  };
+
+  return (
+    <div ref={root} className="sb-group episode-tree" role="group" aria-label={single ? "Clips" : "Current episode"}
+      onKeyDown={event => {
+        if (!picked || event.key !== "Escape") return;
+        event.stopPropagation();
+        setPicked(null);
+      }}>
+      {single ? <div className="tree-project" data-act-list>{description()}{contents()}</div> : folder(undefined, [], contents)}
     </div>
   );
 }

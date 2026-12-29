@@ -35,11 +35,15 @@ export function isReferenceImage({ mediaKind, relPath }: Asset) {
 }
 
 function inStory(relPath: string) {
-  return relPath.startsWith("episodes/") || relPath.startsWith("acts/");
+  return relPath.startsWith("episode-generations/") || relPath.startsWith("episodes/") || relPath.startsWith("acts/");
+}
+
+export function isIdeaMedia(relPath: string) {
+  return relPath.startsWith("ideas/media/");
 }
 
 export function isUnsorted(relPath: string) {
-  return !inStory(relPath) && !folderOf(relPath);
+  return !isIdeaMedia(relPath) && !inStory(relPath) && !folderOf(relPath);
 }
 
 // A single pass per asset update. Typing and expanding sections never rescan the media.
@@ -49,7 +53,7 @@ export function libraryCounts(assets: Asset[]) {
   for (const asset of assets) {
     const folder = folderOf(asset.relPath);
     if (!folder) {
-      if (!inStory(asset.relPath)) unsorted++;
+      if (!inStory(asset.relPath) && !isIdeaMedia(asset.relPath)) unsorted++;
       continue;
     }
     const key = folder.kind + "/" + folder.name;

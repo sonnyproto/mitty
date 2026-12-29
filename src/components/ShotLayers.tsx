@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import { BringToFront, Check, Image, Move, Plus, RefreshCw, RotateCcw, SendToBack, Trash2 } from "lucide-react";
+import { poolLabel, matchesPoolSearch, type PoolRow } from "../pool";
 import { SourceRow } from "./VideoPreview";
 import { LayerPicture, type LayerDiagnostics } from "./LayerPicture";
 import { layerBox, layerPlane, planeStyle, standbyPlane, type NextShot } from "../layerScene";
@@ -146,7 +147,8 @@ function newLayerId() {
   return "layer_" + Array.from(words, n => n.toString(16).padStart(8, "0")).join("");
 }
 
-export function LayerPanel({ shot, layers, assets, selected, select, edit, close, playVideo }: LayerProps & {
+export function LayerPanel({ shot, layers, assets, selected, select, edit, close, playVideo, canChoose, poolRows }: LayerProps & {
+  canChoose: (asset: Asset) => boolean; poolRows: Map<string, PoolRow>;
   selected: ResolvedLayer; close: () => void; playVideo: (asset: Asset) => void;
 }) {
   const clip = shot.id;
@@ -164,7 +166,7 @@ export function LayerPanel({ shot, layers, assets, selected, select, edit, close
   if (picker) {
     const visuals = Array.from(assets.values()).filter(a =>
       !a.referenceRejected && a.mediaKind !== "audio" && (picker === "add" || id !== "base" || a.mediaKind === "video")
-      && a.relPath.toLowerCase().includes(query.toLowerCase()));
+      && canChoose(a) && matchesPoolSearch(a, poolRows.get(a.id), query));
     return (
       <div className="cut-bin layer-panel" onKeyDown={e => {
         if (e.key === "Escape") { e.stopPropagation(); setPicker(null); }
@@ -186,7 +188,7 @@ export function LayerPanel({ shot, layers, assets, selected, select, edit, close
                 setPicker(null);
               }}>
                 {asset.mediaKind === "image" && <Image size={14} />}
-                <span className="cut-bin-name">{asset.name}</span>
+                <span className="cut-bin-name">{poolRows.has(asset.id) ? poolLabel(poolRows.get(asset.id)!) : asset.name}</span>
               </button>
             </SourceRow>
           ))}

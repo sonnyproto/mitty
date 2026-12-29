@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Renamed, TransportControl } from "../control";
+import type { ImageTag } from "../imageTags";
 import { libraryProfilePath, librarySections, profileOwner, type LibraryControl } from "../library";
+import { inPool } from "../pool";
 import { LIBRARY_TAB_INSET } from "../libraryCanvas";
 import { movedPath, parentFolder } from "../memory";
 import { descriptionKey, descriptionOwner, episodeView, folderKey, initialTab, pruneEpisodeViews,
@@ -13,6 +15,7 @@ export const INITIAL_CAMERA: Camera = { x: 24, y: 20, zoom: 1 };
 export const LIBRARY_CAMERA: Camera = { ...INITIAL_CAMERA, y: INITIAL_CAMERA.y + LIBRARY_TAB_INSET };
 
 function sectionOf(nav: NavSection): ProjectSection | null {
+  if (nav.kind === "ideas") return "ideas";
   if (nav.kind === "character" || nav.kind === "location") return nav.kind;
   if (nav.kind === "collection") return nav.collection;
   if ("episodeId" in nav || nav.kind === "memory") return "episode";
@@ -39,22 +42,26 @@ function pickInitialNav(s: ProjectStructure): NavSection {
 
 export type Navigation = ReturnType<typeof useNavigation>;
 
-export function useNavigation({ memory, storyboards, assets, structure, created }: Project) {
+export function useNavigation({ memory, ideas, storyboards, assets, structure, created }: Project) {
   const first = structure.episodes[0];
   const [activeEpisodeId, setActiveEpisodeId] = useState(first?.id ?? "");
-  const [nav, setNav] = useState<NavSection>(() => pickInitialNav(structure));
+  const [nav, setNav] = useState<NavSection>(() =>
+    !created && first && assets.some(a => inPool(first, a.relPath))
+      ? { kind: "pool", episodeId: first.id } : pickInitialNav(structure));
   const [actTab, setActTab] = useState<ActTab>(() =>
     created ? "draft" : first && nav.kind === "act" ? initialTab(assets, first, nav.act) : "generations");
-  const [expanded, setExpanded] = useState(() => nav.kind === "act"
+  const [expanded, setExpanded] = useState(() => nav.kind === "act" || nav.kind === "pool"
     ? setFolderOpen(new Set(), nav.episodeId, nav.act, true) : new Set<string>());
   const [archiveTargetAct, setArchiveTargetAct] = useState(first?.acts[0] ?? "act-01");
-  const [camera, setCamera] = useState<Camera>("name" in nav ? LIBRARY_CAMERA : INITIAL_CAMERA);
+  const [camera, setCamera] = useState<Camera>("name" in nav || nav.kind === "pool" ? LIBRARY_CAMERA : INITIAL_CAMERA);
   const libraryRef = useRef<LibraryControl>(null);
   const transportRef = useRef<TransportControl>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [imageTag, setImageTag] = useState<ImageTag | null>(null);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("all");
   const section = sectionOf(nav);
+  const [ideaBoardId, setIdeaBoardId] = useState<string | null>(null);
   const visited = useRef<{
     character?: string;
     location?: string;
@@ -87,9 +94,10 @@ export function useNavigation({ memory, storyboards, assets, structure, created 
   const libraryCanvasPath = libraryTab === "all" ? ownerPath : undefined;
   const documentKey = nav.kind === "memory" ? nav.path : nav.kind === "description" ? descriptionKey(nav) : profilePath;
   const isDocument = !!documentKey || (nav.kind === "act" && (actTab === "draft" || actTab === "storyboard"));
-  const showMediaTools = nav.kind !== "cut" && nav.kind !== "collection" && !isDocument;
+  const showMediaTools = nav.kind !== "cut" && nav.kind !== "collection" && nav.kind !== "ideas" && !isDocument;
 
   const handleNavigate = useCallback((next: NavSection, tab?: ActTab, entryTab: LibraryTab = "all") => {
+    if (next.kind === "act" && tab === "generations") next = { kind: "pool", episodeId: next.episodeId };
     if (next.kind === "memory") {
       const owner = descriptionOwner(next.path) ?? profileOwner(next.path);
       if (owner) {
@@ -108,12 +116,17 @@ export function useNavigation({ memory, storyboards, assets, structure, created 
     }
     setNav(next);
     setSearch("");
+    setImageTag(null);
     setSelectedId(null);
-    setCamera("name" in next ? LIBRARY_CAMERA : INITIAL_CAMERA);
+    setCamera("name" in next || next.kind === "pool" ? LIBRARY_CAMERA : INITIAL_CAMERA);
   }, [handleExpand, memory]);
 
   // Before closing, return to the first document that still needs a decision.
   const flushDocuments = useCallback(async () => {
+    if (ideas.snapshot().dirty) {
+      try { await ideas.flush(); }
+      catch { handleNavigate({ kind: "ideas" }); return false; }
+    }
     const board = await storyboards.flush();
     if (board) {
       handleNavigate({ kind: "act", episodeId: board.episodeId, act: board.actId }, "storyboard");
@@ -124,7 +137,7 @@ export function useNavigation({ memory, storyboards, assets, structure, created 
     if (!path) return true;
     handleNavigate({ kind: "memory", path });
     return false;
-  }, [memory, storyboards, handleNavigate]);
+  }, [memory, ideas, storyboards, handleNavigate]);
 
   useEffect(() => {
     const unwatch = memory.watch();
@@ -137,10 +150,16 @@ export function useNavigation({ memory, storyboards, assets, structure, created 
   const switchEpisode = (episode: EpisodeInfo) => {
     libraryRef.current?.search("", null);
     const destination = episodeView(episodeViews.current, episode, assets);
-    handleNavigate(destination.nav, destination.tab);
+    if (!episodeViews.current.has(episode.id) && assets.some(a => inPool(episode, a.relPath))) {
+      handleNavigate({ kind: "pool", episodeId: episode.id });
+    } else handleNavigate(destination.nav, destination.tab);
   };
 
   const openSection = (target: ProjectSection) => {
+    if (target === "ideas") {
+      if (nav.kind !== "ideas") handleNavigate({ kind: "ideas" });
+      return;
+    }
     libraryRef.current?.search("", null);
     if (target !== "episode") libraryRef.current?.expand(target, true);
     if (section === target && nav.kind !== "memory") {
@@ -241,9 +260,9 @@ export function useNavigation({ memory, storyboards, assets, structure, created 
   };
 
   return {
-    activeEpisode, activeEpisodeId, setActiveEpisodeId, archiveTargetAct, setArchiveTargetAct,
-    nav, actTab, libraryTab, setLibraryTab, section, expanded, entry, documentKey, libraryCanvasPath,
-    showMediaTools, camera, setCamera, selectedId, setSelectedId, search, setSearch, libraryRef, transportRef,
+    single: structure.episodes.length < 2, activeEpisode, activeEpisodeId, setActiveEpisodeId, archiveTargetAct, setArchiveTargetAct,
+    nav, actTab, libraryTab, setLibraryTab, section, ideaBoardId, setIdeaBoardId, expanded, entry, documentKey, libraryCanvasPath,
+    showMediaTools, camera, setCamera, selectedId, setSelectedId, search, setSearch, imageTag, setImageTag, libraryRef, transportRef,
     handleExpand, handleNavigate, flushDocuments, switchEpisode, openSection, reflectRename, reconcile, actAtPlayhead,
   };
 }

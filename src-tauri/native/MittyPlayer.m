@@ -99,7 +99,10 @@ static AVPlayerItem *MakeItem(NSDictionary *plan, NSMutableArray<MittyShot *> *s
     AVMutableCompositionTrack *video = nil;
     CMTime duration = Time([plan[@"duration"] doubleValue]);
 
-    for (NSString *lane in @[@"v1", @"a1", @"a2"]) {
+    // Nested clips can add voices after A1 and A2.
+    NSMutableOrderedSet<NSString *> *lanes = [NSMutableOrderedSet orderedSetWithArray:@[@"v1", @"a1", @"a2"]];
+    for (NSDictionary *span in plan[@"spans"]) [lanes addObject:span[@"track"]];
+    for (NSString *lane in lanes) {
         BOOL visual = [lane isEqual:@"v1"];
         AVMediaType type = visual ? AVMediaTypeVideo : AVMediaTypeAudio;
         AVMutableCompositionTrack *track = nil;

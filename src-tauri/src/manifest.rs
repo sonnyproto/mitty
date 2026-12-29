@@ -459,6 +459,7 @@ mod cut_yaml_tests {
             Edit::Move {
                 clip: "a".into(),
                 to: 127.125,
+                also: vec![],
                 solo: false,
             },
             Edit::Trim {

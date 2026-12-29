@@ -80,6 +80,7 @@ pub fn init(root: &Path) -> Result<(), String> {
         fs::create_dir_all(inside(root, rel)?).map_err(|e| e.to_string())?;
     }
     if !root.join("acts").is_dir()
+        && !root.join(ROOT_POOL).is_dir()
         && !root.join("episodes").read_dir().is_ok_and(|rd| {
             rd.flatten()
                 .any(|d| d.path().is_dir() && !d.file_name().to_string_lossy().starts_with('.'))
@@ -93,10 +94,12 @@ pub fn init(root: &Path) -> Result<(), String> {
 
 pub fn find_asset<'a>(assets: &'a [Asset], key: &str) -> Result<&'a Asset, String> {
     let normalized = key.replace('\\', "/");
-    assets
+    let asset = assets
         .iter()
         .find(|a| a.id == key || a.rel_path == normalized)
-        .ok_or_else(|| format!("asset not found (use an id or project-relative path): {key}"))
+        .ok_or_else(|| format!("asset not found (use an id or project-relative path): {key}"))?;
+    crate::ideas::require_production(&asset.rel_path)?;
+    Ok(asset)
 }
 
 pub fn episode(structure: &ProjectStructure, id: Option<&str>) -> Result<EpisodeInfo, String> {
@@ -129,14 +132,72 @@ pub fn act_dir(ep: &EpisodeInfo, act: &str) -> String {
     }
 }
 
+// Root generations/ is the project-wide Unsorted inbox in both layouts.
+pub const ROOT_POOL: &str = "episode-generations";
+
+pub fn pool_dir(ep: &EpisodeInfo) -> String {
+    if ep.implicit_root {
+        ROOT_POOL.into()
+    } else {
+        format!("episodes/{}/generations", ep.id)
+    }
+}
+
+/// A pool is a view over the episode's own media and its old act folders.
+/// Never move or rename existing takes just because a project was opened.
+pub fn in_pool(ep: &EpisodeInfo, rel: &str) -> bool {
+    let (path, pool) = if ep.implicit_root {
+        (rel, ROOT_POOL)
+    } else {
+        let Some((id, path)) = rel
+            .strip_prefix("episodes/")
+            .and_then(|s| s.split_once('/'))
+        else {
+            return false;
+        };
+        if id != ep.id {
+            return false;
+        }
+        (path, "generations")
+    };
+    let Some((owner, rest)) = path.split_once('/') else {
+        return false;
+    };
+    (owner == pool && !rest.is_empty())
+        || (owner == "acts"
+            && rest
+                .split_once('/')
+                .is_some_and(|(act, file)| !file.is_empty() && ep.acts.iter().any(|s| s == act)))
+}
+
+pub(crate) fn episode_media(rel: &str) -> bool {
+    matches!(
+        rel.split_once('/'),
+        Some(("episodes" | "acts" | ROOT_POOL, _))
+    )
+}
+
+/// Shared library and Unsorted sources stay usable in every cut. Existing
+/// cross-episode references remain playable, but cannot be newly assigned.
+pub(crate) fn check_source_episode(ep: &EpisodeInfo, rel: &str) -> Result<(), String> {
+    if episode_media(rel) && !in_pool(ep, rel) {
+        return Err(format!(
+            "Choose media from this episode's Generation Pool: {rel}"
+        ));
+    }
+    Ok(())
+}
+
 // Old projects may still store a location under either earlier folder name.
 // Keep its real path when adding media so its board and timeline ids stay valid.
 pub const LOCATION_ROOTS: [&str; 3] = ["assets/locations", "assets/environments", "assets/scenes"];
 
 pub fn is_unsorted(rel: &str) -> bool {
-    !["assets/characters/", "assets/props/", "episodes/", "acts/"]
-        .iter()
-        .any(|prefix| rel.starts_with(prefix))
+    !crate::ideas::is_media(rel)
+        && !episode_media(rel)
+        && !["assets/characters/", "assets/props/"]
+            .iter()
+            .any(|prefix| rel.starts_with(prefix))
         && location_relative(rel).is_none()
 }
 
@@ -175,7 +236,7 @@ pub fn location_dir(root: &Path, name: &str) -> Result<String, String> {
     Ok(existing_location(root, name)?.unwrap_or_else(|| format!("assets/locations/{name}")))
 }
 
-fn folder(raw: &str) -> Result<String, String> {
+pub(crate) fn folder(raw: &str) -> Result<String, String> {
     let clean: String = raw
         .trim()
         .chars()
@@ -199,6 +260,25 @@ pub fn import(root: &Path, target: &str, sources: &[PathBuf]) -> Result<Vec<Stri
         root.to_owned()
     } else {
         inside(root, target)?
+    };
+    // A delayed desktop import must not recreate a deleted episode/act or
+    // silently create a second pool after an implicit episode migrated.
+    let board = if target == ROOT_POOL || episode_media(target) {
+        let structure = manifest::discover_structure(root, &[]);
+        if !structure.episodes.iter().any(|ep| {
+            target == pool_dir(ep)
+                || ep
+                    .acts
+                    .iter()
+                    .any(|act| target == format!("{}/generations", act_dir(ep, act)))
+        }) {
+            return Err("Generation Pool moved. Refresh the project before importing.".into());
+        }
+        // Keep an offline take's title, memberships and edits attached to its
+        // original path even if a new import happens to have the same name.
+        Some(manifest::read_manifest(root)?)
+    } else {
+        None
     };
     let character = target.starts_with("assets/characters/") && target.split('/').count() == 3;
     let mut added = vec![];
@@ -232,7 +312,12 @@ pub fn import(root: &Path, target: &str, sources: &[PathBuf]) -> Result<Vec<Stri
         let mut file = loop {
             // Do not attach an unrelated orphaned subtitle to this take.
             let sidecar = manifest::sidecar_srt_path(&dst);
-            if sidecar.try_exists().map_err(|e| e.to_string())? || sidecar.is_symlink() {
+            let occupied = board.as_ref().is_some_and(|board| {
+                let name = dst.file_name().unwrap_or_default().to_string_lossy();
+                board.assets.contains_key(&format!("{target}/{name}"))
+            });
+            if occupied || sidecar.try_exists().map_err(|e| e.to_string())? || sidecar.is_symlink()
+            {
                 dst = subdir.join(format!("{stem}_{n}.{ext}"));
                 n += 1;
                 continue;
@@ -313,6 +398,15 @@ impl ProjectRuntime {
         if description.exists() && !description.is_file() {
             return Err(format!("not a regular file: {}", descriptions::ROOT_FILE));
         }
+        let acts = inside(&self.root, "acts")?;
+        let pool = inside(&self.root, ROOT_POOL)?;
+        for dir in [&acts, &pool] {
+            if dir.try_exists().map_err(|e| e.to_string())? && !dir.is_dir() {
+                return Err(format!("Expected an episode folder: {}", dir.display()));
+            }
+        }
+        self.check_relocation("acts", &format!("{rel}/acts"))?;
+        self.check_relocation(ROOT_POOL, &format!("{rel}/generations"))?;
         // Once the destination exists, discovery no longer sees the implicit
         // episode. Check all of its act documents before moving anything.
         self.verify_documents()?;
@@ -322,26 +416,27 @@ impl ProjectRuntime {
             for (from, to) in [
                 (old_cut, new_cut),
                 (description, dest.join(descriptions::FILE)),
+                (acts, dest.join("acts")),
+                (pool, dest.join("generations")),
             ] {
-                if from.exists() {
+                if from.try_exists().map_err(|e| e.to_string())? {
                     fs::rename(&from, &to).map_err(|e| e.to_string())?;
                     moved.push((from, to));
                 }
             }
-            if self.root.join("acts").is_dir() {
-                self.rename_folder_prefix("acts", &format!("{rel}/acts"))?;
-            }
             Ok::<_, String>(())
         })();
         if let Err(e) = migrate {
-            if !dest.join("acts").exists() {
-                for (from, to) in moved {
-                    let _ = fs::rename(to, from);
-                }
-                let _ = fs::remove_dir(&dest);
+            for (from, to) in moved.into_iter().rev() {
+                let _ = fs::rename(to, from);
             }
+            let _ = fs::remove_dir(&dest);
             return Err(e);
         }
+        // Both directories must be in place before enumerating documents.
+        // Repoint offline references too, even if the pool is absent.
+        self.relocate_prefix("acts", &format!("{rel}/acts"))?;
+        self.relocate_prefix(ROOT_POOL, &format!("{rel}/generations"))?;
         if !dest.join("acts/act-01").exists()
             && episode(&self.structure()?, Some(name))?.acts == ["act-01"]
         {
@@ -499,6 +594,10 @@ impl ProjectRuntime {
                 .cut;
             let mut assets = Vec::new();
             for id in edit::trim_sources(&cut, clip, *solo)? {
+                if let Some(clip) = self.clip_source(ep, id)? {
+                    assets.push(clip);
+                    continue;
+                }
                 let Some(mut asset) = self.db.get_asset(id)? else {
                     // Keep legacy offline clips editable without guessing paths.
                     continue;
@@ -510,26 +609,58 @@ impl ProjectRuntime {
             }
             return Ok(assets);
         }
-        let mut assets = self.db.list_assets(None, false)?;
-        let id = match edit {
-            Edit::Append { asset, .. } => Some(find_asset(&assets, asset)?.id.clone()),
-            Edit::Layer { command } => command
-                .source()
-                .map(|key| find_asset(&assets, key).map(|a| a.id.clone()))
-                .transpose()?,
-            _ => None,
-        };
-        if let Some(id) = id {
-            if let Some(a) = assets
-                .iter_mut()
-                .find(|a| a.id == id && a.duration_ms.is_none() && a.media_kind != MediaKind::Image)
-            {
+        if let Some(key) = edit.new_source() {
+            if let Some(clip) = self.clip_source(ep, key)? {
+                return Ok(vec![clip]);
+            }
+            let mut a = match self.db.get_asset(key)? {
+                Some(asset) => asset,
+                None => self
+                    .db
+                    .get_by_rel_path(&key.replace('\\', "/"))?
+                    .ok_or_else(|| {
+                        format!("asset not found (use an id or project-relative path): {key}")
+                    })?,
+            };
+            crate::ideas::require_production(&a.rel_path)?;
+            check_source_episode(ep, &a.rel_path)?;
+            if a.duration_ms.is_none() && a.media_kind != MediaKind::Image {
                 a.duration_ms = media::probe_media(&inside(&self.root, &a.rel_path)?)
                     .await?
                     .duration_ms;
             }
+            return Ok(vec![a]);
         }
-        Ok(assets)
+        Ok(Vec::new())
+    }
+
+    /// A source may have moved while probing duration. Recheck the indexed
+    /// original under the document lock before committing an assignment.
+    pub(crate) fn apply_cut_edit(
+        &self,
+        ep: &EpisodeInfo,
+        target: &Target,
+        cut: &mut crate::models::CutTimeline,
+        edit: &Edit,
+        assets: &[Asset],
+    ) -> Result<(), String> {
+        if let Some(key) = edit.new_source() {
+            let asset = find_asset(assets, key)?;
+            if crate::nesting::child_dir(&asset.rel_path).is_some() {
+                self.check_clip_source(ep, target, &asset.rel_path)?;
+                return edit::apply(cut, edit, assets);
+            }
+            check_source_episode(ep, &asset.rel_path)?;
+            let path = inside(&self.root, &asset.rel_path)?;
+            if !path.symlink_metadata().is_ok_and(|file| {
+                file.is_file()
+                    && file.len() == asset.size_bytes
+                    && media::mtime_ms(&file) == asset.mtime_ms
+            }) {
+                return Err("Cut source changed. Refresh the project and try again.".into());
+            }
+        }
+        edit::apply(cut, edit, assets)
     }
 
     pub(crate) fn read_cut_shared(
@@ -547,7 +678,7 @@ impl ProjectRuntime {
 
     #[cfg(test)]
     pub fn edit_cut(
-        &self,
+        self: &Arc<Self>,
         ep: &EpisodeInfo,
         target: &Target,
         edit: &Edit,
@@ -559,14 +690,19 @@ impl ProjectRuntime {
     }
 
     pub(crate) fn edit_cut_shared(
-        &self,
+        self: &Arc<Self>,
         ep: &EpisodeInfo,
         target: &Target,
         edit: &Edit,
         assets: &[Asset],
         expect: Option<&str>,
     ) -> Result<SharedCutState, String> {
-        self.change_cut_shared(ep, target, expect, |cut| edit::apply(cut, edit, assets))
+        if matches!(edit, Edit::Group { .. } | Edit::Ungroup { .. }) {
+            return self.regroup(ep, target, edit, expect);
+        }
+        self.change_cut_shared(ep, target, expect, |cut| {
+            self.apply_cut_edit(ep, target, cut, edit, assets)
+        })
     }
 
     pub(crate) fn change_cut_shared(
@@ -580,7 +716,8 @@ impl ProjectRuntime {
         self.check_episode(&ep.id, ep.implicit_root)?;
         let current = self.resolve_episode(Some(&ep.id), Some(ep.implicit_root))?;
         let path = target.editable_path(&self.root, &current)?;
-        history.edit_shared(&path, expect, change)
+        let source = target.source(&current);
+        history.edit_presented(&self.root, source.as_deref(), &path, expect, change)
     }
 
     pub fn draft(

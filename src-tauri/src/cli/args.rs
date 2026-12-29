@@ -21,8 +21,14 @@ pub struct Cli {
     /// Episode folder name (optional if unambiguous).
     #[arg(long, short = 'e', global = true)]
     pub episode: Option<String>,
-    /// Act folder name (optional if unambiguous).
-    #[arg(long, short = 'a', global = true)]
+    /// Clip folder name (optional if unambiguous). Older projects call it an act.
+    #[arg(
+        long,
+        short = 'a',
+        visible_alias = "clip",
+        visible_short_alias = 'c',
+        global = true
+    )]
     pub act: Option<String>,
     /// JSON is the default. This also makes parser errors machine-readable.
     #[arg(long, global = true)]
@@ -61,10 +67,13 @@ pub enum Action {
     /// Manage episodes.
     #[command(subcommand)]
     Episode(Bucket),
-    /// Manage the acts of an episode.
+    /// List, group, nest and order the project's clips. A clip can contain other clips.
+    #[command(subcommand)]
+    Clip(ClipAction),
+    /// Earlier name for clip. Existing scripts keep working.
     #[command(subcommand)]
     Act(ActAction),
-    /// Copy files into Generations, --act, --character, --location or --prop.
+    /// Copy files into Unsorted, an episode pool (-e), a legacy act (-a) or a library entry.
     Import {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -72,9 +81,12 @@ pub enum Action {
         #[serde(flatten)]
         folder: AssetFolder,
     },
-    /// Search, inspect, position, star and archive media. Use ids or relative paths.
+    /// Search, inspect, tag, position, star and archive media. Use ids or relative paths.
     #[command(subcommand)]
     Asset(AssetAction),
+    /// View and edit the episode's Generation Pool.
+    #[command(subcommand)]
+    Pool(PoolAction),
     /// Manage the project's memory/ folder. Paths are relative to memory/.
     #[command(subcommand)]
     Memory(MemoryAction),
@@ -87,6 +99,9 @@ pub enum Action {
     /// Read/write the act's draft.md as UTF-8.
     #[command(subcommand)]
     Draft(DocumentAction),
+    /// Collect notes and media on project-wide idea boards.
+    #[command(subcommand)]
+    Ideas(IdeasAction),
     /// Read and edit ordered shots or prepare a temporary annotated reference.
     #[command(subcommand)]
     Storyboard(StoryboardAction),
@@ -127,6 +142,40 @@ pub enum ActAction {
     },
 }
 
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
+pub enum ClipAction {
+    /// Show every clip with its length and the clips it contains.
+    List,
+    /// Create an empty clip.
+    Create { name: String },
+    /// Rename a clip everywhere it is used.
+    Rename { old: String, new: String },
+    /// Set the project order. Include every clip once.
+    Order {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Put whole clips inside a new clip, back to back in project order.
+    Group {
+        #[arg(required = true, num_args = 2..)]
+        names: Vec<String>,
+        /// Folder name of the new clip. Defaults to the next free number.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+    },
+    /// Release the clips inside a group. Nothing inside them is changed.
+    Ungroup { name: String },
+    /// Play one clip inside another. Defaults to the end of its timeline.
+    Insert {
+        name: String,
+        #[arg(long, value_name = "CLIP")]
+        into: String,
+        /// Start time in seconds.
+        #[arg(long)]
+        at: Option<f64>,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum LibraryKind {
@@ -155,6 +204,33 @@ impl AssetFolder {
     }
 }
 
+fn parse_tag_filter(input: &str) -> Result<(String, String), String> {
+    let (key, value) = input.split_once('=').ok_or("Expected KEY=VALUE.")?;
+    Ok((
+        crate::models::tag_key(key)?.to_owned(),
+        crate::models::tag_text(value)?.to_owned(),
+    ))
+}
+
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
+pub enum PoolAction {
+    /// List numbered sources with version groups and current usage.
+    List,
+    /// Edit a source by asset ID or project-relative path.
+    Edit {
+        asset: String,
+        /// Use an empty title to restore the filename stem.
+        #[arg(long)]
+        title: Option<String>,
+        /// Use an empty model to clear it.
+        #[arg(long)]
+        model: Option<String>,
+        /// Join another source's versions by number. Use the source's own number to detach.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        group: Option<u32>,
+    },
+}
+
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 pub enum AssetAction {
     /// Search media, excluding rejected images by default. Supports --act and --episode.
@@ -165,6 +241,10 @@ pub enum AssetAction {
         kind: Option<String>,
         #[arg(long)]
         picked: bool,
+        /// Require an exact tag. Repeat to match all specified tags.
+        #[arg(long = "tag", value_name = "KEY=VALUE", value_parser = parse_tag_filter)]
+        #[serde(default)]
+        tags: Vec<(String, String)>,
         /// Only core character, location and prop images eligible for generation.
         #[arg(long, conflicts_with_all = ["generations", "include_rejected"])]
         #[serde(default)]
@@ -182,6 +262,24 @@ pub enum AssetAction {
     },
     Show {
         asset: String,
+    },
+    /// Find the hard cuts inside a video and list its shots.
+    Shots {
+        asset: String,
+    },
+    /// Add or replace a tag on an image or pool asset, preserving other keys.
+    Tag {
+        asset: String,
+        #[arg(allow_hyphen_values = true)]
+        key: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Remove one tag by key.
+    Untag {
+        asset: String,
+        #[arg(allow_hyphen_values = true)]
+        key: String,
     },
     /// Exclude a library image from future references without deleting it.
     Reject {
@@ -210,7 +308,7 @@ pub enum AssetAction {
         asset: String,
         text: String,
     },
-    /// Move a take to the specified act, preserving subtitles, selections, cache and edits.
+    /// Move a take to an episode pool or legacy act (-a), preserving subtitles and edits.
     Archive {
         asset: String,
     },
@@ -301,6 +399,21 @@ pub enum DocumentAction {
 }
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
+pub enum IdeasAction {
+    /// Read all boards and their shared revision.
+    Get,
+    /// Replace the ordered JSON board array.
+    Set(TextInput),
+    /// List Ideas media, including originals with no cards.
+    Media,
+    /// Copy originals into the Ideas media tray without placing cards.
+    Import {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 pub enum StoryboardAction {
     /// Read the shot list and its revision.
     Get,
@@ -372,7 +485,9 @@ pub enum View {
     #[serde(alias = "environment")]
     Location,
     Prop,
+    Ideas,
     Generations,
+    Pool,
     Memory,
     #[value(hide = true)]
     Bible,
@@ -421,7 +536,7 @@ pub enum Ui {
     },
     /// Return to Projects. Closes all embedded terminal tabs.
     Close,
-    /// Navigate. Use 'memory PATH' for a note, 'act' for takes in an act.
+    /// Navigate. Use 'memory PATH' for a note, 'pool' for an episode's generations.
     Go {
         view: View,
         name: Option<String>,

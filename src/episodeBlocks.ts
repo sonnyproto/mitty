@@ -29,7 +29,7 @@ export function episodeDrag(acts: readonly string[], sections: readonly ActSecti
     const last = sections[sections.length - 1];
     const timeSec = sections[lo]?.startSec ?? last.startSec + last.durationSec;
     const index = lo > from ? lo - 1 : lo;
-    // Only moving across empty acts has no visible effect.
+    // Only moving across empty clips has no visible effect.
     if (index === from || (timeSec >= source.startSec && timeSec <= source.startSec + source.durationSec)) return null;
     return { index, timeSec };
   } };

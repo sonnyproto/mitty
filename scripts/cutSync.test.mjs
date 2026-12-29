@@ -1,6 +1,44 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { CutProjection } from "../src/workspace/cutSync.ts";
+import { ActOrderQueue, CutProjection } from "../src/workspace/cutSync.ts";
+
+test("episode order shortcuts use the preceding save and leave stale row positions alone", async () => {
+  const queue = new ActOrderQueue();
+  const ep = { id: "a", implicitRoot: false, acts: ["first", "empty", "last"] };
+  const moved = ["last", "first", "empty"];
+  const edits = [];
+  const save = async (base, change) => {
+    edits.push([base.acts, change]);
+    return { episodes: [{ ...ep, id: "other" }, { ...ep, acts: change === "undo" ? ep.acts : moved }] };
+  };
+  await Promise.all([
+    queue.submit(ep, moved, save),
+    queue.submit(ep, ["empty", "first", "last"], save),
+    queue.submit(ep, "undo", save),
+    queue.submit(ep, "redo", save),
+  ]);
+  assert.deepEqual(edits, [[ep.acts, moved], [moved, "undo"], [ep.acts, "redo"]]);
+  assert.equal(queue.pending, undefined);
+});
+
+test("a failed or obsolete episode order never applies a queued history step to another target", async () => {
+  const queue = new ActOrderQueue();
+  const ep = { id: "a", implicitRoot: false, acts: ["one", "two"] };
+  const moved = ["two", "one"];
+  const unexpected = () => assert.fail("unexpected step");
+  await Promise.all([
+    assert.rejects(queue.submit(ep, moved, async () => { throw new Error("conflict"); }), /conflict/),
+    queue.submit(ep, "undo", unexpected),
+  ]);
+  for (const next of [{ ...ep, id: "b" }, { ...ep, implicitRoot: true }]) {
+    await Promise.all([
+      queue.submit(ep, moved, async () => ({ episodes: [{ ...ep, acts: moved }] })),
+      queue.submit(next, "undo", unexpected),
+    ]);
+  }
+  await Promise.all([queue.submit(ep, moved, async () => undefined), queue.submit(ep, "undo", unexpected)]);
+  assert.equal(queue.pending, undefined);
+});
 
 function initial() {
   const clips = ["first", "second", "third"].map((id, i) => ({

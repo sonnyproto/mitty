@@ -77,8 +77,7 @@ export function Preview({ shots, images, timing, close }: PreviewProps) {
       }
     }}>
     <header>
-      <strong>{shotLabel(index)}</strong>
-      <span title={shot.title}>{shot.title}</span>
+      <strong>{shotLabel(timing.numbers[index])}</strong>
       <VolumeX size={16} aria-label="Silent preview" />
       <button aria-label="Close preview" onClick={close}><X size={19} /></button>
     </header>

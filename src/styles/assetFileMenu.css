@@ -1,0 +1,55 @@
+.asset-file-menu, .asset-file-notice {
+  position: fixed;
+  z-index: 300;
+  border-radius: 13px;
+  box-shadow: 0 4px 10px rgb(12 28 55 / 10%), 0 12px 36px rgb(12 28 55 / 14%);
+  font: 500 13px/1.4 var(--font-sans);
+}
+.asset-file-menu {
+  padding: 5px;
+  width: min(206px, 100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-subtle);
+  color: var(--on-surface);
+}
+.asset-file-menu > button, .asset-file-notice > button {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.asset-file-menu > button:is(:hover, :focus-visible) {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  outline: none;
+}
+.asset-file-notice {
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(90vw, 600px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #242e3e;
+  color: white;
+  overflow-wrap: anywhere;
+}
+.asset-file-notice[role="alert"] { background: #832b28; padding-right: 8px; }
+.asset-file-notice > button { flex: none; padding: 5px; width: 26px; height: 26px; }
+.asset-file-notice > button:hover { background: rgb(255 255 255 / 14%); }
+.asset-file-notice input { width: min(40vw, 285px); min-width: 0; font: 12px var(--font-mono); }

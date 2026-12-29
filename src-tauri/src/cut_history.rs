@@ -1,11 +1,14 @@
 //! Session-owned editable cuts. The runtime's document lock covers checking
 //! the file, replacing it atomically and publishing the next snapshot.
+mod orders;
 use crate::{
     edit, manifest,
     models::{CutTimeline, EpisodeInfo, TimelineClip},
+    nesting::{self, Program, Resolver},
     project,
     sequence::{self, Target},
 };
+pub(crate) use orders::OrderChange;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -39,6 +42,9 @@ pub(crate) struct SharedCutState {
     pub can_redo: bool,
     #[serde(skip)]
     pub changed: bool,
+    /// Present only while this cut plays other clips.
+    #[serde(skip)]
+    pub program: Option<Arc<Program>>,
 }
 
 impl From<CutState> for SharedCutState {
@@ -49,6 +55,7 @@ impl From<CutState> for SharedCutState {
             can_undo: state.can_undo,
             can_redo: state.can_redo,
             changed: false,
+            program: None,
         }
     }
 }
@@ -75,7 +82,9 @@ pub struct CutHistory {
     // A read-only tour of a project must not retain every parsed act. Only
     // edited cuts keep their undo/redo stacks beyond the most recent views.
     recent: VecDeque<Resident>,
+    pub(crate) storyboard_frames: HashMap<PathBuf, crate::storyboard::FrameHistory>,
     inactive: HashMap<PathBuf, Timeline>,
+    orders: HashMap<PathBuf, orders::OrderHistory>,
 }
 
 struct Resident {
@@ -215,6 +224,7 @@ impl Resident {
             can_undo: !self.history.undo.is_empty(),
             can_redo: !self.history.redo.is_empty(),
             changed,
+            program: None,
         }
     }
 
@@ -331,16 +341,69 @@ impl CutHistory {
         target: &Target,
     ) -> Result<SharedCutState, String> {
         if *target != Target::Episode {
-            return self.read_shared(&target.editable_path(root, ep)?);
+            let state = self.read_shared(&target.editable_path(root, ep)?)?;
+            return Ok(self.present(root, target.source(ep).as_deref(), state));
         }
         // Recompute order and sidecar-dependent captions from current acts.
-        let cut = sequence::assemble(root, ep, |path| self.assembly_act(path))?;
-        Ok(CutState {
+        let names = sequence::ordered(root, ep)?;
+        let (can_undo, can_redo) = self.order_status(root, ep, &names)?;
+        let (cut, program) = sequence::assemble(root, ep, names, |path| self.assembly_act(path))?;
+        let mut state = SharedCutState::from(CutState {
             cut,
-            can_undo: false,
-            can_redo: false,
+            can_undo,
+            can_redo,
+        });
+        state.program = program.map(Arc::new);
+        Ok(state)
+    }
+
+    pub(crate) fn resolver<'a>(&'a mut self, root: &'a Path) -> Resolver<'a> {
+        Resolver::new(root, |path| self.assembly_act(path))
+    }
+
+    /// Show nested blocks at their current length and open them for playback.
+    /// The revision still names the saved file.
+    pub(crate) fn present(
+        &mut self,
+        root: &Path,
+        source: Option<&str>,
+        mut state: SharedCutState,
+    ) -> SharedCutState {
+        if nesting::has_children(&state.cut) {
+            let mut resolver = self.resolver(root);
+            state.cut = resolver.open(source, state.cut);
+            state.program = Some(Arc::new(resolver.program(source, &state.cut)));
         }
-        .into())
+        state
+    }
+
+    /// Edit a cut the way the monitor shows it. A gesture that changes nothing
+    /// never saves the new lengths on its own.
+    pub(crate) fn edit_presented(
+        &mut self,
+        root: &Path,
+        source: Option<&str>,
+        path: &Path,
+        expect: Option<&str>,
+        change: impl FnOnce(&mut CutTimeline) -> Result<(), String>,
+    ) -> Result<SharedCutState, String> {
+        let saved = self.read_shared(path)?.cut;
+        let state = if nesting::has_children(&saved) {
+            let lengths = self.resolver(root).lengths(&saved);
+            self.edit_shared(path, expect, |cut| {
+                let saved = cut.clone();
+                nesting::settle(cut, |rel| lengths.get(rel).copied());
+                let shown = cut.clone();
+                change(cut)?;
+                if *cut == shown {
+                    *cut = saved;
+                }
+                Ok(())
+            })?
+        } else {
+            self.edit_shared(path, expect, change)?
+        };
+        Ok(self.present(root, source, state))
     }
 
     #[cfg(test)]
@@ -422,7 +485,9 @@ impl CutHistory {
         // edits. Do not bring back a deleted or moved source, including layers.
         let existing: HashSet<_> = sources(&item.cut).collect();
         for source in sources(&restored) {
-            if !existing.contains(source) && !project::inside(root, source)?.is_file() {
+            // A clip that is still empty has a folder but no timeline yet.
+            let path = project::inside(root, nesting::child_dir(source).unwrap_or(source))?;
+            if !existing.contains(source) && !path.is_file() && !path.is_dir() {
                 return Err(format!("Cannot restore missing cut source: {source}"));
             }
         }
@@ -448,7 +513,7 @@ impl CutHistory {
     }
 }
 
-fn sources(cut: &CutTimeline) -> impl Iterator<Item = &str> {
+pub(crate) fn sources(cut: &CutTimeline) -> impl Iterator<Item = &str> {
     cut.clips.iter().flat_map(|clip| {
         std::iter::once(clip.asset_rel_path.as_str()).chain(
             clip.composition

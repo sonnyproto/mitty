@@ -1,8 +1,10 @@
-import type { StoryboardShot, StoryboardView } from "../types";
+import type { StoryboardFrame, StoryboardMark, StoryboardShot, StoryboardView } from "../types";
+import { StoryboardHistory } from "../storyboard/history.ts";
 
 interface StoryboardIO {
   getStoryboard(episodeId: string, actId: string): Promise<StoryboardView>;
-  saveStoryboard(episodeId: string, actId: string, revision: string, shots: StoryboardShot[]): Promise<StoryboardView>;
+  saveStoryboard(episodeId: string, actId: string, revision: string, shots: StoryboardShot[],
+    historyRestore?: boolean): Promise<StoryboardView>;
 }
 
 interface BoardState {
@@ -19,6 +21,10 @@ export class StoryboardSession {
   readonly actId: string;
   private readonly io: StoryboardIO;
   private state: BoardState = { view: null, dirty: false, error: null, incoming: null };
+  private history = new StoryboardHistory([]);
+  private suspended: StoryboardView | null = null;
+  private restoring = false;
+  private reveal = 0;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private pending?: Promise<boolean>;
@@ -38,6 +44,12 @@ export class StoryboardSession {
   };
 
   get loadId() { return this.load; }
+  get revealId() { return this.reveal; }
+  get selectedId() { return this.history.position.selectedId; }
+  get frame() { return this.history.position.frame; }
+  get hasHistory() { return this.history.canUndo || this.history.canRedo; }
+  get canUndo() { return !!this.state.view && this.history.canUndo; }
+  get canRedo() { return !!this.state.view && this.history.canRedo; }
   get observed() { return this.listeners.size > 0; }
 
   private update(patch: Partial<BoardState>) {
@@ -52,23 +64,70 @@ export class StoryboardSession {
     try {
       const view = await this.io.getStoryboard(this.episodeId, this.actId);
       if (request !== this.readId) return;
-      if (view.revision !== this.state.view?.revision || this.state.error || discard) {
-        this.load++; // A fresh disk document invalidates any drawing history.
+      const previous = this.state.view ?? this.suspended;
+      this.suspended = null;
+      if (view.revision !== previous?.revision || discard) {
+        this.load++;
+        this.history = new StoryboardHistory(view.shots);
+        this.restoring = false;
         this.update({ view, dirty: false, error: null, incoming: null });
+      } else if (!this.state.view || this.state.error) {
+        // Keep the immutable objects that tie drawing steps to these frames.
+        this.update({ view: previous, error: null });
       }
     } catch (err) {
       if (request === this.readId) this.update({ error: String(err) });
     }
   }
 
-  edit = (shots: StoryboardShot[]) => {
+  // On return, verify the disk revision before making a hidden board editable.
+  suspend() {
+    this.endTyping();
+    ++this.readId;
+    this.suspended = this.state.view ?? this.suspended;
+    this.update({ view: null });
+  }
+
+  endTyping = () => this.history.endTyping();
+
+  select = (id: string, frame: StoryboardFrame = "start") => {
+    if (this.state.view && this.history.select(id, frame)) this.update({});
+  };
+
+  edit = (shots: StoryboardShot[], selectedId?: string | null) => {
+    if (this.state.view && this.history.edit(shots, selectedId)) this.changed();
+  };
+
+  patch = (index: number, patch: Partial<StoryboardShot>) => {
+    if (this.state.view && this.history.patch(index, patch)) this.changed();
+  };
+
+  canDraw(shot: StoryboardShot, frame: StoryboardFrame, action: "undo" | "redo") {
+    return this.history.canDraw(shot, frame, action);
+  }
+
+  draw(shot: StoryboardShot, frame: StoryboardFrame, action: "undo" | "redo" | StoryboardMark[]) {
+    if (this.state.view && this.history.draw(shot, frame, action)) this.changed(!Array.isArray(action));
+  }
+
+  undo = () => {
+    if (this.canUndo && this.history.apply("undo")) this.changed(true);
+  };
+
+  redo = () => {
+    if (this.canRedo && this.history.apply("redo")) this.changed(true);
+  };
+
+  private changed(restore = false) {
     const { view, incoming } = this.state;
     if (!view) return;
     ++this.readId;
+    if (restore) this.reveal++;
+    this.restoring ||= restore;
     clearTimeout(this.timer);
-    this.update({ view: { ...view, shots }, dirty: true, error: null });
-    if (!this.pending && !incoming) this.timer = setTimeout(() => void this.flush(), 320);
-  };
+    this.update({ view: { ...view, shots: this.history.position.shots }, dirty: true, error: null });
+    if (!incoming) this.timer = setTimeout(() => void this.flush(), 320);
+  }
 
   flush(): Promise<boolean> {
     clearTimeout(this.timer);
@@ -83,9 +142,20 @@ export class StoryboardSession {
     try {
       while (this.state.dirty && this.state.view) {
         const { revision, shots } = this.state.view;
-        const saved = await this.io.saveStoryboard(this.episodeId, this.actId, revision, shots);
+        const restore = this.restoring;
+        this.restoring = false;
+        let saved: StoryboardView;
+        try {
+          saved = restore
+            ? await this.io.saveStoryboard(this.episodeId, this.actId, revision, shots, true)
+            : await this.io.saveStoryboard(this.episodeId, this.actId, revision, shots);
+        } catch (err) {
+          this.restoring ||= restore;
+          throw err;
+        }
         // Acknowledgement alone must not cancel a drag or a native confirmation.
         const current = this.state.view.shots;
+        if (current === shots) this.restoring = false;
         this.update({ view: { revision: saved.revision, shots: current }, dirty: current !== shots });
       }
       return true;
@@ -111,13 +181,16 @@ export class StoryboardSession {
   keepLocal() {
     const { view, incoming } = this.state;
     if (!view || !incoming) return;
+    // Resolving a conflict starts a new history on the chosen document.
+    this.history = new StoryboardHistory(view.shots);
+    this.restoring = false;
     this.update({ view: { ...view, revision: incoming.revision }, incoming: null, error: null });
     return this.flush();
   }
 }
 
-// Retain a hidden act only while it has unsaved work. Reopening before a
-// write settles reuses the session and its outstanding revision.
+// History is scoped to an act in this open project. An untouched act needs
+// no retained session. Reopening during a write reuses its pending revision.
 export class ProjectStoryboards {
   private readonly io: StoryboardIO;
   private sessions = new Map<string, StoryboardSession>();
@@ -136,8 +209,9 @@ export class ProjectStoryboards {
 
   async release(session: StoryboardSession) {
     const key = session.episodeId + "/" + session.actId;
-    if (await session.flush() && !session.observed && this.sessions.get(key) === session) {
-      this.sessions.delete(key);
+    if (await session.flush() && !session.snapshot().dirty && !session.observed && this.sessions.get(key) === session) {
+      if (session.hasHistory) session.suspend();
+      else this.sessions.delete(key);
     }
   }
 

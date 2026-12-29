@@ -1,5 +1,5 @@
 import { indexClips, type ClipIndex } from "../timelineWindow.ts";
-import type { CutState, GainEnvelopes, PlaybackSpan, SubtitleCue, TimelineClip } from "../types";
+import type { CutHistoryDirection, CutState, EpisodeInfo, GainEnvelopes, PlaybackSpan, ProjectStructure, SubtitleCue, TimelineClip } from "../types";
 
 export interface CutCursor {
   snapshot: string;
@@ -111,5 +111,33 @@ export class CutProjection {
     }
     this.saved = next;
     return next;
+  }
+}
+
+// A reorder names positions in the visible list. A shortcut immediately after
+// that gesture needs the *saved* list, including any empty acts. If the save
+// fails, discard its dependent shortcuts instead of undoing an older edit.
+export class ActOrderQueue {
+  pending?: Promise<EpisodeInfo | undefined>;
+
+  async submit(
+    episode: EpisodeInfo,
+    change: string[] | CutHistoryDirection,
+    save: (base: EpisodeInfo, change: string[] | CutHistoryDirection) => Promise<ProjectStructure | undefined>,
+  ) {
+    const previous = this.pending;
+    if (previous && Array.isArray(change)) return;
+    const matches = (item: EpisodeInfo) => item.id === episode.id && item.implicitRoot === episode.implicitRoot;
+    const write = (async () => {
+      const base = previous ? await previous : episode;
+      if (!base || !matches(base)) return;
+      const next = await save(base, change);
+      return next?.episodes.find(matches);
+    })();
+    const pending = write.catch(() => undefined);
+    this.pending = pending;
+    try { await write; } finally {
+      if (this.pending === pending) this.pending = undefined;
+    }
   }
 }

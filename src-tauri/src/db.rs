@@ -48,6 +48,7 @@ impl IndexDb {
                 canvas_y REAL NOT NULL DEFAULT 0.0,
                 picked INTEGER NOT NULL DEFAULT 0,
                 reference_rejected INTEGER NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '{}',
                 note TEXT NOT NULL DEFAULT '',
                 srt_text TEXT,
                 error TEXT
@@ -64,19 +65,24 @@ impl IndexDb {
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN audio_file TEXT", []);
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN waveform_json TEXT", []);
         let _ = conn.execute("ALTER TABLE assets ADD COLUMN srt_text TEXT", []);
-        let has_reference_state: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name = 'reference_rejected')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("inspect reference state: {e}"))?;
-        if !has_reference_state {
-            conn.execute(
-                "ALTER TABLE assets ADD COLUMN reference_rejected INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .map_err(|e| format!("add reference state: {e}"))?;
+        for (column, definition) in [
+            ("reference_rejected", "INTEGER NOT NULL DEFAULT 0"),
+            ("tags_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ] {
+            let present: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name = ?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("inspect {column}: {e}"))?;
+            if !present {
+                conn.execute(
+                    &format!("ALTER TABLE assets ADD COLUMN {column} {definition}"),
+                    [],
+                )
+                .map_err(|e| format!("add {column}: {e}"))?;
+            }
         }
 
         Ok(Self {
@@ -96,12 +102,12 @@ impl IndexDb {
                 id, rel_path, name, media_kind, status,
                 width, height, duration_ms, fps,
                 size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9,
                 ?10, ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17, ?18, ?19, ?20, ?21
+                ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
             )
             ON CONFLICT(id) DO UPDATE SET
                 rel_path = excluded.rel_path,
@@ -121,6 +127,7 @@ impl IndexDb {
                 canvas_y = excluded.canvas_y,
                 picked = excluded.picked,
                 reference_rejected = excluded.reference_rejected,
+                tags_json = excluded.tags_json,
                 note = excluded.note,
                 srt_text = excluded.srt_text,
                 error = excluded.error
@@ -147,6 +154,7 @@ impl IndexDb {
                 asset.srt_text,
                 asset.error,
                 asset.reference_rejected,
+                serde_json::to_string(&asset.tags).map_err(|e| e.to_string())?,
             ],
         )
         .map_err(|e| format!("sqlite upsert failed: {e}"))?;
@@ -282,14 +290,18 @@ impl IndexDb {
         Self::get_asset_locked(&conn, id)
     }
 
-    pub fn set_reference_rejected(&self, id: &str, rejected: bool) -> Result<Asset, String> {
+    pub fn set_image_metadata(&self, asset: &Asset) -> Result<Asset, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE assets SET reference_rejected = ?2 WHERE id = ?1",
-            params![id, rejected],
+            "UPDATE assets SET reference_rejected = ?2, tags_json = ?3 WHERE id = ?1",
+            params![
+                asset.id,
+                asset.reference_rejected,
+                serde_json::to_string(&asset.tags).map_err(|e| e.to_string())?,
+            ],
         )
-        .map_err(|e| format!("update reference state: {e}"))?;
-        Self::get_asset_locked(&conn, id)?.ok_or_else(|| "asset not found".to_string())
+        .map_err(|e| format!("update image metadata: {e}"))?;
+        Self::get_asset_locked(&conn, &asset.id)?.ok_or_else(|| "asset not found".to_string())
     }
 
     pub fn sync_from_manifest(&self, manifest: &BoardManifest) -> Result<(), String> {
@@ -299,14 +311,24 @@ impl IndexDb {
             .map_err(|e| format!("sqlite tx start failed: {e}"))?;
         // An external editor may have removed an entry entirely.
         tx.execute(
-            "UPDATE assets SET reference_rejected = 0 WHERE reference_rejected = 1",
+            "UPDATE assets SET reference_rejected = 0, tags_json = '{}'
+             WHERE reference_rejected = 1 OR tags_json != '{}'",
             [],
         )
-        .map_err(|e| format!("reset reference state: {e}"))?;
+        .map_err(|e| format!("reset image metadata: {e}"))?;
         for (rel_path, ed) in &manifest.assets {
             tx.execute(
-                "UPDATE assets SET canvas_x = ?2, canvas_y = ?3, picked = ?4, note = ?5, reference_rejected = ?6 WHERE rel_path = ?1",
-                params![rel_path, ed.x, ed.y, ed.picked, ed.note, ed.reference_rejected],
+                "UPDATE assets SET canvas_x = ?2, canvas_y = ?3, picked = ?4, note = ?5,
+                        reference_rejected = ?6, tags_json = ?7 WHERE rel_path = ?1",
+                params![
+                    rel_path,
+                    ed.x,
+                    ed.y,
+                    ed.picked,
+                    ed.note,
+                    ed.reference_rejected,
+                    serde_json::to_string(&ed.tags).map_err(|e| e.to_string())?,
+                ],
             )
             .map_err(|e| format!("sqlite sync manifest failed: {e}"))?;
         }
@@ -360,7 +382,7 @@ impl IndexDb {
         conn.query_row(
             "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                     size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
              FROM assets WHERE rel_path = ?1",
             params![rel_path],
             Self::row_to_asset,
@@ -394,7 +416,7 @@ impl IndexDb {
             (true, true) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                         size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
                  FROM assets
                  WHERE picked = 1 AND (LOWER(rel_path) LIKE ?1 OR LOWER(note) LIKE ?1)
                  ORDER BY rel_path ASC"
@@ -402,7 +424,7 @@ impl IndexDb {
             (true, false) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                         size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
                  FROM assets
                  WHERE LOWER(rel_path) LIKE ?1 OR LOWER(note) LIKE ?1
                  ORDER BY rel_path ASC"
@@ -410,7 +432,7 @@ impl IndexDb {
             (false, true) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                         size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
                  FROM assets
                  WHERE picked = 1
                  ORDER BY rel_path ASC"
@@ -418,7 +440,7 @@ impl IndexDb {
             (false, false) => {
                 "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                         size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                        canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
                  FROM assets
                  ORDER BY rel_path ASC"
             }
@@ -476,7 +498,7 @@ impl IndexDb {
         conn.query_row(
             "SELECT id, rel_path, name, media_kind, status, width, height, duration_ms, fps,
                     size_bytes, mtime_ms, thumb_file, audio_file, waveform_json,
-                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected
+                    canvas_x, canvas_y, picked, note, srt_text, error, reference_rejected, tags_json
              FROM assets WHERE id = ?1",
             params![id],
             Self::row_to_asset,
@@ -512,6 +534,7 @@ impl IndexDb {
             canvas_y: row.get(15)?,
             picked: picked_int != 0,
             reference_rejected: row.get(20)?,
+            tags: serde_json::from_str(&row.get::<_, String>(21)?).unwrap_or_default(),
             note: row.get(17)?,
             srt_text: row.get(18)?,
             error: row.get(19)?,

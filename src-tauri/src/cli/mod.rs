@@ -2,14 +2,14 @@ mod args;
 mod reply;
 use crate::{
     bridge, edit, manifest, media,
-    models::{EpisodeInfo, ProjectStructure},
+    models::{tag_key, EpisodeInfo, MediaKind, ProjectStructure},
     project::{self, act, check_revision, episode, find_asset, inside, revision},
-    worker::ProjectRuntime,
+    worker::{pool::PoolPatch, ProjectRuntime},
 };
 pub(crate) use args::Ui;
 use args::{
-    ActAction, AssetAction, AssetFolder, Bucket, CutAction, DescriptionAction, DocumentAction,
-    LibraryKind, SrtAction, StoryboardAction,
+    ActAction, AssetAction, AssetFolder, Bucket, ClipAction, CutAction, DescriptionAction,
+    DocumentAction, IdeasAction, LibraryKind, PoolAction, SrtAction, StoryboardAction,
 };
 pub(crate) use args::{Action, Cli, MemoryAction};
 use clap::Parser;
@@ -61,6 +61,7 @@ fn project_path(explicit: Option<&Path>) -> Result<PathBuf, String> {
             "episodes",
             "acts",
             "generations",
+            project::ROOT_POOL,
             "assets/characters",
             "assets/locations",
             "assets/props",
@@ -86,6 +87,7 @@ fn project_path(explicit: Option<&Path>) -> Result<PathBuf, String> {
             .or_else(|| {
                 cwd.ancestors().find(|p| {
                     p.join("acts").is_dir()
+                        || p.join(project::ROOT_POOL).is_dir()
                         || p.join("assets/characters").is_dir()
                         || p.join("assets/locations").is_dir()
                         || p.join("assets/props").is_dir()
@@ -126,7 +128,7 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
                 json!({"projectRoot":root,"structure":cli_structure(&manifest::discover_structure(&root,&[]))}),
             ));
         }
-        Action::Import { files, .. } => {
+        Action::Import { files, .. } | Action::Ideas(IdeasAction::Import { files }) => {
             for path in files {
                 *path = canonical(path)?;
                 if !path.is_file()
@@ -148,6 +150,7 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
         | Action::Bible(DocumentAction::Set(input))
         | Action::Description(DescriptionAction::Document(DocumentAction::Set(input)))
         | Action::Draft(DocumentAction::Set(input))
+        | Action::Ideas(IdeasAction::Set(input))
         | Action::Storyboard(StoryboardAction::Set(input))
         | Action::Srt(SrtAction::Set { input, .. }) => input.resolve()?,
         Action::Cut {
@@ -189,20 +192,21 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
 fn call_desktop<'a>(cli: &Cli, frame: &'a mut Vec<u8>) -> Result<Payload<'a>, String> {
     // Older desktop sessions silently ignore unknown flags on asset list.
     // Never pass their unfiltered results on to a generator.
-    if matches!(
-        cli.action,
-        Action::Asset(AssetAction::List {
-            references: true,
-            ..
-        })
-    ) {
+    if let Action::Asset(AssetAction::List {
+        references, tags, ..
+    }) = &cli.action
+    {
+        if !references && tags.is_empty() {
+            return bridge::call(cli, frame).map(Payload::Remote);
+        }
         let data: Value = bridge::call(cli, frame)?;
         if !data.as_array().is_some_and(|items| {
-            items
-                .iter()
-                .all(|a| a["referenceRejected"] == false && a["mediaKind"] == "image")
+            items.iter().all(|a| {
+                (!references || (a["mediaKind"] == "image" && a["referenceRejected"] == false))
+                    && tags.iter().all(|(k, v)| a["tags"][k] == *v)
+            })
         }) {
-            return Err("update and restart Mitty to filter reference images".into());
+            return Err("update and restart Mitty to filter assets".into());
         }
         return Ok(Payload::Json(data));
     }
@@ -225,19 +229,24 @@ impl Cli {
                         | DescriptionAction::Document(DocumentAction::Get)
                 )
                 | Action::Draft(DocumentAction::Get)
+                | Action::Ideas(IdeasAction::Get | IdeasAction::Media)
                 | Action::Storyboard(StoryboardAction::Get | StoryboardAction::Prepare { .. })
                 | Action::Srt(SrtAction::Get { .. })
                 | Action::Cut {
                     command: CutAction::Show | CutAction::Export { .. },
                     ..
                 }
-                | Action::Asset(AssetAction::List { .. } | AssetAction::Show { .. })
+                | Action::Asset(
+                    AssetAction::List { .. } | AssetAction::Show { .. } | AssetAction::Shots { .. }
+                )
+                | Action::Pool(PoolAction::List)
                 | Action::Character(Bucket::List)
                 | Action::Location(Bucket::List)
                 | Action::Prop(Bucket::List)
                 | Action::Library { .. }
                 | Action::Episode(Bucket::List)
                 | Action::Act(ActAction::Folder(Bucket::List))
+                | Action::Clip(ClipAction::List)
         )
     }
     pub fn rename_info(&self) -> Value {
@@ -250,6 +259,9 @@ impl Cli {
             Action::Prop(b) => ("prop", b),
             Action::Episode(b) => ("episode", b),
             Action::Act(ActAction::Folder(b)) => ("act", b),
+            Action::Clip(ClipAction::Rename { old, new }) => {
+                return json!({"kind":"act","old":old,"new":new,"episode":self.episode});
+            }
             _ => return Value::Null,
         };
         if let Bucket::Rename { old, new } = b {
@@ -331,7 +343,9 @@ fn bucket(
 
 fn import_dir(cli: &Cli, s: &ProjectStructure, folder: &AssetFolder) -> Result<String, String> {
     if folder.specified() && (cli.act.is_some() || cli.episode.is_some()) {
-        return Err("choose a single destination: --act, --character, --location or --prop".into());
+        return Err(
+            "choose one destination: --episode, --act, --character, --location or --prop".into(),
+        );
     }
     for (name, entries, dir, kind) in [
         (&folder.character, &s.characters, "characters", "character"),
@@ -345,9 +359,12 @@ fn import_dir(cli: &Cli, s: &ProjectStructure, folder: &AssetFolder) -> Result<S
             return Ok(format!("assets/{dir}/{name}"));
         }
     }
-    if cli.act.is_some() || cli.episode.is_some() {
+    if cli.act.is_some() {
         let (ep, a) = scope(cli, s)?;
         return Ok(format!("{}/generations", project::act_dir(&ep, &a)));
+    }
+    if let Some(id) = &cli.episode {
+        return Ok(project::pool_dir(&episode(s, Some(id))?));
     }
     Ok("generations".into())
 }
@@ -377,15 +394,23 @@ fn list_scope(
         let (ep, a) = scope(cli, s)?;
         return Ok(vec![format!("{}/", project::act_dir(&ep, &a))]);
     }
-    if let Some(id) = &cli.episode {
-        let ep = episode(s, Some(id))?;
-        return Ok(vec![if ep.implicit_root {
-            "acts/".into()
-        } else {
-            format!("episodes/{id}/")
-        }]);
-    }
     Ok(vec![])
+}
+
+/// Decoding takes seconds. Never hold the edit lock for it.
+async fn shots(rt: &Arc<ProjectRuntime>, asset: &str) -> Output {
+    let items = rt.db.list_assets(None, false)?;
+    let a = find_asset(&items, asset)?;
+    let found = rt.shots(&a.id, a.mtime_ms, a.size_bytes).await?;
+    let ends = found.cuts.iter().copied().map(Some);
+    let whole = rt.trim_duration(a).await.ok().map(|ms| ms as f64 / 1000.);
+    let shots: Vec<_> = std::iter::once(0.)
+        .chain(found.cuts.iter().copied())
+        .zip(ends.chain([whole]))
+        .enumerate()
+        .map(|(i, (from, to))| json!({"shot":i + 1,"startSec":from,"endSec":to}))
+        .collect();
+    Ok(json!({"id":a.id,"relPath":a.rel_path,"cuts":found.cuts,"shots":shots}))
 }
 
 fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &AssetAction) -> Output {
@@ -396,6 +421,7 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
             search,
             kind,
             picked,
+            tags,
             references,
             include_rejected,
             folder,
@@ -405,17 +431,34 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
                 return Err("use --character, --location or --prop to scope references".into());
             }
             let prefixes = list_scope(cli, s, folder, *generations)?;
+            let pool = match (&cli.episode, &cli.act) {
+                (Some(id), None) => Some(episode(s, Some(id))?),
+                _ => None,
+            };
             let q = search.as_deref().unwrap_or("").trim().to_lowercase();
             let result = items
                 .into_iter()
                 .filter(|a| {
-                    (!a.reference_rejected || (*include_rejected && !*references))
+                    !crate::ideas::is_media(&a.rel_path)
+                        && (!a.reference_rejected || (*include_rejected && !*references))
                         && (!*references || project::is_library_image(&a.rel_path, a.media_kind))
                         && (!*picked || a.picked)
+                        && pool
+                            .as_ref()
+                            .is_none_or(|ep| project::in_pool(ep, &a.rel_path))
+                        && (tags.is_empty()
+                            || a.media_kind == MediaKind::Image
+                            || s.episodes
+                                .iter()
+                                .any(|ep| project::in_pool(ep, &a.rel_path)))
+                        && tags.iter().all(|(k, v)| a.tags.get(k) == Some(v))
                         && kind.as_ref().is_none_or(|k| a.media_kind.as_str() == k)
                         && (q.is_empty()
                             || a.rel_path.to_lowercase().contains(&q)
-                            || a.note.to_lowercase().contains(&q))
+                            || a.note.to_lowercase().contains(&q)
+                            || a.tags.iter().any(|(key, value)| {
+                                format!("{key}={value}").to_lowercase().contains(&q)
+                            }))
                         && (!*generations || project::is_unsorted(&a.rel_path))
                         && (prefixes.is_empty()
                             || prefixes.iter().any(|p| a.rel_path.starts_with(p)))
@@ -426,6 +469,7 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
                         "relPath": a.rel_path,
                         "mediaKind": a.media_kind,
                         "referenceRejected": a.reference_rejected,
+                        "tags": a.tags,
                         "picked": a.picked,
                         "status": a.status,
                         "durationMs": a.duration_ms,
@@ -438,6 +482,9 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
             return Ok(Value::Array(result));
         }
         AssetAction::Show { asset }
+        | AssetAction::Shots { asset }
+        | AssetAction::Tag { asset, .. }
+        | AssetAction::Untag { asset, .. }
         | AssetAction::Reject { asset }
         | AssetAction::Restore { asset }
         | AssetAction::Pick { asset }
@@ -449,6 +496,17 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
     let a = find_asset(&items, key)?;
     match cmd {
         AssetAction::Show { .. } => Ok(json!(a)),
+        AssetAction::Shots { .. } => Err("shots are found outside the edit lock".into()),
+        AssetAction::Tag { key, value, .. } => {
+            let mut tags = a.tags.clone();
+            tags.insert(tag_key(key)?.to_owned(), value.clone());
+            Ok(json!(rt.set_asset_tags(&a.id, tags, &a.tags)?))
+        }
+        AssetAction::Untag { key, .. } => {
+            let mut tags = a.tags.clone();
+            tags.remove(tag_key(key)?);
+            Ok(json!(rt.set_asset_tags(&a.id, tags, &a.tags)?))
+        }
         AssetAction::Reject { .. } | AssetAction::Restore { .. } => Ok(json!(
             rt.set_reference_rejected(&a.id, matches!(cmd, AssetAction::Reject { .. }))?
         )),
@@ -470,6 +528,14 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
             Ok(json!(rt.db.get_by_rel_path(&a.rel_path)?))
         }
         AssetAction::Archive { .. } => {
+            if cli.act.is_none() {
+                let ep = episode(s, cli.episode.as_deref())?;
+                return Ok(json!(rt.archive_to_pool(
+                    &a.id,
+                    &ep.id,
+                    ep.implicit_root
+                )?));
+            }
             let (ep, act) = scope(cli, s)?;
             Ok(json!(rt.archive_to_act(
                 &a.id,
@@ -525,7 +591,7 @@ async fn subtitles(rt: &ProjectRuntime, cmd: &SrtAction) -> Output {
 }
 
 async fn cut(
-    rt: &ProjectRuntime,
+    rt: &Arc<ProjectRuntime>,
     ep: &EpisodeInfo,
     cmd: &CutAction,
     expect: Option<&str>,
@@ -552,7 +618,7 @@ async fn cut(
         subtitles,
     } = cmd
     {
-        let path = media::export_master(&rt.root, &state.cut, output, *force, *subtitles).await?;
+        let path = media::export_state(&rt.root, &state, output, *force, *subtitles).await?;
         return Ok(Payload::Json(
             json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":state.revision}),
         ));
@@ -562,12 +628,63 @@ async fn cut(
     ))))
 }
 
+fn clip(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &ClipAction) -> Reply {
+    let ep = episode(s, cli.episode.as_deref())?;
+    let data = match cmd {
+        ClipAction::List => json!(rt.clip_outline(&ep)?),
+        ClipAction::Create { name } => {
+            bucket(rt, cli, s, "act", &Bucket::Create { name: name.clone() })?
+        }
+        ClipAction::Rename { old, new } => bucket(
+            rt,
+            cli,
+            s,
+            "act",
+            &Bucket::Rename {
+                old: old.clone(),
+                new: new.clone(),
+            },
+        )?,
+        ClipAction::Order { names } => {
+            let change = crate::cut_history::OrderChange::Set(names.clone());
+            cli_structure(&rt.order_acts(&ep, change)?)
+        }
+        ClipAction::Group { names, name } => {
+            json!({"clip": rt.group_clips(&ep, names, name.as_deref())?})
+        }
+        ClipAction::Ungroup { name } => json!(rt.ungroup_clip(&ep, name)?),
+        ClipAction::Insert { name, into, at } => {
+            let name = act(&ep, Some(name))?;
+            let target = crate::sequence::Target::Act(act(&ep, Some(into))?.to_owned());
+            let rel = crate::nesting::source(&ep, name);
+            let source = rt.clip_source(&ep, &rel)?.ok_or("clip not found")?;
+            let edit = crate::edit::Edit::Append {
+                asset: rel,
+                at: *at,
+                in_sec: None,
+                duration_sec: None,
+            };
+            let state = rt.edit_cut_shared(&ep, &target, &edit, &[source], None)?;
+            return Ok(Payload::Cut(Box::new(reply::CutReply::new(
+                &rt.root,
+                &ep.id,
+                "act",
+                Some(into.clone()),
+                state,
+            ))));
+        }
+    };
+    Ok(Payload::Json(data))
+}
+
 /// Open and closed projects use the same dispatcher. A one-shot inspection does
 /// not run hundreds of transcodes. Explicit indexing waits for each job.
 pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
     let needs_assets = matches!(
         cli.action,
         Action::Asset(_)
+            | Action::Pool(_)
+            | Action::Ideas(IdeasAction::Media)
             | Action::Storyboard(StoryboardAction::Set(_) | StoryboardAction::Prepare { .. })
             | Action::Srt(_)
             | Action::Status
@@ -576,6 +693,7 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
             | Action::Location(Bucket::Rename { .. })
             | Action::Prop(Bucket::Rename { .. })
             | Action::Act(ActAction::Folder(Bucket::Rename { .. }))
+            | Action::Clip(ClipAction::Rename { .. })
             | Action::Episode(Bucket::Rename { .. } | Bucket::Create { .. })
     ) || matches!(&cli.action, Action::Cut { command: CutAction::Edit(edit), .. } if edit.needs_assets());
     let index = matches!(cli.action, Action::Index);
@@ -610,8 +728,13 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
         Action::Act(ActAction::Folder(b)) => bucket(rt, cli, &s, "act", b),
         Action::Act(ActAction::Order { names }) => {
             let ep = episode(&s, cli.episode.as_deref())?;
-            Ok(cli_structure(&rt.order_acts(&ep.id, names, None)?))
+            let change = crate::cut_history::OrderChange::Set(names.clone());
+            Ok(cli_structure(&rt.order_acts(&ep, change)?))
         }
+        Action::Clip(command) => match clip(rt, cli, &s, command)? {
+            Payload::Json(data) => Ok(data),
+            cut => return Ok(cut),
+        },
         Action::Import { files, folder } => {
             let _guard = rt.edit_lock()?;
             let target = import_dir(cli, &s, folder)?;
@@ -623,7 +746,31 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
                 .collect::<Vec<_>>();
             Ok(json!(result))
         }
+        Action::Asset(AssetAction::Shots { asset }) => shots(rt, asset).await,
         Action::Asset(cmd) => assets(rt, cli, &s, cmd),
+        Action::Pool(cmd) => {
+            if cli.act.is_some() {
+                return Err("The Generation Pool belongs to an episode. Omit --act.".into());
+            }
+            let edit = match cmd {
+                PoolAction::List => None,
+                PoolAction::Edit {
+                    asset,
+                    title,
+                    model,
+                    group,
+                } => Some((
+                    asset.as_str(),
+                    PoolPatch {
+                        title: title.clone(),
+                        model: model.clone(),
+                        group: *group,
+                        ..Default::default()
+                    },
+                )),
+            };
+            Ok(json!(rt.pool(cli.episode.as_deref(), edit)?))
+        }
         Action::Memory(cmd) => rt.memory(cmd),
         Action::Description(DescriptionAction::List { offset }) => {
             if cli.act.is_some() {
@@ -656,6 +803,20 @@ pub async fn execute(rt: &Arc<ProjectRuntime>, cli: &Cli, live: bool) -> Reply {
             let content = rt.draft(&ep.id, ep.implicit_root, &act, text, expect)?;
             Ok(json!({"episode":ep.id,"act":act,"content":content,"revision":revision(&content)}))
         }
+        Action::Ideas(cmd) => match cmd {
+            IdeasAction::Get => Ok(json!(rt.ideas(None)?)),
+            IdeasAction::Media => {
+                let mut assets = rt.db.list_assets(Some("ideas/media/"), false)?;
+                assets.retain(|a| crate::ideas::is_media(&a.rel_path));
+                Ok(json!(assets))
+            }
+            IdeasAction::Set(input) => {
+                let boards = serde_json::from_str(input.value()?)
+                    .map_err(|e| format!("Expected an ordered JSON array of idea boards: {e}"))?;
+                Ok(json!(rt.ideas(Some((boards, input.expect.as_deref())))?))
+            }
+            IdeasAction::Import { files } => Ok(json!(rt.import_ideas(files)?)),
+        },
         Action::Storyboard(cmd) => {
             let change = match cmd {
                 StoryboardAction::Prepare {

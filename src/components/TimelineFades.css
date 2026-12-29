@@ -1,80 +1,15 @@
-.tl-toolbar .tl-fades {
+.tl-toolbar .tl-group {
   display: flex;
   flex: none;
   gap: 5px;
-  padding: 0 8px;
   margin-left: 4px;
+  padding: 0 8px;
   font: 550 12px var(--font-sans);
   border-radius: var(--radius-pill);
   color: var(--primary);
-  background: var(--surface-low);
 }
-.tl-toolbar .tl-fades[data-active="true"],
-.tl-toolbar .tl-fades[aria-expanded="true"] { background: var(--primary-container); }
-.tl-fades b { font: 600 11px var(--font-mono); }
-@container cut (max-width: 340px) {
-  .tl-toolbar .tl-fades { margin-left: 0; padding: 0 5px; }
-  .tl-fades span { display: none; }
-}
-
-.tl-fade-panel {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 0;
-  width: min(310px, 100vw - 16px);
-  max-height: calc(100vh - 16px);
-  border: 1px solid var(--outline-subtle);
-  border-radius: var(--radius-card);
-  background: var(--surface-lowest);
-  color: var(--on-surface-variant);
-  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.16);
-  font: 12px var(--font-sans);
-  font-variant-numeric: tabular-nums;
-}
-.tl-fade-panel::backdrop { background: transparent; }
-.tl-fade-panel form { padding: 14px; }
-.tl-fade-panel header, .tl-fade-panel footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-}
-.tl-fade-panel strong { color: var(--on-surface); font-size: 14px; }
-.tl-fade-name {
-  margin: 3px 0 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tl-fade-field {
-  display: grid;
-  grid-template-columns: 50px minmax(0, 1fr) 62px 7px;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.tl-fade-field input { min-width: 0; width: 100%; margin: 0; }
-.tl-fade-field input[type="range"] { accent-color: var(--primary); cursor: pointer; }
-.tl-fade-field input[type="number"] {
-  appearance: textfield;
-  border: 1px solid var(--outline);
-  border-radius: 7px;
-  height: 28px;
-  padding: 0 6px;
-  text-align: right;
-  font: 12px var(--font-mono);
-}
-.tl-fade-field input::-webkit-inner-spin-button { -webkit-appearance: none; }
-.tl-fade-panel :focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.tl-fade-panel [role="alert"] { color: var(--warm-accent); }
-.tl-fade-values { color: var(--on-surface); margin-bottom: 6px; }
-.tl-fade-panel footer { margin-top: 12px; }
-.tl-fade-panel footer button { height: 30px; padding: 0 12px; min-width: 0; }
-.tl-fade-panel footer button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tl-fade-panel footer button:first-child { margin-right: auto; flex: none; }
-.tl-fade-panel footer button:not(.tb-btn-ink) { box-shadow: none; color: var(--primary); }
-
+.tl-toolbar .tl-group:enabled:hover { background: var(--primary-container); }
+.tl-group b { font: 600 11px var(--font-mono); }
 .tl-fade-ramp {
   position: absolute;
   pointer-events: none;
@@ -86,3 +21,101 @@
 .tl-fade-ramp.is-in { left: 0; }
 .tl-fade-ramp.is-out { right: 0; transform: scaleX(-1); }
 .tl-clip-v1 .tl-fade-ramp { height: 10px; }
+
+/* A dot on the clip at the end of each fade. The area reaches away from the
+   other grip, below the trim edges and the play button. */
+.tl-fade-grip {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  width: 22px;
+  height: 17px;
+  cursor: ew-resize;
+  opacity: 0;
+  touch-action: none;
+}
+.tl-fade-grip.is-in { transform: translateX(-15px); }
+.tl-fade-grip.is-out { transform: translateX(-7px); }
+.tl-clip:hover > .tl-fade-grip, .tl-clip.is-selected > .tl-fade-grip { opacity: 1; }
+.tl-fade-grip::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--primary);
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0000004d;
+}
+.tl-fade-grip.is-in::after { left: 9.5px; }
+.tl-fade-grip.is-out::after { left: 1.5px; }
+.tl-fade-grip:hover::after { background: var(--primary-container); }
+.tl-clip-a1 > .tl-fade-grip, .tl-clip-a2 > .tl-fade-grip { top: calc(var(--strip) - 9px); height: 22px; }
+.tl-fade-bubble {
+  position: absolute;
+  top: -13px;
+  z-index: 12;
+  transform: translateX(-50%);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #1f2937;
+  color: white;
+  font: 600 10.5px var(--font-mono);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The shots inside each video, and the scissors that split between two. */
+.tl-toolbar .tl-shots[aria-pressed="true"] { background: var(--primary-container); }
+.tl-toolbar .tl-shots[aria-pressed="true"][data-found="true"] { background: var(--primary); color: white; }
+.tl-shot-picture {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  aspect-ratio: 16 / 9;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+.tl-shot-cut {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 4px;
+  margin-left: -2px;
+  background: linear-gradient(var(--primary) 60%, transparent 0) center / 2px 7px repeat-y, white;
+  pointer-events: none;
+}
+.tl-shot-mark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  translate: -50% -50%;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 1px 5px #00000059;
+  color: white;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.tl-shot-mark:is(:hover, :focus-visible) { outline: 3px solid color-mix(in srgb, var(--primary) 45%, transparent); scale: 1.12; }
+.tl-shot-cut:has(.tl-shot-mark:is(:hover, :focus-visible)) { background: var(--primary); }
+.tl-shot-scan {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 3;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent) 0 / 40% 100% no-repeat;
+  animation: shot-scan 1.1s linear infinite;
+  pointer-events: none;
+}
+@keyframes shot-scan { from { background-position-x: -60%; } to { background-position-x: 160%; } }
+@media (prefers-reduced-motion: reduce) { .tl-shot-scan { animation: none; background-size: 100% 100%; } }

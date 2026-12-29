@@ -543,6 +543,129 @@ fn library_names_search_and_legacy_media_stay_in_their_folders() {
 }
 
 #[test]
+fn image_tags_survive_index_upgrades_renames_and_archiving() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let image = "assets/characters/Pilot/visuals/look.png";
+    let other = "generations/look.png";
+    fs::create_dir_all(root.join(image).parent().unwrap()).unwrap();
+    fs::create_dir_all(root.join("generations")).unwrap();
+    make(&root.join(image), "color=c=blue:s=64x64:r=25:d=0.04");
+    fs::copy(root.join(image), root.join(other)).unwrap();
+    let board = root.join(".mitty/board.yaml");
+    let old = format!(
+        "version: 1\nassets:\n  {image}:\n    x: 42\n    y: 16\n    picked: true\n    note: portrait\n    custom: keep\n  {other}:\n    x: 1\n    y: 2\n"
+    );
+    fs::write(&board, &old).unwrap();
+    let first = run(root, &["asset", "show", image]);
+    assert_eq!(first["tags"], json!({}));
+    assert_eq!(fs::read_to_string(&board).unwrap(), old);
+    let db = root.join(".mitty/index.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("ALTER TABLE assets DROP COLUMN tags_json")
+        .unwrap();
+
+    let id = first["id"].as_str().unwrap();
+    let tagged = run(root, &["asset", "tag", id, " 画风 ", " 动漫 "]);
+    assert_eq!(tagged["tags"], json!({"画风":"动漫"}));
+    assert_eq!(tagged["picked"], true);
+    assert_eq!(tagged["note"], "portrait");
+    assert_eq!(tagged["canvasX"], 42.0);
+    assert_eq!(run(root, &["asset", "show", other])["tags"], json!({}));
+    run(root, &["asset", "tag", other, "画风", "动漫"]);
+    run(root, &["asset", "tag", image, "Light", "Warm = Gold"]);
+    let matching = [
+        "asset",
+        "list",
+        "--references",
+        "--character",
+        "Pilot",
+        "--tag",
+        "画风=动漫",
+        "--tag",
+        "Light=Warm = Gold",
+    ];
+    let filtered = run(root, &matching);
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["id"], id);
+    assert_eq!(
+        run(root, &["asset", "list", "--search", "light=warm"]),
+        filtered
+    );
+    run(root, &["asset", "reject", image]);
+    let changed = run(root, &["asset", "tag", image, "画风", "真人"]);
+    assert_eq!(
+        changed["tags"],
+        json!({"画风":"真人","Light":"Warm = Gold"})
+    );
+    assert_eq!(changed["referenceRejected"], true);
+    assert_eq!(run(root, &matching), json!([]));
+    assert_eq!(
+        run(root, &["asset", "list", "--tag", "画风=真人"]),
+        json!([])
+    );
+    let audit = run(
+        root,
+        &["asset", "list", "--include-rejected", "--tag", "画风=真人"],
+    );
+    assert_eq!(audit[0]["id"], id);
+    run(root, &["asset", "restore", image]);
+    assert_eq!(run(root, &matching), json!([]));
+    run(root, &["character", "rename", "Pilot", "Captain"]);
+    let moved = run(root, &["asset", "archive", other, "-a", "act-01"]);
+    let moved_path = moved["relPath"].as_str().unwrap();
+    assert_eq!(moved["tags"], json!({"画风":"动漫"}));
+    fs::remove_file(db).unwrap();
+    assert_eq!(run(root, &["index"])["stats"]["ready"], 2);
+    assert_eq!(
+        run(root, &["asset", "show", moved_path])["tags"],
+        moved["tags"]
+    );
+    let new = "assets/characters/Captain/visuals/look.png";
+    assert_eq!(run(root, &["asset", "show", new])["tags"], changed["tags"]);
+    let removed = run(root, &["asset", "untag", new, "Light"]);
+    assert_eq!(removed["tags"], json!({"画风":"真人"}));
+    assert_eq!(
+        run(root, &["asset", "untag", new, "画风"])["tags"],
+        json!({})
+    );
+    let saved = fs::read_to_string(&board).unwrap();
+    assert!(saved.contains("custom: keep"));
+    assert_eq!(saved.matches("tags:").count(), 1);
+}
+
+#[test]
+fn image_tags_refuse_invalid_edits_and_filters() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    run(root, &["init"]);
+    let image = "generations/still.png";
+    let voice = "generations/take.wav";
+    let video = "generations/video.mp4";
+    let idea = "ideas/media/card.png";
+    for path in [image, voice, video, idea] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), b"placeholder").unwrap();
+    }
+    run(root, &["asset", "tag", image, "画风", "动漫"]);
+    let board = root.join(".mitty/board.yaml");
+    let before = fs::read_to_string(&board).unwrap();
+    for path in [voice, video, idea] {
+        exec(root, &["asset", "tag", path, "画风", "真人"], None, 1);
+        exec(root, &["asset", "untag", path, "画风"], None, 1);
+    }
+    for (key, value) in [("  ", "style"), ("画风", " "), ("a=b", "c")] {
+        exec(root, &["asset", "tag", image, key, value], None, 1);
+    }
+    for filter in ["=value", "key=", "key", "key=  "] {
+        exec(root, &["asset", "list", "--tag", filter], None, 2);
+    }
+    assert_eq!(fs::read_to_string(board).unwrap(), before);
+}
+
+#[test]
 fn library_references_survive_rebuilds_without_changing_selections() {
     let tmp = tempdir().unwrap();
     let project = tmp.path().join("references");
@@ -1544,11 +1667,21 @@ fn episode_renders_acts_in_order_and_keeps_the_original_cut() {
         ],
     );
     assert_eq!(as_episode()["cut"]["sections"][2]["startSec"], 1.);
-    // Two partially overlapping blue clips end at 0.75. A voice continues to
+    // Two blue clips end at 0.75. A voice continues to
     // 1.0. The next act starts there even after multiple changes of order.
     run(
         root,
-        &["cut", "append", &ids[1], "-a", "桥段", "--at", "0.25"],
+        &[
+            "cut",
+            "append",
+            &ids[1],
+            "-a",
+            "桥段",
+            "--at",
+            "0.25",
+            "--duration",
+            "0.25",
+        ],
     );
     let middle = tmp.path().join("middle.mp4");
     run(
@@ -1888,8 +2021,8 @@ fn storyboard_rejects_invalid_inputs_and_preserves_broken_documents() {
     let root = tmp.path();
     run(root, &["init"]);
     let board = root.join("episodes/ep-01/acts/act-01/storyboard.json");
-    run(root, &["act", "create", "Other"]);
-    let other = "episodes/ep-01/acts/Other/still.png";
+    run(root, &["episode", "create", "Other"]);
+    let other = "episodes/Other/acts/act-01/still.png";
     fs::write(root.join(other), "placeholder").unwrap();
     for invalid in [
         json!([{"id":"","durationMs":1}]),
@@ -1909,6 +2042,8 @@ fn storyboard_rejects_invalid_inputs_and_preserves_broken_documents() {
             &[
                 "storyboard",
                 "set",
+                "-e",
+                "ep-01",
                 "-a",
                 "act-01",
                 "--text",
@@ -1919,7 +2054,16 @@ fn storyboard_rejects_invalid_inputs_and_preserves_broken_documents() {
         );
         assert!(!board.exists());
     }
-    let set = ["storyboard", "set", "-a", "act-01", "--text", "[]"];
+    let set = [
+        "storyboard",
+        "set",
+        "-e",
+        "ep-01",
+        "-a",
+        "act-01",
+        "--text",
+        "[]",
+    ];
     for broken in ["", "{", r#"{"version":2,"shots":[]}"#] {
         fs::write(&board, broken).unwrap();
         exec(root, &set, None, 1);
@@ -1933,7 +2077,12 @@ fn storyboard_rejects_invalid_inputs_and_preserves_broken_documents() {
         fs::remove_file(&board).unwrap();
         std::os::unix::fs::symlink(&file, &board).unwrap();
         exec(root, &set, None, 1);
-        exec(root, &["storyboard", "get", "-a", "act-01"], None, 1);
+        exec(
+            root,
+            &["storyboard", "get", "-e", "ep-01", "-a", "act-01"],
+            None,
+            1,
+        );
         assert!(board.is_symlink());
     }
 }
@@ -2100,5 +2249,372 @@ fn storyboard_prepare_uses_one_saved_frame_at_native_size_without_changing_sourc
         fs::remove_file(root.join(start)).unwrap();
         std::os::unix::fs::symlink(root.join(end), root.join(start)).unwrap();
         exec(root, &["storyboard", "prepare", "move"], None, 1);
+    }
+}
+
+#[test]
+fn ideas_project_document_import_promotion_and_restore() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    run(root, &["init"]);
+    let empty = run(root, &["ideas", "get"]);
+    assert_eq!(
+        empty["boards"],
+        json!([{"id":"inbox","name":"Inbox","cards":[],"strokes":[],"links":[]}])
+    );
+    assert!(!root.join("ideas").exists());
+    let source = tempdir().unwrap();
+    let image = source.path().join("City.png");
+    fs::write(&image, b"first").unwrap();
+    let first = run(root, &["ideas", "import", image.to_str().unwrap()]);
+    assert_eq!(first[0]["relPath"], "ideas/media/City.png");
+    let original = root.join("ideas/media/City.png");
+    fs::write(&image, b"second").unwrap();
+    let second = run(root, &["ideas", "import", image.to_str().unwrap()]);
+    assert_eq!(second[0]["relPath"], "ideas/media/City_2.png");
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    assert_eq!(run(root, &["ideas", "get"]), empty);
+    let mut boards = empty["boards"].clone();
+    boards[0]["cards"] = json!([
+        {"id":"n","text":"Lumière 月","color":"#AB9870","x":-0.25,"y":0.0,"width":250.0,"height":175.0,"mediaPath":null},
+        {"id":"m","text":"Image","color":"","x":100.0,"y":100.0,"width":180.0,"height":115.0,"mediaPath":first[0]["relPath"]}
+    ]);
+    boards[0]["links"] = json!([{"id":"l","from":"n","to":"m"}]);
+    boards[0]["strokes"] =
+        json!([{"id":"dot","color":"#0044FF","width":3.0,"points":[[2.0,-5.0],[2.0,-5.0]]}]);
+    let write = [
+        "ideas",
+        "set",
+        "--file",
+        "-",
+        "--expect",
+        empty["revision"].as_str().unwrap(),
+    ];
+    let saved = exec(root, &write, Some(&boards.to_string()), 0);
+    assert_eq!(saved["boards"], boards);
+    assert_ne!(saved["revision"], empty["revision"]);
+    assert_eq!(run(root, &["ideas", "get"]), saved);
+    exec(root, &write, Some(&empty["boards"].to_string()), 3);
+    assert_eq!(run(root, &["ideas", "get"]), saved);
+    assert_eq!(run(root, &["ideas", "media"]).as_array().unwrap().len(), 2);
+    assert_eq!(run(root, &["asset", "list"]), json!([]));
+    assert_eq!(run(root, &["asset", "list", "--references"]), json!([]));
+    let append = exec(root, &["cut", "append", "ideas/media/City.png"], None, 1);
+    assert!(append["error"].as_str().unwrap().contains("Copy this idea"));
+    run(root, &["location", "create", "City"]);
+    let promoted = run(
+        root,
+        &["import", original.to_str().unwrap(), "--location", "City"],
+    );
+    assert_eq!(
+        run(root, &["asset", "list", "--references"])[0]["relPath"],
+        promoted[0]["relPath"]
+    );
+    assert_eq!(
+        fs::read(root.join(promoted[0]["relPath"].as_str().unwrap())).unwrap(),
+        b"first"
+    );
+    run(
+        root,
+        &["ideas", "set", "--text", &empty["boards"].to_string()],
+    );
+    assert_eq!(fs::read(&original).unwrap(), b"first");
+    assert_eq!(
+        run(root, &["ideas", "set", "--text", &boards.to_string()]),
+        saved
+    );
+    // Only the reserved media subtree is private to Ideas.
+    fs::write(root.join("ideas/old-concept.png"), b"old").unwrap();
+    assert_eq!(
+        run(root, &["asset", "list", "--generations"])[0]["relPath"],
+        "ideas/old-concept.png"
+    );
+}
+
+#[test]
+fn generation_pool_takes_legacy_act_media_and_keeps_numbers_across_episode_moves() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("film");
+    let root = path.as_path();
+    fs::create_dir_all(root.join("acts/Pilot")).unwrap();
+    run(root, &["init"]);
+    run(root, &["act", "create", "Second"]);
+    assert_eq!(run(root, &["pool", "list"]), json!([]));
+    assert!(!root.join("acts/mitty-episode-id").exists());
+
+    let movie = tmp.path().join("take.mp4");
+    let sound = tmp.path().join("sound.wav");
+    fs::write(&movie, b"video").unwrap();
+    fs::write(&sound, b"audio").unwrap();
+    let movie = movie.to_str().unwrap();
+    let sound = sound.to_str().unwrap();
+    let old = run(root, &["import", movie, "-a", "Pilot"]);
+    let old_path = old[0]["relPath"].as_str().unwrap();
+    assert_eq!(old_path, "acts/Pilot/generations/take.mp4");
+    let original = run(root, &["pool", "list"]);
+    assert_eq!(original[0]["title"], "take");
+    assert_eq!(original[0]["number"], 1);
+    let new = run(root, &["import", movie, sound, "-e", "ep-01"]);
+    assert_eq!(new[0]["relPath"], "episode-generations/take.mp4");
+    let id = new[0]["id"].as_str().unwrap();
+    let voice = new[1]["relPath"].as_str().unwrap();
+    assert_eq!(
+        run(root, &["asset", "list", "-e", "ep-01"])
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(run(root, &["asset", "list", "--generations"]), json!([]));
+    assert_eq!(
+        run(root, &["asset", "list", "-a", "Pilot"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let edited = run(
+        root,
+        &[
+            "pool",
+            "edit",
+            id,
+            "--title",
+            "  雨景  ",
+            "--model",
+            "M1",
+            "--group",
+            "1",
+        ],
+    );
+    let row = edited
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["assetId"] == id)
+        .unwrap();
+    assert_eq!(row["title"], "雨景");
+    assert_eq!(row["model"], "M1");
+    assert_eq!(row["group"], 1);
+    assert_eq!(row["version"], 2);
+    assert_eq!(row["usedIn"], json!([]));
+    assert_ne!(row["number"], 1);
+    let number = row["number"].clone();
+    exec(root, &["pool", "edit", voice, "--group", "1"], None, 1);
+    exec(root, &["pool", "edit", id, "--group", "99"], None, 1);
+    assert_eq!(run(root, &["pool", "list"]), edited);
+    run(root, &["asset", "tag", id, "来源", "测试"]);
+    run(root, &["asset", "tag", voice, "来源", "测试"]);
+    run(root, &["asset", "pick", id]);
+    assert_eq!(
+        run(root, &["asset", "list", "--tag", "来源=测试"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    run(root, &["episode", "rename", "ep-01", "One"]);
+    run(root, &["episode", "rename", "One", "First"]);
+    let migrated = run(root, &["pool", "list", "-e", "First"]);
+    let row = migrated
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["title"] == "雨景")
+        .unwrap();
+    assert_eq!(row["number"], number);
+    assert_eq!(row["version"], 2);
+    assert_ne!(row["assetId"], id);
+    let new_path = "episodes/First/generations/take.mp4";
+    assert!(root.join(new_path).is_file());
+    let shown = run(root, &["asset", "show", new_path]);
+    assert_eq!(shown["picked"], true);
+    assert_eq!(shown["tags"]["来源"], "测试");
+    run(root, &["episode", "create", "Other"]);
+    let unfiled = run(root, &["import", movie]);
+    let unfiled = unfiled[0]["id"].as_str().unwrap();
+    let archived = run(root, &["asset", "archive", unfiled, "-e", "Other"]);
+    assert_eq!(archived["relPath"], "episodes/Other/generations/take.mp4");
+    let other = run(root, &["pool", "list", "-e", "Other"]);
+    assert_eq!(other[0]["number"], 1);
+    exec(
+        root,
+        &["pool", "edit", new_path, "-e", "Other", "--title", "wrong"],
+        None,
+        1,
+    );
+    assert_eq!(run(root, &["pool", "list", "-e", "First"]), migrated);
+}
+
+#[test]
+fn nested_clips_render_like_the_timelines_they_contain() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    // A flat project from before episodes existed.
+    for name in ["red", "green"] {
+        fs::create_dir_all(root.join(format!("acts/{name}/generations"))).unwrap();
+        make(
+            &root.join(format!("acts/{name}/generations/{name}.mp4")),
+            &format!("color={name}:s=320x180:r=24:d=1[out0];aevalsrc=0.2*sin(2*PI*600*t)|0:s=48000:d=1[out1]"),
+        );
+    }
+    make(
+        &root.join("acts/green/generations/reply.wav"),
+        "aevalsrc=0|0.2*sin(2*PI*800*t):s=48000:d=1",
+    );
+    make(
+        &root.join("acts/red/generations/song.wav"),
+        "aevalsrc=0|0:s=48000:d=2",
+    );
+    run(root, &["init"]);
+    assert_eq!(
+        run(root, &["schema", "clip", "group"])["cli"]["name"],
+        "group"
+    );
+    for (clip, take) in [
+        ("red", "red.mp4"),
+        ("green", "green.mp4"),
+        ("green", "reply.wav"),
+    ] {
+        let take = format!("acts/{clip}/generations/{take}");
+        run(root, &["cut", "append", &take, "-c", clip]);
+    }
+    // The short and long names select the same clip as the earlier act flag.
+    let red = run(root, &["cut", "show", "-c", "red"]);
+    assert_eq!(red, run(root, &["cut", "show", "--clip", "red"]));
+    assert_eq!(red, run(root, &["cut", "show", "-a", "red"]));
+
+    assert_eq!(
+        run(root, &["clip", "group", "red", "green", "--as", "Film"]),
+        json!({"clip":"Film"})
+    );
+    run(root, &["clip", "order", "red", "green", "Film"]);
+    let list = run(root, &["clip", "list"]);
+    let rows = list["clips"].as_array().unwrap();
+    assert_eq!(rows[2]["children"], json!(["green", "red"]));
+    assert_eq!(rows[2]["durationSec"], 2.);
+    assert_eq!(
+        rows.iter().map(|r| &r["topLevel"]).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+
+    // Outer music occupies A2, so the reply needs a voice of its own.
+    let film = run(
+        root,
+        &[
+            "cut",
+            "append",
+            "acts/red/generations/song.wav",
+            "-c",
+            "Film",
+        ],
+    );
+    let blocks = film["cut"]["clips"].as_array().unwrap();
+    let id = |start: f64, track: &str| {
+        blocks
+            .iter()
+            .find(|c| c["startSec"] == start && c["track"] == track)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Fade both clips around their hard cut.
+    for (track, start, fade_in, fade_out) in [("v1", 0., "0", "0.5"), ("a1", 1., "0.5", "0")] {
+        run(
+            root,
+            &[
+                "cut",
+                "fade",
+                &id(start, track),
+                "--in",
+                fade_in,
+                "--out",
+                fade_out,
+                "-c",
+                "Film",
+            ],
+        );
+    }
+    let out = root.join("film.mp4");
+    run(
+        root,
+        &["cut", "export", out.to_str().unwrap(), "-c", "Film"],
+    );
+    let first = pixel(&out, "0.2", 960, 540);
+    let faded = pixel(&out, "0.75", 960, 540);
+    let second = pixel(&out, "1.2", 960, 540);
+    // Grouping follows the project order at that time.
+    let (green, red) = (1, 0);
+    assert!(first[green] > 100 && first[red] < 40, "{first:?}");
+    assert!(
+        (first[green] / 2).abs_diff(faded[green]) < 14,
+        "{first:?} {faded:?}"
+    );
+    assert!(second[red] > 200 && second[green] < 40, "{second:?}");
+
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&out)
+        .args(["-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let rms = |ms: usize, channel: usize| {
+        let samples = &decoded.stdout[(ms - 10) * 48 * 8..(ms + 10) * 48 * 8];
+        let power: f32 = samples
+            .chunks_exact(8)
+            .map(|pair| {
+                let offset = channel * 4;
+                f32::from_le_bytes(pair[offset..offset + 4].try_into().unwrap()).powi(2)
+            })
+            .sum();
+        (power / 960.).sqrt()
+    };
+    let full = rms(500, 0);
+    assert!(full > 0.1);
+    assert!(rms(500, 1) > 0.1, "the nested reply was muted");
+    assert!(rms(1500, 1) < 0.01);
+    assert!((rms(1250, 0) / full - 0.5).abs() < 0.07);
+    assert!((rms(1750, 0) / full - 1.).abs() < 0.07);
+
+    // Inserting, grouping blocks and undoing a group keep every take.
+    let nested = run(
+        root,
+        &["clip", "insert", "green", "--into", "red", "--at", "1.5"],
+    );
+    assert_eq!(nested["cut"]["clips"][2]["startSec"], 1.5);
+    let failed = exec(root, &["clip", "insert", "Film", "--into", "red"], None, 1);
+    assert!(failed.to_string().contains("contain itself"), "{failed}");
+    assert_eq!(
+        run(root, &["clip", "list"])["clips"][2]["durationSec"],
+        1. + 2.5
+    );
+    let single = run(
+        root,
+        &[
+            "cut",
+            "group",
+            &id(1., "v1"),
+            "--name",
+            "Close",
+            "-c",
+            "Film",
+        ],
+    );
+    assert_eq!(single["scope"], "act");
+    assert_eq!(
+        run(root, &["clip", "list"])["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let failed = exec(root, &["clip", "ungroup", "Film"], None, 1);
+    assert!(failed.to_string().contains("its own media"), "{failed}");
+    for take in ["red/generations/red.mp4", "green/generations/green.mp4"] {
+        assert!(root.join("acts").join(take).is_file());
     }
 }

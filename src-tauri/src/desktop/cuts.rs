@@ -1,4 +1,3 @@
-#[cfg(test)]
 pub(crate) use super::cut_sync::DesktopCutState;
 use super::AppState;
 use crate::{
@@ -29,6 +28,28 @@ pub(crate) async fn get_cut(
         .reply(&rt, &ep, target, state, base.as_deref())
 }
 
+/// Read another clip for the source player. The open timeline keeps its own
+/// snapshot, history and native plan.
+#[tauri::command]
+pub(crate) async fn preview_cut(
+    episode_id: String,
+    implicit_root: bool,
+    act: String,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let rt = state.active()?;
+    let cut = {
+        let mut history = rt.edit_lock()?;
+        let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
+        rt.check_episode(&episode_id, implicit_root)?;
+        let target = sequence::Target::new(&ep, Some(sequence::Scope::Act), Some(&act))?;
+        history.read_target(&rt.root, &ep, &target)?
+    };
+    serde_json::to_string(&DesktopCutState::preview(&rt, cut))
+        .map(Response::new)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub(crate) async fn step_cut_history(
     episode_id: String,
@@ -49,6 +70,7 @@ pub(crate) async fn step_cut_history(
         direction,
         expect.as_deref(),
     )?;
+    let state = history.present(&rt.root, target.source(&ep).as_deref(), state);
     rt.desktop_cut
         .reply(&rt, &ep, target, state, base.as_deref())
 }
@@ -66,6 +88,13 @@ pub(crate) fn save_cut(
     let path = sequence::Target::Original.editable_path(&rt.root, &ep)?;
     edit::validate(&cut)?;
     history.edit_shared(&path, None, |current| {
+        let existing: std::collections::HashSet<_> = crate::cut_history::sources(current).collect();
+        for rel in crate::cut_history::sources(&cut) {
+            if !existing.contains(rel) {
+                crate::ideas::require_production(rel)?;
+                crate::project::check_source_episode(&ep, rel)?;
+            }
+        }
         *current = cut;
         Ok(())
     })?;
@@ -143,14 +172,16 @@ pub(crate) async fn edit_cut(
     if !state.is_current(&rt) {
         return Err("active project changed".into());
     }
-    let state = rt.change_cut_shared(&ep, &target, expect.as_deref(), |cut| {
-        if let edit::Edit::Split { at, .. } = &edit {
+    let state = if let edit::Edit::Split { at, .. } = &edit {
+        rt.change_cut_shared(&ep, &target, expect.as_deref(), |cut| {
             if !edit::can_split(cut, *at) {
                 return Ok(());
             }
-        }
-        edit::apply(cut, &edit, &assets)
-    })?;
+            rt.apply_cut_edit(&ep, &target, cut, &edit, &assets)
+        })?
+    } else {
+        rt.edit_cut_shared(&ep, &target, &edit, &assets, expect.as_deref())?
+    };
     rt.desktop_cut
         .reply(&rt, &ep, target, state, base.as_deref())
 }
@@ -171,10 +202,11 @@ pub(crate) async fn export_cut(
         let mut history = rt.edit_lock()?;
         let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
         let target = sequence::Target::new(&ep, scope, act.as_deref())?;
-        history.read_target(&rt.root, &ep, &target)?.cut
+        history.read_target(&rt.root, &ep, &target)?
     };
     let out = PathBuf::from(&output_path);
-    media::export_master(&rt.root, &cut, &out, true, subtitles.unwrap_or_default()).await?;
+    let mode = subtitles.unwrap_or_default();
+    media::export_state(&rt.root, &cut, &out, true, mode).await?;
     Ok(output_path)
 }
 

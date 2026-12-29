@@ -2,14 +2,16 @@ import { useEffect, useSyncExternalStore } from "react";
 import { Storyboard } from "../components/Storyboard";
 import { DrawingProvider } from "../storyboard/Marks";
 import { useEditing } from "../control";
+import type { PoolRow } from "../pool";
 import type { EpisodeInfo } from "../types";
 import type { StoryboardSession } from "./storyboardSession";
 import type { Project } from "./useProject";
 
-export function StoryboardPage({ session, project: { storyboards, assets }, episode }: {
+export function StoryboardPage({ session, project: { storyboards, assets }, episode, poolRows }: {
   session: StoryboardSession;
   project: Project;
   episode: EpisodeInfo;
+  poolRows: Map<string, PoolRow>;
 }) {
   const { view, dirty, error, incoming } = useSyncExternalStore(session.subscribe, session.snapshot);
   useEditing(dirty);
@@ -41,8 +43,8 @@ export function StoryboardPage({ session, project: { storyboards, assets }, epis
       {view ? (
         <div className="storyboard-stage">
           <DrawingProvider session={session}>
-            <Storyboard episode={episode} act={session.actId} assets={assets} shots={view.shots}
-              onChange={session.edit} saving={dirty && !issue} error={issue} />
+            <Storyboard key={session.loadId} episode={episode} session={session} poolRows={poolRows} assets={assets} shots={view.shots}
+              saving={dirty && !issue} error={issue} />
           </DrawingProvider>
         </div>
       ) : !issue && <div role="status" className="sb-empty-hint">Loading storyboard…</div>}

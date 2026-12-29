@@ -167,6 +167,11 @@ export class TimelineIndex<T extends Item> {
     };
   }
 
+  /** Every item touching these seconds, at full resolution. */
+  between(start: number, stop: number) {
+    return this.range(start, stop);
+  }
+
   private range(start: number, stop: number, scale?: number) {
     const result: T[] = [];
     const visit = (lo: number, hi: number) => {

@@ -11,11 +11,14 @@ const move = to => ({ op: "move", clip: "v", solo: false, to });
 
 test("drag snapshot sends only candidate clips and known durations", () => {
   const assets = new Map([["shot", { durationMs: 5200, waveform: [1, 2] }], ["voice", { durationMs: 3000 }]]);
-  const snapshot = dragSnapshot(cut, video, assets);
+  const snapshot = dragSnapshot([video, audio], new Set(["v", "a"]), assets);
   assert.deepEqual(snapshot.clips.map(c => c.id), ["v", "a"]);
   assert.deepEqual(Object.entries(snapshot.durationsMs), [["shot", 5200]]);
   assert.doesNotMatch(JSON.stringify(snapshot), /composition|extra|waveform|subtitles/);
-  assert.deepEqual(dragSnapshot(cut, other, assets).clips.map(c => c.id), ["b"]);
+  assert.deepEqual(dragSnapshot([other], new Set(["b"]), assets).clips.map(c => c.id), ["b"]);
+  // A neighbour only stops the trim. Its own length is never looked up.
+  const beside = dragSnapshot([other, audio], new Set(["b"]), assets);
+  assert.deepEqual([beside.clips.length, [...beside.unresolved]], [2, []]);
 });
 
 function gesture(t) {
@@ -99,7 +102,7 @@ test("closing a gesture cancels scheduled work and invalidates late replies", as
 
 test("only a real right trim resolves missing linked sources, once per gesture", async () => {
   const assets = new Map([["shot", { durationMs: 5200 }], ["missing", { durationMs: null }]]);
-  const snapshot = dragSnapshot(cut, video, assets);
+  const snapshot = dragSnapshot([video, audio], new Set(["v", "a"]), assets);
   const trim = { op: "trim", edge: "right", clip: "v", solo: false, delta: 2 };
   let requests = 0;
   const resolve = async () => { requests++; return { missing: 3300 }; };
@@ -114,12 +117,12 @@ test("only a real right trim resolves missing linked sources, once per gesture",
   assert.equal(prepareTrim(snapshot, trim, resolve), undefined);
   assert.equal(requests, 1);
   assets.set("missing", { durationMs: 0 });
-  await prepareTrim(dragSnapshot(cut, audio, assets), { ...trim, clip: "a", solo: true }, resolve);
+  await prepareTrim(dragSnapshot([video, audio], new Set(["v", "a"]), assets), { ...trim, clip: "a", solo: true }, resolve);
   assert.equal(requests, 2);
-  const stale = dragSnapshot(cut, video, assets);
+  const stale = dragSnapshot([video, audio], new Set(["v", "a"]), assets);
   await assert.rejects(prepareTrim(stale, trim, async () => ({})), /source changed/);
   await assert.rejects(prepareTrim(stale, trim, resolve), /source changed/);
   assert.equal(requests, 2);
   assets.set("missing", { durationMs: null, mediaKind: "image" });
-  assert.equal(prepareTrim(dragSnapshot(cut, video, assets), trim, resolve), undefined);
+  assert.equal(prepareTrim(dragSnapshot([video, audio], new Set(["v", "a"]), assets), trim, resolve), undefined);
 });

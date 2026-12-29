@@ -2,14 +2,15 @@
 //! The original episode cut and the per-act cuts remain independently editable.
 use crate::{
     edit, manifest,
-    models::{CutTimeline, EpisodeInfo, ProjectStructure},
+    models::{CutTimeline, EpisodeInfo},
+    nesting::{self, Program, Resolver},
     project, subtitles,
-    worker::ProjectRuntime,
 };
+use mitty_timeline::playback::Gain;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -42,7 +43,10 @@ impl Target {
 
     pub fn read(&self, root: &Path, ep: &EpisodeInfo) -> Result<CutTimeline, String> {
         match self {
-            Self::Episode => assemble(root, ep, |path| manifest::read_cut_file(path).map(Arc::new)),
+            Self::Episode => assemble(root, ep, ordered(root, ep)?, |path| {
+                manifest::read_cut_file(path).map(Arc::new)
+            })
+            .map(|(cut, _)| cut),
             Self::Act(name) => manifest::read_cut_file(&act_cut(root, ep, name)?),
             Self::Original => manifest::read_cut(root, &ep.id, ep.implicit_root),
         }
@@ -72,6 +76,14 @@ impl Target {
         }
     }
 
+    /// How another clip's timeline refers to this cut.
+    pub(crate) fn source(&self, ep: &EpisodeInfo) -> Option<String> {
+        match self {
+            Self::Act(name) => Some(nesting::source(ep, name)),
+            _ => None,
+        }
+    }
+
     pub fn editable(ep: &EpisodeInfo) -> impl Iterator<Item = Self> + '_ {
         std::iter::once(Self::Original).chain(ep.acts.iter().cloned().map(Self::Act))
     }
@@ -82,7 +94,7 @@ fn act_cut(root: &Path, ep: &EpisodeInfo, name: &str) -> Result<PathBuf, String>
     project::inside(root, &format!("{}/cut.yaml", project::act_dir(ep, name)))
 }
 
-fn order_path(root: &Path, ep: &EpisodeInfo) -> Result<PathBuf, String> {
+pub(crate) fn order_path(root: &Path, ep: &EpisodeInfo) -> Result<PathBuf, String> {
     let rel = if ep.implicit_root {
         "acts/order.json".to_owned()
     } else {
@@ -120,31 +132,6 @@ pub fn save_order(root: &Path, ep: &EpisodeInfo, names: &[String]) -> Result<(),
     manifest::atomic_write(&path, format!("{json}\n").as_bytes())
 }
 
-impl ProjectRuntime {
-    pub fn order_acts(
-        &self,
-        episode_id: &str,
-        names: &[String],
-        previous: Option<&[String]>,
-    ) -> Result<ProjectStructure, String> {
-        let _guard = self.edit_lock()?;
-        let ep = project::episode(&self.structure()?, Some(episode_id))?;
-        let current = ordered(&self.root, &ep)?;
-        if previous.is_some_and(|p| p != current) {
-            return Err("revision conflict: act order changed, refresh before reordering".into());
-        }
-        if names.len() != current.len()
-            || names.iter().collect::<HashSet<_>>() != current.iter().collect::<HashSet<_>>()
-        {
-            return Err("include each act in this episode exactly once".into());
-        }
-        if names != current {
-            save_order(&self.root, &ep, names)?;
-        }
-        self.structure()
-    }
-}
-
 // Only the read-only assembly has sections. Count objects while their act
 // is known, including empty acts that share the next section's start time.
 #[derive(Serialize)]
@@ -160,22 +147,62 @@ struct ActSection {
     first_video_id: Option<String>,
 }
 
+/// Clips inside another clip already play there. Skip them in the episode.
+/// A program is returned only when something had to be opened.
 pub(crate) fn assemble(
     root: &Path,
     ep: &EpisodeInfo,
+    names: Vec<String>,
     mut read: impl FnMut(&Path) -> Result<Arc<CutTimeline>, String>,
-) -> Result<CutTimeline, String> {
+) -> Result<(CutTimeline, Option<Program>), String> {
+    let mut acts = HashMap::new();
+    let mut children = HashMap::new();
+    for name in &names {
+        let act = read(&act_cut(root, ep, name)?)?;
+        edit::validate(&act).map_err(|e| format!("{} / {name}: {e}", ep.id))?;
+        let inner: Vec<_> = nesting::children(&act)
+            .into_iter()
+            .filter_map(|rel| nesting::child_name(ep, rel))
+            .map(str::to_owned)
+            .collect();
+        if !inner.is_empty() {
+            children.insert(name.clone(), inner);
+        }
+        acts.insert(name.clone(), act);
+    }
+    let nested = acts.values().any(|act| nesting::has_children(act));
+    let names = if children.is_empty() {
+        names
+    } else {
+        nesting::top_level(&names, &children)
+    };
+    let mut resolver = Resolver::new(root, read);
+    let mut gains: BTreeMap<String, Vec<Gain>> = BTreeMap::new();
+    let mut problems = Vec::new();
     let mut assembled = CutTimeline::default();
     let mut captions = subtitles::SubtitleTrack::default();
     let mut sections = Vec::new();
     let mut start = 0.0;
-    for name in ordered(root, ep)? {
-        let act = read(&act_cut(root, ep, &name)?)?;
-        edit::validate(&act).map_err(|e| format!("{} / {name}: {e}", ep.id))?;
+    for name in names {
+        let mut act = acts.remove(&name).ok_or("missing act")?;
+        let prefix = format!("{}:{name}:", name.len());
+        let mut duration = act.duration_sec();
+        if nesting::has_children(&act) {
+            let rel = nesting::source(ep, &name);
+            act = resolver.open(Some(&rel), act);
+            duration = act.duration_sec();
+            let program = resolver.program(Some(&rel), &act);
+            problems.extend(program.problems);
+            gains.extend(
+                program
+                    .gains
+                    .into_iter()
+                    .map(|(id, gain)| (format!("{prefix}{id}"), gain)),
+            );
+            act = Arc::new(program.cut);
+        }
         // An audio tail, a leading gap, and the clip's source in-point have
         // distinct meanings. Only shift the timeline positions.
-        let duration = act.duration_sec();
-        let prefix = format!("{}:{name}:", name.len());
         let track = subtitles::effective(root, &act);
         let cue_start = captions.cues.len();
         for mut cue in track.cues {
@@ -220,8 +247,18 @@ pub(crate) fn assemble(
     }
     assembled.subtitles = Some(Arc::new(captions));
     Arc::make_mut(&mut assembled.extra).insert("sections".to_owned(), json!(sections));
-    edit::validate(&assembled)?;
-    Ok(assembled)
+    edit::validate_program(&assembled)?;
+    if !nested {
+        return Ok((assembled, None));
+    }
+    let program = Program::new(assembled.clone(), gains, problems, start);
+    // The track view has three lanes. Extra voices share A2 there.
+    for clip in &mut assembled.clips {
+        if !matches!(clip.track.as_str(), "v1" | "a1" | "a2") {
+            clip.track = "a2".into();
+        }
+    }
+    Ok((assembled, Some(program)))
 }
 
 #[cfg(test)]

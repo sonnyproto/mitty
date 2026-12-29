@@ -38,6 +38,10 @@ pub(super) struct MediaJobs {
     active: Mutex<HashMap<JobKey, watch::Receiver<()>>>,
     probes: Mutex<HashMap<String, DurationProbe>>,
     permits: Semaphore,
+    /// Waveforms on screen do not queue behind an import.
+    levels: Semaphore,
+    /// Decoding a whole picture already uses every core.
+    shots: Semaphore,
 }
 
 impl MediaJobs {
@@ -46,6 +50,8 @@ impl MediaJobs {
             active: Mutex::default(),
             probes: Mutex::default(),
             permits: Semaphore::new(4),
+            levels: Semaphore::new(2),
+            shots: Semaphore::new(1),
         }
     }
 
@@ -116,6 +122,102 @@ impl ProjectRuntime {
         self.indexed_original(&asset.id, &revision)
             .ok_or("trim source changed")?;
         Ok(*duration)
+    }
+
+    /// Sound levels for the timeline, read from the original once per revision.
+    /// The caller names a revision, so a replaced source never shows old sound.
+    pub(crate) async fn waveform_levels(
+        &self,
+        id: &str,
+        mtime_ms: i64,
+        size_bytes: u64,
+    ) -> Result<Vec<u8>, String> {
+        let revision = self
+            .original_revision(id)
+            .filter(|r| r.mtime_ms == mtime_ms && r.size_bytes == size_bytes)
+            .ok_or("waveform source changed")?;
+        let source = self
+            .indexed_original(id, &revision)
+            .ok_or("waveform source changed")?;
+        let cache = manifest::audio_cache_dir(&self.root)
+            .join(format!("{id}_{mtime_ms}_{size_bytes}.levels"));
+        if let Some(levels) = media::read_levels(&cache) {
+            return Ok(levels);
+        }
+        let _permit = self
+            .jobs
+            .levels
+            .acquire()
+            .await
+            .map_err(|e| e.to_string())?;
+        // Another view may have finished the same source during the wait.
+        if let Some(levels) = media::read_levels(&cache) {
+            return Ok(levels);
+        }
+        let levels = media::extract_levels(&source, &self.cancelled).await?;
+        self.indexed_original(id, &revision)
+            .ok_or("waveform source changed")?;
+        // The picture is still right when the cache cannot be written.
+        if !self.cancelled.load(Ordering::Relaxed) {
+            if let Err(e) = manifest::atomic_write(&cache, &levels) {
+                eprintln!("Mitty could not cache a waveform: {e}");
+            }
+        }
+        Ok(levels)
+    }
+
+    /// The shots inside one video, found once per revision of the original.
+    pub(crate) async fn shots(
+        &self,
+        id: &str,
+        mtime_ms: i64,
+        size_bytes: u64,
+    ) -> Result<media::Shots, String> {
+        const CHANGED: &str = "shot source changed";
+        let revision = self
+            .original_revision(id)
+            .filter(|r| r.mtime_ms == mtime_ms && r.size_bytes == size_bytes)
+            .ok_or(CHANGED)?;
+        if revision.kind != MediaKind::Video {
+            return Err("only a video has shots".into());
+        }
+        let source = self.indexed_original(id, &revision).ok_or(CHANGED)?;
+        let thumbs = manifest::thumbs_dir(&self.root);
+        let key = format!("{id}_{mtime_ms}_{size_bytes}_shots1");
+        let cache = thumbs.join(format!("{key}.json"));
+        let cached = || {
+            let shots: media::Shots = serde_json::from_slice(&std::fs::read(&cache).ok()?).ok()?;
+            let drawn = |name: &String| thumbs.join(name).is_file();
+            shots.strip.as_ref().is_none_or(drawn).then_some(shots)
+        };
+        if let Some(shots) = cached() {
+            return Ok(shots);
+        }
+        let _permit = self.jobs.shots.acquire().await.map_err(|e| e.to_string())?;
+        // Another view may have finished the same source during the wait.
+        if let Some(shots) = cached() {
+            return Ok(shots);
+        }
+        let cuts = media::find_cuts(&source, &self.cancelled).await?;
+        let mut shots = media::Shots { cuts, strip: None };
+        if !shots.cuts.is_empty() {
+            let duration =
+                media::probe_media(&source).await?.duration_ms.unwrap_or(0) as f64 / 1000.;
+            let name = format!("{key}.jpg");
+            // The cuts are still right without their pictures.
+            match media::draw_strip(&source, &thumbs.join(&name), &shots.cuts, duration).await {
+                Ok(()) => shots.strip = Some(name),
+                Err(e) => eprintln!("Mitty could not picture the shots: {e}"),
+            }
+        }
+        self.indexed_original(id, &revision).ok_or(CHANGED)?;
+        if !self.cancelled.load(Ordering::Relaxed) {
+            let bytes = serde_json::to_vec(&shots).map_err(|e| e.to_string())?;
+            if let Err(e) = manifest::atomic_write(&cache, &bytes) {
+                eprintln!("Mitty could not cache the shots: {e}");
+            }
+        }
+        Ok(shots)
     }
 
     pub(super) fn enqueue_processing(
@@ -207,5 +309,119 @@ impl ProjectRuntime {
             self.emit("mitty:asset-updated", &updated);
             self.emit("mitty:stats", self.stats());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waveform_levels_are_cached_per_source_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let render = |name: &str, seconds: &str| {
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi"])
+                .args(["-i", "anullsrc=r=8000:cl=mono", "-t", seconds])
+                .arg(path.join(name))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        render("voice.wav", "1");
+        std::fs::write(path.join("still.png"), b"image").unwrap();
+        let lease = ProjectRuntime::try_lease(path).unwrap().unwrap();
+        let rt = ProjectRuntime::open(path.to_owned(), None, lease).unwrap();
+        rt.full_scan(false).unwrap();
+        let asset = |rel: &str| rt.db.get_by_rel_path(rel).unwrap().unwrap();
+        let voice = asset("voice.wav");
+        let read = |a: Asset| {
+            let rt = rt.clone();
+            async move { rt.waveform_levels(&a.id, a.mtime_ms, a.size_bytes).await }
+        };
+        let caches = || {
+            let mut names: Vec<_> = std::fs::read_dir(manifest::audio_cache_dir(path))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "levels"))
+                .collect();
+            names.sort();
+            names
+        };
+
+        let first = read(voice.clone()).await.unwrap();
+        let cached = caches();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(std::fs::read(&cached[0]).unwrap(), first);
+        // A complete cache answers without the decoder. A damaged one does not.
+        let mut marked = first.clone();
+        *marked.last_mut().unwrap() = 9;
+        std::fs::write(&cached[0], &marked).unwrap();
+        assert_eq!(read(voice.clone()).await.unwrap(), marked);
+        std::fs::write(&cached[0], &marked[..20]).unwrap();
+        assert_eq!(read(voice.clone()).await.unwrap(), first);
+
+        // Replacing the file invalidates the old key before and after a rescan.
+        render("voice.wav", "2");
+        assert!(read(voice.clone()).await.is_err());
+        rt.full_scan(false).unwrap();
+        let replaced = asset("voice.wav");
+        assert!(read(voice).await.is_err());
+        assert!(read(replaced).await.unwrap().len() > first.len());
+        assert_eq!(caches().len(), 2);
+        assert!(read(asset("still.png")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shots_are_cached_with_their_pictures_per_source_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let render = |graph: &str| {
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-filter_complex", graph])
+                .arg(path.join("take.mp4"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        render("testsrc=s=320x180:r=24:d=1[a];color=c=navy:s=320x180:r=24:d=1[b];[a][b]concat,format=yuv420p");
+        std::fs::write(path.join("still.png"), b"image").unwrap();
+        let lease = ProjectRuntime::try_lease(path).unwrap().unwrap();
+        let rt = ProjectRuntime::open(path.to_owned(), None, lease).unwrap();
+        rt.full_scan(false).unwrap();
+        let asset = |rel: &str| rt.db.get_by_rel_path(rel).unwrap().unwrap();
+        let read = |a: Asset| {
+            let rt = rt.clone();
+            async move { rt.shots(&a.id, a.mtime_ms, a.size_bytes).await }
+        };
+        let take = asset("take.mp4");
+        let first = read(take.clone()).await.unwrap();
+        assert_eq!(first.cuts, [1.]);
+        let thumbs = manifest::thumbs_dir(path);
+        let strip = thumbs.join(first.strip.as_ref().unwrap());
+        assert!(strip.is_file());
+        let cache = strip.with_extension("json");
+        let marked = media::Shots {
+            cuts: vec![0.5],
+            ..first.clone()
+        };
+        std::fs::write(&cache, serde_json::to_vec(&marked).unwrap()).unwrap();
+        assert_eq!(read(take.clone()).await.unwrap(), marked);
+        // A missing picture or a damaged file starts over.
+        std::fs::remove_file(&strip).unwrap();
+        assert_eq!(read(take.clone()).await.unwrap(), first);
+        std::fs::write(&cache, b"{").unwrap();
+        assert_eq!(read(take.clone()).await.unwrap(), first);
+
+        render("color=c=navy:s=320x180:r=24:d=2,format=yuv420p");
+        assert!(read(take.clone()).await.is_err());
+        rt.full_scan(false).unwrap();
+        assert!(read(take).await.is_err());
+        assert_eq!(
+            read(asset("take.mp4")).await.unwrap(),
+            media::Shots::default()
+        );
+        assert!(read(asset("still.png")).await.is_err());
     }
 }

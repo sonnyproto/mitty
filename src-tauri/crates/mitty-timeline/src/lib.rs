@@ -1,10 +1,13 @@
 //! Clip timing rules shared by previews and edits. All times are seconds.
+pub mod lanes;
 pub mod playback;
 
 pub const MIN_DURATION: f64 = 0.2;
 
+/// All times share one microsecond grid. Most video frames start between two
+/// milliseconds, where a coarser cut would show a frame of the next shot.
 pub fn rounded(t: f64) -> f64 {
-    (t * 1000.0).round() / 1000.0
+    (t * 1e6).round() / 1e6
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +17,8 @@ pub struct Timing {
     pub duration_sec: f64,
     pub fade_in_sec: f64,
     pub fade_out_sec: f64,
+    /// Linear gain between the fades. One leaves the source as it is.
+    pub level: f64,
 }
 
 impl Timing {
@@ -49,6 +54,16 @@ impl Timing {
         );
     }
 
+    /// Follow a source whose own length changed. Both fades stay on their edge.
+    pub fn resize(&mut self, duration_sec: f64) {
+        self.duration_sec = duration_sec;
+        fit_fades(
+            self.duration_sec,
+            &mut self.fade_in_sec,
+            &mut self.fade_out_sec,
+        );
+    }
+
     /// A split creates a hard cut at the seam. Keep only the outer fades.
     pub fn split(self, at: f64) -> Option<(Self, Self)> {
         let at = rounded(at);
@@ -72,6 +87,7 @@ impl Timing {
                 duration_sec: right,
                 fade_in_sec: 0.,
                 fade_out_sec: self.fade_out_sec.min(right),
+                level: self.level,
             },
         ))
     }
@@ -95,6 +111,7 @@ mod tests {
         duration_sec: 3.,
         fade_in_sec: 1.5,
         fade_out_sec: 0.5,
+        level: 0.5,
     };
 
     #[test]
@@ -108,7 +125,7 @@ mod tests {
         clip.trim_left(-8.);
         assert_eq!(
             (clip.start_sec, clip.in_sec, clip.duration_sec),
-            (1.001, 0., 3.25)
+            (1.0009, 0., 3.25)
         );
         clip.trim_right(2., Some(3400));
         assert_eq!(clip.duration_sec, 3.4);
@@ -136,15 +153,16 @@ mod tests {
     }
 
     #[test]
-    fn split_rounds_to_milliseconds_and_only_retains_outer_fades() {
-        assert!(CLIP.split(0.7001).is_none());
+    fn split_rounds_to_microseconds_and_only_retains_outer_fades() {
+        assert!(CLIP.split(0.700_000_1).is_none());
         assert!(CLIP.split(3.3).is_none());
-        let (a, b) = CLIP.split(1.5002).unwrap();
+        let (a, b) = CLIP.split(1.500_000_2).unwrap();
         assert_eq!(
             (a.duration_sec, a.fade_in_sec, a.fade_out_sec),
             (1., 1., 0.)
         );
         assert_eq!((b.start_sec, b.in_sec, b.duration_sec), (1.5, 1.25, 2.));
         assert_eq!((b.fade_in_sec, b.fade_out_sec), (0., 0.5));
+        assert_eq!((a.level, b.level), (0.5, 0.5));
     }
 }

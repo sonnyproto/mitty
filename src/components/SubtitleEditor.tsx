@@ -37,13 +37,6 @@ export function useSubtitleEditor(saved: SubtitleTrack, duration: number, time: 
     preview(cue);
   });
 
-  const toggle = useTimelineEvent(() => {
-    if (selected) return close();
-    const cue = saved.cues.find(c => c.endSec > time) ?? saved.cues.at(-1);
-    if (cue) open(cue, time < cue.startSec || time >= cue.endSec);
-    else add();
-  });
-
   function save(subtitles: SubtitleTrack) {
     preview(null);
     onEdit?.({ op: "subtitles", subtitles });
@@ -63,10 +56,10 @@ export function useSubtitleEditor(saved: SubtitleTrack, duration: number, time: 
     close();
   }
 
-  return useMemo(() => ({ track: saved, index, draft, selected, open, close, add, toggle, preview, commit, remove,
+  return useMemo(() => ({ track: saved, index, draft, selected, open, close, add, preview, commit, remove,
     cancel: () => preview(null), editable: !!onEdit, duration, isNew, changing: !!draft,
     applyAll: (style: SubtitleStyle) => save(restyleTrack(draft ? replaceCue(saved, draft) : saved, style)),
-  }), [index, draft, selected, add, toggle, onEdit, duration, isNew, saved, id, selectTrack, seek]);
+  }), [index, draft, selected, add, onEdit, duration, isNew, saved, id, selectTrack, seek]);
 }
 
 type Editor = ReturnType<typeof useSubtitleEditor>;
@@ -222,8 +215,8 @@ export const SubtitleInspector = memo(function SubtitleInspector({ editor, cue, 
           <Trash2 size={14} /></button>}
       </div>
       {!editable ? <>
-        <p>Episode subtitles are read-only.</p>
-        {onEditAct && <button type="button" onClick={onEditAct}>Edit in act</button>}
+        <p>Subtitles are read-only here.</p>
+        {onEditAct && <button type="button" onClick={onEditAct}>Edit in clip</button>}
       </> : <>
         <div className="subtitle-style-heading">
           <strong>Style</strong>

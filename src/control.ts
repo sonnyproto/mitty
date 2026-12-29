@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import type { Shot } from "./shots";
 import type { ActSection, Asset, BucketKind, LibraryTab, LibraryKind, CutTarget, Placement, ProjectStructure, ResolvedLayer, SubtitleTrack } from "./types";
 
 export type LayerEdit = { clip: string; id: string } & (
@@ -13,11 +14,14 @@ export type LayerEdit = { clip: string; id: string } & (
 export type Edit =
   | { op: "subtitles"; subtitles: SubtitleTrack }
   | { op: "layer"; command: LayerEdit }
-  | { op: "append"; asset: string }
+  | { op: "append"; asset: string; at?: number; inSec?: number; durationSec?: number }
   | { op: "split"; clip: string | null; at: number }
   | { op: "fade"; clip: string; fadeInSec: number; fadeOutSec: number }
-  | { op: "unlink" | "delete"; clip: string }
-  | { op: "move"; clip: string; to: number; solo: boolean }
+  | { op: "volume"; clip: string; volumeDb?: number; muted?: boolean; also?: string[] }
+  | { op: "unlink" | "ungroup"; clip: string }
+  | { op: "delete"; clip: string; also?: string[] }
+  | { op: "group"; clips: string[] }
+  | { op: "move"; clip: string; to: number; solo: boolean; also?: string[] }
   | { op: "trim"; clip: string; edge: "left" | "right"; delta: number; solo: boolean };
 
 export interface Renamed {
@@ -35,7 +39,7 @@ export type WindowAction = (
   | { type: "forget"; path: string }
   | { type: "expand" | "collapse"; memory?: string; library?: LibraryKind }
   | { type: "target"; name: string }
-  | { type: "go"; scope?: "act" | "episode" | "original"; view: "memory" | "bible" | LibraryKind | "generations" | "description" | "draft" | "storyboard" | "act" | "selects" | "cut"; name?: string; tab?: LibraryTab }
+  | { type: "go"; scope?: "act" | "episode" | "original"; view: "ideas" | "memory" | "bible" | LibraryKind | "pool" | "generations" | "description" | "draft" | "storyboard" | "act" | "selects" | "cut"; name?: string; tab?: LibraryTab }
   | { type: "search"; query: string; library?: boolean; kind?: LibraryKind }
   | { type: "camera"; x?: number; y?: number; zoom?: number }
   | { type: "preview"; asset: string }
@@ -107,10 +111,12 @@ export interface TransportControl {
     selectedClipId: string | null;
     subtitle: string | null;
     selectedLayerId: string | null;
+    /** Whatever the source player over the monitor has open. */
+    source?: { kind: "video" | "audio" | "clip"; id: string; playing: boolean; time: number; shot?: Shot } | null;
     layers: ResolvedLayer[];
     clips: string[];
     timeline?: {
-      mountedClips: number; mountedCues: number; mountedActs: number;
+      mountedClips: number; detailedWaveforms: number; mountedCues: number; mountedActs: number;
       totalClips: number; totalCues: number; totalActs: number;
       startSec: number; endSec: number; pixelsPerSecond: number;
     };

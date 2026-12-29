@@ -21,7 +21,7 @@ use std::{
 struct Span {
     #[serde(skip)]
     asset_id: String,
-    track: &'static str,
+    track: String,
     start: f64,
     end: f64,
     source: f64,
@@ -59,7 +59,7 @@ impl Plan {
         playback: &PlaybackPlan,
         layers: &layers::ShotLayers,
     ) -> Option<Self> {
-        if playback.duration_sec <= 0. || edit::validate(cut).is_err() {
+        if playback.duration_sec <= 0. || edit::validate_program(cut).is_err() {
             return None;
         }
         // Keep one native clock for both audio lanes when the WebView must
@@ -68,7 +68,17 @@ impl Plan {
             !matches!(&stack[..], [layer] if layer.x == 50. && layer.y == 50. && layer.scale == 100.
                 && media::classify_media(Path::new(&layer.asset_rel_path)) == Some(MediaKind::Video))
         });
-        if audio_only && playback.a1.is_empty() && playback.a2.is_empty() {
+        let voices = || {
+            playback
+                .voices
+                .iter()
+                .map(|(track, spans)| (&**track, spans))
+        };
+        if audio_only
+            && playback.a1.is_empty()
+            && playback.a2.is_empty()
+            && voices().all(|(_, spans)| spans.is_empty())
+        {
             return None;
         }
         let mut sources = HashMap::new();
@@ -97,7 +107,10 @@ impl Plan {
             ("v1", &playback.v1),
             ("a1", &playback.a1),
             ("a2", &playback.a2),
-        ] {
+        ]
+        .into_iter()
+        .chain(voices())
+        {
             if audio_only && track == "v1" {
                 continue;
             }
@@ -105,7 +118,7 @@ impl Plan {
                 let clip = &cut.clips[index];
                 spans.push(Span {
                     asset_id: clip.asset_id.clone(),
-                    track,
+                    track: track.to_owned(),
                     start,
                     end,
                     source: clip.in_sec + (start - clip.start_sec),

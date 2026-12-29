@@ -97,6 +97,7 @@ impl Item {
                     .db
                     .get_asset(id)?
                     .ok_or("Asset no longer indexed. Refresh the project.")?;
+                crate::ideas::require_production(&asset.rel_path)?;
                 let rel = Path::new(&asset.rel_path);
                 if media::should_ignore_path(rel) || media::classify_media(rel).is_none() {
                     return Err("Only an indexed media file can be removed here.".into());
@@ -136,8 +137,10 @@ impl Item {
                 return format!("Move character “{name}” to {destination}?\n\nThe profile, images, voices, and all other files and subfolders will move together.\n\n{rel}"),
             Self::Location { .. } | Self::Prop { .. } =>
                 "This includes the profile, all media and every subfolder.",
-            Self::Episode { .. } | Self::Act { .. } =>
-                "This includes all descriptions, drafts, storyboards, cuts, media and subfolders inside this folder.",
+            Self::Episode { .. } =>
+                "This includes the Generation Pool, descriptions, drafts, storyboards, cuts and all subfolders inside this episode.",
+            Self::Act { .. } =>
+                "The act’s description, draft, storyboard, cut and subfolders will move together. Media and subtitles will remain available in the episode’s Generation Pool.",
             Self::Memory { folder: true, .. } =>
                 "This includes every note, attachment and subfolder inside this folder.",
             Self::Asset { .. } => "This moves the original media file. Separate subtitle files stay in place.",
@@ -206,18 +209,21 @@ fn move_to_trash(root: &Path, item: &Candidate) -> Result<(), String> {
         .map_err(|e| format!("Could not move {} to Trash: {e}", item.rel))
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
-fn project_trash(root: &Path, item: &Candidate) -> Result<(), String> {
+pub(crate) fn keep_in_project_trash(root: &Path, rel: &str) -> Result<(), String> {
     // Same-volume rename, never copy-and-remove. Preserve the original relative
     // path under a unique folder so repeated deletions can be restored by hand.
     let bin = root.join(".mitty/trash");
     if bin.is_symlink() {
         return Err("The project Trash cannot be a symbolic link.".into());
     }
-    let dest = bin.join(uuid::Uuid::new_v4().to_string()).join(&item.rel);
+    let dest = bin.join(uuid::Uuid::new_v4().to_string()).join(rel);
     std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(root.join(&item.rel), dest)
-        .map_err(|e| format!("Cannot move to project Trash: {e}"))
+    std::fs::rename(root.join(rel), dest).map_err(|e| format!("Cannot move to project Trash: {e}"))
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn project_trash(root: &Path, item: &Candidate) -> Result<(), String> {
+    keep_in_project_trash(root, &item.rel)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -266,21 +272,41 @@ impl ProjectRuntime {
             return Ok(None);
         }
         let _guard = self.project_guard(expected)?;
-        if !matches!(target, Item::Memory { .. }) {
-            before.check_references(self)?;
-        }
         if target.resolve(self)? != before {
             return Err(
                 "The item changed during confirmation. Refresh the project and try again.".into(),
             );
         }
-        move_item(&self.root, &before)?;
-        self.full_scan(self.stats().watching)
+        let remove = || {
+            if !matches!(target, Item::Memory { .. }) {
+                before.check_references(self)?;
+            }
+            if target.resolve(self)? != before {
+                return Err("The item changed. Refresh the project and try again.".into());
+            }
+            move_item(&self.root, &before)
+        };
+        if let Item::Act {
+            episode,
+            act,
+            implicit,
+        } = target
+        {
+            let ep = self.resolve_episode(Some(episode), Some(*implicit))?;
+            self.trash_act_preserving_media(&ep, act, remove)?;
+        } else {
+            remove()?;
+        }
+        self.forget_pool(&before.rel, before.folder)
+            .and_then(|_| self.full_scan(self.stats().watching))
             .and_then(|_| self.snapshot())
             .map(Some)
             .map_err(|e| format!("Moved to Trash. Refresh the project to retry the scan: {e}"))
     }
 }
+
+#[cfg(test)]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

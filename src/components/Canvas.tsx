@@ -2,11 +2,14 @@ import { useEditing, type PreviewControl } from "../control";
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import type { Asset, Camera, TrashHandler } from "../types";
+import type { Asset, AssetTags, Camera, TrashHandler } from "../types";
+import { poolLabel, type PoolCards } from "../pool";
 import { TrashButton } from "./TrashButton";
 import { api, audioUrl, thumbUrl } from "../api";
 import { isReferenceImage } from "../library";
 import { AssetNode, NODE_HEIGHT, NODE_WIDTH, ReferenceToggle } from "./AssetNode";
+import { ImageTagEditor, PreviewTags } from "./ImageTags";
+import { usePoolCards } from "./PoolCard";
 import { useVideoPreview } from "./VideoPreview";
 import { LibraryBoard, type LibraryBoardProps } from "./LibraryBoard";
 import { LIBRARY_TAB_INSET, MEDIA_LEFT } from "../libraryCanvas";
@@ -21,11 +24,13 @@ interface CanvasProps {
   pickActionLabel?: string | null;
   cutLabel: string;
   showSrtStrip?: boolean;
-  imagePreviewEnabled?: boolean;
+  projectAssets: Asset[];
+  onSaveTags: (image: Asset, tags: AssetTags) => Promise<void>;
   libraryBoard?: LibraryBoardProps;
+  pool?: PoolCards;
   onCameraChange: React.Dispatch<React.SetStateAction<Camera>>;
   onSelect: (id: string | null) => void;
-  onMoveAsset: (id: string, x: number, y: number, commit: boolean) => void;
+  onMoveAsset: (id: string, x: number, y: number, commit: boolean | "cancel") => void;
   onTogglePick: (asset: Asset) => void;
   onToggleReference: (asset: Asset) => void;
   onTrash: TrashHandler;
@@ -48,8 +53,10 @@ export function Canvas({
   pickActionLabel,
   cutLabel,
   showSrtStrip,
-  imagePreviewEnabled = false,
+  projectAssets,
+  onSaveTags,
   libraryBoard,
+  pool,
   onCameraChange,
   onSelect,
   onMoveAsset,
@@ -69,7 +76,10 @@ export function Canvas({
   const playingAudioId = voice?.error ? null : voice?.id ?? null;
   const audioRequest = useRef(0);
   const [imagePreviewId, setImagePreviewId] = useState<string | null>(null);
-  const previewOpen = imagePreviewEnabled && imagePreviewId !== null;
+  const [tagEditor, setTagEditor] = useState<Asset | null>(null);
+  const { cards: poolCards, editor: poolEditor } = usePoolCards(pool);
+  const previewRow = imagePreviewId ? poolCards?.get(imagePreviewId)?.row : undefined;
+  const previewOpen = imagePreviewId !== null;
   // Follow the canvas rows, including images currently outside the viewport.
   const previewImages = useMemo(() => previewOpen
     ? assets.filter(asset => asset.mediaKind === "image")
@@ -137,8 +147,10 @@ export function Canvas({
     const el = containerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey && e.target instanceof HTMLTextAreaElement &&
-          e.target.closest(".board-profile") && e.target.scrollHeight > e.target.clientHeight) return;
+      if (!e.ctrlKey && !e.metaKey && e.target instanceof Element) {
+        const scrollable = e.target.closest(".board-profile textarea, .block-image-tags");
+        if (scrollable && scrollable.scrollHeight > scrollable.clientHeight) return;
+      }
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const mouseX = e.clientX - rect.left;
@@ -226,7 +238,7 @@ export function Canvas({
     }
     const handlePreviewKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
-      if (event.target instanceof Element && event.target.closest("dialog")) return;
+      if (event.target instanceof Element && event.target.closest("dialog, [role=menu], select, input, textarea, [contenteditable]")) return;
       if (event.key === "Escape") {
         setImagePreviewId(null);
       } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -409,13 +421,13 @@ export function Canvas({
         drag.id,
         Math.round(drag.origX + dx / camera.zoom),
         Math.round(drag.origY + dy / camera.zoom),
-        true
+        e.type === "pointerup" ? true : "cancel"
       );
     } else if (drag.kind === "node" && e.type === "pointerup") {
       const asset = assets.find((item) => item.id === drag.id);
       if (asset?.mediaKind === "audio") handleToggleAudio(asset);
       if (asset?.mediaKind === "video") handlePlayVideo(asset);
-      if (imagePreviewEnabled && asset?.mediaKind === "image") setImagePreviewId(asset.id);
+      if (asset?.mediaKind === "image") setImagePreviewId(asset.id);
     }
     dragRef.current = null;
     setIsPanning(false);
@@ -457,6 +469,7 @@ export function Canvas({
     <div
       ref={containerRef}
       className={`canvas-stage${isPanning ? " is-panning" : ""}`}
+      data-pool-sort={pool?.sort}
       style={{
         backgroundSize: `${dotStep}px ${dotStep}px`,
         backgroundPosition: `${camera.x % dotStep}px ${camera.y % dotStep}px`,
@@ -465,6 +478,9 @@ export function Canvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onLostPointerCapture={event => {
+        if (event.target === event.currentTarget) handlePointerUp(event);
+      }}
     >
       <audio
         ref={audioRef}
@@ -498,6 +514,7 @@ export function Canvas({
             <AssetNode
               key={asset.id}
               asset={asset}
+              poolCard={poolCards?.get(asset.id)}
               isSelected={asset.id === selectedId}
               isHoveringVideo={asset.id === hoveredVideoId}
               voice={voice?.id === asset.id ? voice : undefined}
@@ -510,7 +527,8 @@ export function Canvas({
               onMouseEnter={handleNodeMouseEnter}
               onMouseLeave={handleNodeMouseLeave}
               onTogglePick={handleTogglePick}
-              onToggleReference={imagePreviewEnabled && isReferenceImage(asset) ? onToggleReference : undefined}
+              onToggleReference={isReferenceImage(asset) ? onToggleReference : undefined}
+              onEditTags={setTagEditor}
               onTrash={onTrash}
               onToggleAudio={handleToggleAudio}
               onPlayVideo={handlePlayVideo}
@@ -530,25 +548,32 @@ export function Canvas({
     <>
       {stage}
       {videoDialog}
+      {poolEditor}
       {previewIndex >= 0 && (
         <ImagePreviewDrawer
           images={previewImages}
           index={previewIndex}
+          title={previewRow && poolLabel(previewRow)}
           onMove={movePreview}
           onToggleReference={onToggleReference}
+          onEditTags={setTagEditor}
           onTrash={onTrash}
           onClose={() => setImagePreviewId(null)}
         />
       )}
+      {tagEditor && <ImageTagEditor image={tagEditor} assets={pool?.assets ?? projectAssets} pool={!!pool}
+        save={onSaveTags} close={() => setTagEditor(null)} />}
     </>
   );
 }
 
-function ImagePreviewDrawer({ images, index, onMove, onToggleReference, onClose, onTrash }: {
+function ImagePreviewDrawer({ images, index, title, onMove, onToggleReference, onEditTags, onClose, onTrash }: {
   images: Asset[];
   index: number;
+  title?: string;
   onMove: (step: number) => void;
   onToggleReference: (asset: Asset) => void;
+  onEditTags: (image: Asset) => void;
   onClose: () => void;
   onTrash: TrashHandler;
 }) {
@@ -560,9 +585,9 @@ function ImagePreviewDrawer({ images, index, onMove, onToggleReference, onClose,
   }, []);
 
   return createPortal(
-    <aside className="image-preview-panel" ref={panel} tabIndex={-1} aria-label="Image preview">
+    <aside className="image-preview-panel" ref={panel} data-asset-file={image.id} tabIndex={-1} aria-label="Image preview">
       <div className="image-preview-header">
-        <span title={image.name} aria-live="polite">{image.name}</span>
+        <span title={image.name} aria-live="polite">{title ?? image.name}</span>
         {isReferenceImage(image) && <ReferenceToggle asset={image} onToggle={onToggleReference} />}
         <TrashButton className="preview-trash" label={image.name} item={{ kind: "asset", id: image.id }} onTrash={onTrash} />
         <button type="button" aria-label="Previous image" title="Previous image (←)"
@@ -582,6 +607,7 @@ function ImagePreviewDrawer({ images, index, onMove, onToggleReference, onClose,
       <div className="image-preview-body">
         <PreviewImage key={image.id} image={image} />
       </div>
+      <PreviewTags image={image} edit={onEditTags} />
     </aside>,
     document.body
   );

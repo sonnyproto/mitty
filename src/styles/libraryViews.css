@@ -39,3 +39,49 @@
   gap: 14px;
 }
 .collection-empty h2 { margin: 0; font: 500 20px var(--font-display); }
+
+.pool-controls {
+  width: max-content;
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.pool-controls .seg-tab { flex: none; }
+.pool-controls label, .pool-controls select {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 28px;
+  font: 550 12px var(--font-sans);
+  white-space: nowrap;
+  color: var(--on-surface-variant);
+}
+.pool-controls label, .pool-controls > select {
+  border: 0;
+  border-left: 1px solid var(--outline-subtle);
+  padding-left: 10px;
+}
+.pool-controls select {
+  cursor: pointer;
+  max-width: min(162px, 22vw);
+  background: transparent;
+  border-block: 0;
+  border-right: 0;
+  text-overflow: ellipsis;
+}
+.pool-controls label select { margin-right: 6px; border: 0; color: var(--primary); }
+.pool-controls label { gap: 4px; }
+.pool-controls > .pool-filter-menu { display: none; border-left: 0; }
+@container stage (max-width: 760px) {
+  .pool-controls .seg-tab { padding-inline: 8px; }
+  .pool-controls label, .pool-controls > select { padding-left: 6px; }
+  .pool-controls label:not(.pool-sort) select { max-width: 108px; }
+}
+@container stage (max-width: 650px) {
+  .pool-controls label:not(.pool-sort) span, .pool-controls .seg-tab span, .pool-controls svg { display: none; }
+}
+@container stage (max-width: 535px) {
+  .pool-controls .seg-tab { display: none; }
+  .pool-controls > .pool-filter-menu { display: block; max-width: 108px; }
+  .pool-controls label:not(.pool-sort) select { max-width: 78px; }
+}

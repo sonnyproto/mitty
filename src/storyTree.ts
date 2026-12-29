@@ -1,4 +1,4 @@
-import type { ActTab, Asset, DescriptionNav, EpisodeInfo, NavSection } from "./types";
+import type { ActSection, ActTab, Asset, DescriptionNav, EpisodeInfo, NavSection } from "./types";
 
 export type StoryKind = "episode" | "act";
 export const tabLabels: Record<ActTab, string> = {
@@ -9,15 +9,16 @@ export const tabLabels: Record<ActTab, string> = {
 };
 
 // Display the standard folder names like titles. Keep the actual paths for I/O.
+// Older projects store clips in act-NN folders. Both read as clips.
 export function folderLabel(kind: StoryKind, id: string) {
   return kind === "episode"
     ? id.replace(/^ep-(\d+)$/, "Episode $1")
-    : id.replace(/^act-(\d+)$/, "Act $1");
+    : id.replace(/^(?:act|clip)-(\d+)$/, "Clip $1");
 }
 
 export function nextFolder(kind: StoryKind, siblings: string[]) {
   const taken = new Set(siblings.map(id => folderLabel(kind, id).toLowerCase()));
-  const prefix = kind === "episode" ? "ep" : "act";
+  const prefix = kind === "episode" ? "ep" : "clip";
   // A custom title still occupies its place in the series.
   for (let n = siblings.length + 1; ; n++) {
     const id = `${prefix}-${String(n).padStart(2, "0")}`;
@@ -41,7 +42,7 @@ export function descriptionOwner(key: string): DescriptionNav | null {
 }
 
 export function descriptionTitle(act?: string) {
-  return act ? "Act Description" : "Episode Description";
+  return act ? "Clip Description" : "Description";
 }
 
 export function setFolderOpen(prev: Set<string>, episode: string, act: string | undefined, open: boolean) {
@@ -61,6 +62,12 @@ export function renameFolder(prev: Set<string>, oldKey: string, newKey: string) 
 
 export function actPath(ep: EpisodeInfo, act: string) {
   return (ep.implicitRoot ? "" : `episodes/${ep.id}/`) + `acts/${act}/`;
+}
+
+// Clips that play inside another one have no section of their own.
+export function sectionOrder(ep: EpisodeInfo, sections: readonly ActSection[]) {
+  const shown = new Set(sections.map(s => s.act));
+  return shown.size ? ep.acts.filter(name => shown.has(name)) : ep.acts;
 }
 
 export function initialTab(assets: Asset[], ep: EpisodeInfo, act: string): ActTab {

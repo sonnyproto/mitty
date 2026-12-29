@@ -111,6 +111,7 @@ fn large_cut_edit_payloads_and_watcher_echo_stay_small() {
             Edit::Move {
                 clip: "v1-1".into(),
                 to: 5000.,
+                also: vec![],
                 solo: false,
             },
         ),
@@ -175,6 +176,7 @@ fn connected_edit_undo_and_external_history_reset_refresh_one_snapshot() {
     let change = Edit::Move {
         clip: "v1-0".into(),
         to: 2.,
+        also: vec![],
         solo: false,
     };
     f.rt.edit_cut_shared(&f.ep, &Target::Original, &change, &[], None)
@@ -277,4 +279,26 @@ fn video_opacity_keeps_the_native_handle_until_a_source_revision_changes() {
     let replaced = f.reply(Target::Original, state(cut), &faded);
     assert!(replaced["nativePlan"].is_string());
     assert_ne!(replaced["nativePlan"], faded["nativePlan"]);
+}
+
+#[test]
+fn previewing_other_clips_leaves_the_open_timeline_alone() {
+    let f = Fixture::new();
+    let mut cut = CutTimeline::default();
+    cut.clips.push(clip(0, "v1", 0.));
+    cut.clips.push(clip(0, "a1", 0.));
+    let open = f.reply(Target::Original, state(cut.clone()), &Value::Null);
+    // More previews than the native registry holds plans.
+    for start in 1..8 {
+        let mut other = CutTimeline::default();
+        other.clips.push(clip(1, "v1", f64::from(start)));
+        let preview = json!(DesktopCutState::preview(&f.rt, state(other)));
+        assert_eq!(
+            preview["playback"]["durationSec"],
+            json!(f64::from(start) + 1.)
+        );
+        assert!(preview.get("nativePlan").is_none());
+    }
+    let again = f.reply(Target::Original, state(cut), &open);
+    assert_eq!(again["unchanged"], open["snapshot"]);
 }

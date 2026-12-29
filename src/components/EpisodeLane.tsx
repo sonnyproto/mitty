@@ -3,7 +3,7 @@ import { AudioLines, Clapperboard, GripVertical } from "lucide-react";
 import { thumbUrl } from "../api";
 import { useEditing } from "../control";
 import { episodeDrag, type episodeDrop } from "../episodeBlocks";
-import { folderLabel } from "../storyTree";
+import { folderLabel, sectionOrder } from "../storyTree";
 import { timelineTimeAtX } from "../timeline";
 import type { TimelineIndex, TimelineWindow } from "../timelineWindow";
 import type { ActSection, Asset, EpisodeInfo, ReorderActs } from "../types";
@@ -34,6 +34,7 @@ interface Preview { x: number; drop: ReturnType<typeof episodeDrop> }
 
 export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks, assets, current, viewport, scroller,
   scrub, pause, seek, edit, reorder }: Props) {
+  const names = useMemo(() => sectionOrder(episode, sections), [episode, sections]);
   const gesture = useRef<Gesture | null>(null);
   const [held, hold] = useState<ActSection | null>(null);
   const [preview, update] = useState<Preview | null>(null);
@@ -62,7 +63,7 @@ export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks
     hold(block);
     const { act } = hit(block, e.clientX);
     gesture.current = { pointer: e.pointerId, act, startX: e.clientX, x: e.clientX, moved: false,
-      order: episodeDrag(episode.acts, sections, act) };
+      order: episodeDrag(names, sections, act) };
     e.currentTarget.setPointerCapture(e.pointerId);
   });
   const moving = preview && held?.act;
@@ -70,7 +71,7 @@ export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks
     const { act, startSec, durationSec, firstVideoId, clipCount, cueCount } = block;
     const label = folderLabel("act", act);
     const duration = Number(durationSec.toFixed(2)) + "s";
-    const count = `${clipCount} ${clipCount === 1 ? "clip" : "clips"}` +
+    const count = `${clipCount} ${clipCount === 1 ? "item" : "items"}` +
       (cueCount ? ` · ${cueCount} ${cueCount === 1 ? "subtitle" : "subtitles"}` : "");
     const poster = firstVideoId ? thumbUrl(assets.get(firstVideoId)?.thumbFile ?? null) : null;
     return <button key={act} type="button" className="episode-block" data-lane-id={act}
@@ -93,7 +94,7 @@ export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks
     </button>;
   }), [items, assets, current, moving, scale, down, seek, edit, blocks, scroller]);
 
-  return <div className="tl-track episode-lane" role="group" aria-label="Act cuts" onPointerDown={scrub} {...focus}
+  return <div className="tl-track episode-lane" role="group" aria-label="Clips" onPointerDown={scrub} {...focus}
     onPointerMove={e => {
       const drag = gesture.current;
       if (!drag || drag.pointer !== e.pointerId || (!drag.moved && Math.abs(e.clientX - drag.startX) <= 3)) return;
@@ -119,12 +120,12 @@ export const EpisodeLane = memo(function EpisodeLane({ episode, sections, blocks
         return;
       }
       const drop = drag.order?.drop(at);
-      if (drag.order && drop) reorder(episode, drag.order.from, drop.index);
+      if (drop) reorder(episode, drag.act, names[drop.index]);
     }}
     onLostPointerCapture={e => cancel(e.pointerId)}
     onPointerCancel={e => cancel(e.pointerId)}
     onKeyDown={e => { if (e.key === "Escape" && gesture.current) cancel(gesture.current.pointer); }}>
-    {!blocks.items.length && <span className="episode-lane-empty">Add clips in an Act cut to build the episode.</span>}
+    {!blocks.items.length && <span className="episode-lane-empty">Add media to a clip to build the episode.</span>}
     {buttons}
     {preview?.drop && <div className="episode-drop" style={{ left: preview.drop.timeSec * scale }} />}
     {preview && held && <div className="episode-drag-label" style={{ left: preview.x }}>{folderLabel("act", gesture.current?.act ?? held.act)}</div>}

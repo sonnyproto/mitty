@@ -1,5 +1,6 @@
 //! The project owns its writer lease, edit history, index and background work.
 mod board;
+pub(crate) mod pool;
 mod processing;
 mod relocate;
 mod scan;

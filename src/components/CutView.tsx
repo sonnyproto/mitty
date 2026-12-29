@@ -1,75 +1,103 @@
-import { editing, useEditing, type Edit, type LayerEdit, type TransportControl } from "../control";
+import { useEditing, type Edit, type LayerEdit, type TransportControl } from "../control";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useImperativeHandle, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   Play,
   Pause,
   Scissors,
-  Undo2,
-  Redo2,
-  Unlink,
   Trash2,
-  Captions,
   Plus,
   Layers,
   Rows3,
   PanelsLeftBottom,
+  Group,
+  Ungroup,
+  SquareSplitHorizontal,
 } from "lucide-react";
 import type { ActSection, Asset, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
-import { actPath, folderLabel } from "../storyTree";
+import { isUnsorted } from "../library";
+import { clipSource, nestedClip, type ClipTree } from "../clipOutline";
+import { inPool, matchesPoolSearch, poolLabel, type PoolRow } from "../pool";
+import { dragFade } from "../fadeDrag";
+import { lineHeight, volumeAt, type GainEdge } from "../volume";
+import { dropEdges, dropsOn, dropTime, shotRange, snapShift, type BinSource } from "../sourceDrag";
+import { clipsInBox, laneFitter } from "../lanes";
+import type { Shot } from "../shots";
+import { folderLabel } from "../storyTree";
 import { ActOrder } from "./CutScope";
 import { EpisodeLane } from "./EpisodeLane";
-import { api, audioUrl, formatTimecode, videoSourceUrl } from "../api";
+import { api, clipAudioUrl, formatTimecode } from "../api";
 import { LayerPanel, LayerStack, type LayerDiagnostics } from "./ShotLayers";
-import { useVideoPreview } from "./VideoPreview";
-import { CutSourceBin, useBinVoice } from "./CutSourceBin";
+import { ExtraVoice } from "./ExtraVoice";
+import { useSourceMonitor } from "./SourceMonitor";
+import { CutSourceBin } from "./CutSourceBin";
 import { clipDragPreview, dragSnapshot, type DragEdit } from "../clipDrag";
-import { useCutAudio, useCutClock } from "../cutPlayback";
+import { extraVoices, programClip, useCutAudio, useCutClock } from "../cutPlayback";
 import { useNativePlayback } from "../nativePlayback";
 import { TimelineIndex } from "../timelineWindow";
 import type { IndexedCut } from "../workspace/cutSync";
+import { usePageHistory } from "../workspace/pageHistory";
+import { useShotVisibility } from "../workspace/preferences";
 import { ClipLane } from "./ClipLane";
 import { useTimelineEvent } from "./useTimelineEvent";
+import { useShotCount } from "./useShots";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { SubtitleInspector, SubtitleLane, useSubtitleEditor } from "./SubtitleEditor";
 import { CutExport } from "./CutExport";
 import { activeClip, END_MARGIN, fadeGain, nextSpanIndex, timelineTimeAtX, timelineZoomShortcut } from "../timeline";
 import { TimeRuler, TimelineZoomControls, useTimelineZoom } from "./TimelineZoom";
-import { TimelineFades } from "./TimelineFades";
 
 interface CutViewProps {
   episode: EpisodeInfo;
+  nested: ClipTree;
+  single: boolean;
   target: CutNav;
   onOpenAct: (name: string) => void;
   onReorder: ReorderActs;
   assets: Asset[];
+  poolRows: Map<string, PoolRow>;
   state: IndexedCut;
   onEdit: (edit: Edit | CutHistoryDirection) => void;
+  historyPending: () => boolean;
   control: React.Ref<TransportControl>;
   onTelemetryChange: (visibleCount: number, activeDecoders: number) => void;
 }
 
 const CLICK_SLOP_PX = 2;
+// A shaky click on a source must still open its preview.
+const SOURCE_SLOP_PX = 5;
 
+interface SourceDrop extends BinSource {
+  x: number;
+  y: number;
+  /** Start on the timeline, or null while the pointer is elsewhere. */
+  at: number | null;
+}
+
+const TRACKS = ["v1", "a1", "a2"] as const;
 const EMPTY_SECTIONS: ActSection[] = [];
 const EMPTY_CLIPS: TimelineClip[] = [];
 
 export function CutView({
-  episode,
-  assets,
-  state: { cut: savedCut, clipIndex: clips, playback, nativePlan, nativeAudioOnly = false, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
+  episode, nested, single,
+  assets, poolRows,
+  state: { cut: savedCut, clipIndex: clips, playback, program, nativePlan, nativeAudioOnly = false, layers: layersByClip, subtitles, highlights, canUndo, canRedo },
   target,
   onOpenAct,
   onReorder,
   onEdit,
+  historyPending,
   control,
   onTelemetryChange,
 }: CutViewProps) {
   const assembled = target.scope === "episode";
   const [showTracks, setShowTracks] = useState(false);
   const grouped = assembled && !showTracks;
-  const exportLabel = assembled ? "episode" : target.act ? folderLabel("act", target.act) : "original cut";
+  const exportLabel = assembled ? single ? "all clips" : "episode" : target.act ? folderLabel("act", target.act) : "original cut";
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  // More clips picked with Shift or Command, for grouping and deleting.
+  const [also, setAlso] = useState<string[]>([]);
   const [dragView, setDragView] = useState<{ base: CutTimeline; id: string; clips: TimelineClip[]; envelopes?: GainEnvelopes } | null>(null);
   // A gesture only replaces selected/linked candidates. A different snapshot
   // or selection invalidates even a late reply before the cleanup effect runs.
@@ -85,6 +113,23 @@ export function CutView({
       clip: selection.find(c => c.id === selectedClipId) ?? null };
   }, [clips, preview, selectedClipId]);
   const selectedClip = selected.clip;
+  const picks = useMemo(() => [...new Set([selectedClipId, ...also])].filter((id): id is string => !!id && clips.byId.has(id)),
+    [also, selectedClipId, clips]);
+  // A fade or volume in progress only changes what the lanes draw. The monitor
+  // and the native player keep the saved cut until the pointer is released.
+  const [gainView, setGainView] = useState<{ base: CutTimeline; clips: TimelineClip[]; edge: GainEdge; x?: number; held: boolean } | null>(null);
+  const adjusting = gainView?.base === savedCut ? gainView : null;
+  const gainHeld = !!adjusting?.held;
+  const marked = useMemo(() => new Set(picks.flatMap(id => clips.linked(clips.byId.get(id)!).map(clip => clip.id))), [picks, clips]);
+  const lanes = useMemo(() => {
+    if (!adjusting && picks.length < 2) return selected;
+    const all = new Map(picks.flatMap(id => clips.linked(clips.byId.get(id)!)).map(clip => [clip.id, clip]));
+    for (const clip of preview ?? []) all.set(clip.id, clip);
+    for (const clip of adjusting?.clips ?? []) all.set(clip.id, clip);
+    const track = (id: TimelineClip["track"]) => [...all.values()].filter(clip => clip.track === id);
+    return { v1: track("v1"), a1: track("a1"), a2: track("a2") };
+  }, [picks, selected, clips, adjusting, preview]);
+  const sounds = useMemo(() => [...marked].map(id => clips.byId.get(id)!).filter(clip => clip.track !== "v1"), [marked, clips]);
   const [playhead, advance] = useState(0);
   const [seek, setSeek] = useState(0);
   const setPlayhead = useCallback((time: number) => {
@@ -96,13 +141,10 @@ export function CutView({
     setIsPlaying(false);
     setPlayhead(0);
   }, [setPlayhead]);
-  const video = useVideoPreview(assets);
-  const playVideo = useTimelineEvent((asset: Asset) => {
-    setIsPlaying(false);
-    video.open(asset);
-  });
   const [exporting, setExporting] = useState(false);
-  useEditing(preview !== null || exporting);
+  const [drop, setDrop] = useState<SourceDrop | null>(null);
+  const [box, setBox] = useState<React.CSSProperties | null>(null);
+  useEditing(preview !== null || exporting || drop !== null || gainHeld || box !== null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   const [focus, setFocus] = useState<{ clip: string; id: string } | null>(null);
@@ -118,6 +160,47 @@ export function CutView({
     return map;
   }, [assets]);
 
+  // Every version remains addressable. Stacking changes only the pool canvas.
+  const [allVoices, setAllVoices] = useState(false);
+  const [binSearch, setBinSearch] = useState("");
+  const canChoose = useCallback((a: Asset) => (!target.act && isUnsorted(a.relPath)) || inPool(episode, a.relPath)
+    || a.relPath.startsWith("assets/"), [target.act, episode]);
+  const sourceAssets = useMemo(() => {
+    if (assembled) return [];
+    const pool = assets.filter(a => canChoose(a) && a.mediaKind !== "image"
+      && (a.mediaKind !== "audio" || allVoices || a.picked)
+      && (!binSearch.trim() || matchesPoolSearch(a, poolRows.get(a.id), binSearch)));
+    return pool.sort((a, b) => Number(a.mediaKind === "audio") - Number(b.mediaKind === "audio")
+      || Number(b.picked) - Number(a.picked)
+      || (poolRows.get(a.id)?.number ?? Infinity) - (poolRows.get(b.id)?.number ?? Infinity));
+  }, [assets, assembled, canChoose, poolRows, binSearch, allVoices]);
+  const sourceClips = useMemo(() => {
+    if (!target.act) return [];
+    const search = binSearch.trim().toLowerCase();
+    return nested.sources(target.act).map(name => ({ name, source: clipSource(episode, name), row: nested.row(name) }))
+      .filter(({ name }) => !search || folderLabel("act", name).toLowerCase().includes(search));
+  }, [nested, target.act, binSearch, episode]);
+  const insertClip = useCallback((asset: string) => onEdit({ op: "append", asset }), [onEdit]);
+  const source = useSourceMonitor({ assets: assetMap, voices: sourceAssets, episode, nested, openClip: onOpenAct,
+    label: asset => {
+      const row = poolRows.get(asset.id);
+      return row ? poolLabel(row) : asset.name;
+    } });
+  const { id: sourceId, close: closeSource } = source;
+  // Audition a source. The cut waits where it is.
+  const playVideo = useTimelineEvent((asset: Asset) => {
+    setIsPlaying(false);
+    source.open(asset);
+  });
+  const previewSource = useTimelineEvent((asset: Asset, shot?: Shot) => {
+    setIsPlaying(false);
+    source.open(asset, true, shot);
+  });
+  const previewClip = useTimelineEvent((name: string) => {
+    setIsPlaying(false);
+    source.openClip(name, true);
+  });
+
   // Moving or trimming the last clip must not change the scale mid-drag.
   const savedDuration = playback.durationSec;
   const contentDuration = preview ? clips.duration(preview) : savedDuration;
@@ -132,8 +215,9 @@ export function CutView({
       setPlayhead(0);
       if (scrollRef.current) scrollRef.current.scrollLeft = 0;
     }
+    closeSource();
     setIsPlaying(true);
-  }, [contentDuration, playhead, scrollRef, setPlayhead]);
+  }, [contentDuration, playhead, scrollRef, setPlayhead, closeSource]);
   const togglePlayback = useCallback(() => {
     if (isPlaying) setIsPlaying(false);
     else startPlayback();
@@ -149,12 +233,29 @@ export function CutView({
   const activeV1 = active("v1");
   const activeA1 = active("a1");
   const activeA2 = active("a2");
+  // The timeline shows a nested clip as one block. The monitor plays the
+  // media inside it, taken from the flattened program.
+  function played(clip: TimelineClip | null, track: TimelineClip["track"]) {
+    if (!program) return clip;
+    if (!preview) return programClip(program, track, playhead);
+    if (!clip || !nestedClip(clip.assetRelPath)) return clip;
+    const saved = clips.byId.get(clip.id);
+    return saved ? programClip(program, track, playhead, { saved, shown: clip }) : null;
+  }
+  const picture = played(activeV1, "v1");
+  const soundA1 = played(activeA1, "a1");
+  const soundA2 = played(activeA2, "a2");
+  const innerClip = activeV1 && nestedClip(activeV1.assetRelPath);
+  const plan = program?.playback ?? playback;
+  const planClips = program?.clips ?? savedCut.clips;
 
   const selectSubtitle = useCallback(() => {
     setSelectedClipId(null);
+    setAlso([]);
     setFocus(null);
     setIsPlaying(false);
-  }, []);
+    closeSource();
+  }, [closeSource]);
   const seekSubtitle = useCallback((time: number) => {
     setPlayhead(time);
     reveal(time);
@@ -165,85 +266,76 @@ export function CutView({
 
   // Follow the next visible V1 span, including through gaps and overlaps.
   // The saved playback plan is invalid for a tentative drag.
-  const nextSpan = preview ? null : playback.v1[nextSpanIndex(playback.v1, playhead)];
+  const nextSpan = preview ? null : plan.v1[nextSpanIndex(plan.v1, playhead)];
   const upcoming = useMemo(() => {
     if (!nextSpan) return null;
-    const shot = savedCut.clips[nextSpan[2]];
+    const shot = planClips[nextSpan[2]];
     return { shot, at: nextSpan[0], layers: layersByClip[shot.id] };
-  }, [nextSpan, savedCut.clips, layersByClip]);
-  const layers = useMemo(() => activeV1 ? layersByClip[activeV1.id] : [], [activeV1, layersByClip]);
+  }, [nextSpan, planClips, layersByClip]);
+  const layers = useMemo(() => picture ? layersByClip[picture.id] ?? [] : [], [picture, layersByClip]);
   const gain = (clip: TimelineClip | null) =>
-    fadeGain(clip, playhead, playback.envelopes, preview ? dragView?.envelopes : undefined);
-  const videoOpacity = activeV1 ? gain(activeV1) : 0;
-  const selectedLayer = focus && !isPlaying && activeV1?.id === focus.clip
+    fadeGain(clip, playhead, plan.envelopes, preview ? dragView?.envelopes : undefined);
+  const videoOpacity = picture ? gain(picture) : 0;
+  // A shot covered in the middle plays as two pieces. Its layers belong to the
+  // shot itself, so edit through the authored block.
+  const selectedLayer = focus && !isPlaying && !innerClip && activeV1?.id === focus.clip
     ? layers.find(l => l.id === focus.id) ?? layers.at(-1)
     : undefined;
   useEffect(() => {
-    if (isPlaying || focus?.clip !== activeV1?.id) setFocus(null);
-  }, [focus?.clip, activeV1?.id, isPlaying]);
+    if (focus && (isPlaying || focus.clip !== activeV1?.id)) setFocus(prev => prev === focus ? null : prev);
+  }, [focus, activeV1?.id, isPlaying]);
 
   function selectLayer(id: string) {
     if (!activeV1) throw new Error("seek to a V1 shot first");
+    if (innerClip) throw new Error("open the nested clip to adjust its layers");
     editor.close();
+    closeSource();
     setIsPlaying(false);
     setFocus({ clip: activeV1.id, id });
   }
   const editLayer = (command: LayerEdit) => onEdit({ op: "layer", command });
 
   // The monitor is muted. Only A1 and A2 contribute to the mix.
-  function audioSource(clip: TimelineClip | null) {
-    const asset = clip && assetMap.get(clip.assetId);
-    if (asset?.mediaKind === "video") return videoSourceUrl(asset);
-    return asset?.mediaKind === "audio" ? audioUrl(asset.audioFile) : null;
-  }
+  const audioSource = (clip: TimelineClip | null) => clipAudioUrl(clip, assetMap);
   // Drag previews have a tentative plan. On layered cuts the native mixer
   // stays active while the muted WebView compositor draws and edits the picture.
   const previewInWebView = !!preview || (!!selectedLayer && !nativeAudioOnly);
   const native = useNativePlayback(previewInWebView ? undefined : nativePlan, nativeAudioOnly,
     playhead, isPlaying, seek, contentDuration, advance, rewind);
   const webPlaying = !native.active && isPlaying;
-  const a1Clock = useCutAudio(a1Ref, activeA1, native.active ? null : audioSource(activeA1), webPlaying, playhead, seek, gain(activeA1));
-  const a2Clock = useCutAudio(a2Ref, activeA2, native.active ? null : audioSource(activeA2), webPlaying, playhead, seek, gain(activeA2));
-  useCutClock(webPlaying, seek, playhead, contentDuration, a1Ref, activeA1, a2Ref, activeA2, advance, setIsPlaying);
-
-  // Act bins include the selected act and shared references. The original
-  // timeline keeps its project-wide source bin for existing edits.
-  const [allVoices, setAllVoices] = useState(false);
-  const sourceAssets = useMemo(() => {
-    if (assembled) return [];
-    const prefix = target.act ? actPath(episode, target.act) : null;
-    const pool = prefix ? assets.filter(asset =>
-      asset.relPath.startsWith(prefix) || asset.relPath.startsWith("assets/")) : assets;
-    const pickedVideos = pool.filter(a => a.mediaKind === "video" && a.picked);
-    const otherVideos = pickedVideos.length ? [] : pool.filter(a => a.mediaKind === "video").slice(0, 20);
-    const voices = pool.filter(a => a.mediaKind === "audio" && (allVoices || a.picked));
-    return [...pickedVideos, ...otherVideos, ...voices];
-  }, [assets, assembled, episode, target.act, allVoices]);
-  const voice = useBinVoice(sourceAssets, isPlaying || !!video.id || !!selectedLayer || !!editor.selected);
-  const { id: voiceId, stop: stopVoice } = voice;
-  const previewSource = useTimelineEvent((asset: Asset) => {
-    if (asset.mediaKind === "video") return playVideo(asset);
-    setIsPlaying(false);
-    voice.toggle(asset);
-  });
+  const a1Clock = useCutAudio(a1Ref, soundA1, native.active ? null : audioSource(soundA1), webPlaying, playhead, seek, gain(soundA1));
+  const a2Clock = useCutAudio(a2Ref, soundA2, native.active ? null : audioSource(soundA2), webPlaying, playhead, seek, gain(soundA2));
+  useCutClock(webPlaying, seek, playhead, contentDuration, a1Ref, soundA1, a2Ref, soundA2, advance, setIsPlaying);
+  const voices = native.active ? [] : extraVoices(program, playhead);
 
   // Report telemetry
   useEffect(() => {
     const decoders =
       layers.filter(l => assetMap.get(l.assetId)?.mediaKind === "video").length +
-      (activeA1 ? 1 : 0) + (activeA2 ? 1 : 0);
-    onTelemetryChange(savedCut.clips.length, video.id || voiceId ? 1 : isPlaying ? decoders : 0);
-  }, [savedCut.clips.length, layers, assetMap, activeA1, activeA2, isPlaying, video.id, voiceId, onTelemetryChange]);
+      (soundA1 ? 1 : 0) + (soundA2 ? 1 : 0);
+    onTelemetryChange(savedCut.clips.length, sourceId ? 1 : isPlaying ? decoders : 0);
+  }, [savedCut.clips.length, layers, assetMap, soundA1, soundA2, isPlaying, sourceId, onTelemetryChange]);
 
   // Both keyboard and CLI edits use the Rust timeline engine.
-  const appendAsset = useCallback((asset: Asset) => {
-    onEdit({ op: "append", asset: asset.id });
+  const appendAsset = useCallback((asset: Asset, shot?: Shot) => {
+    onEdit({ op: "append", asset: asset.id, ...shotRange(shot) });
   }, [onEdit]);
 
   const handleSplit = useCallback(() => {
     if (editor.selected) return;
     onEdit({ op: "split", clip: selectedClipId, at: playhead });
   }, [onEdit, playhead, selectedClipId, editor.selected]);
+
+  // Mark the cuts inside every visible video. A mark splits only its own clip,
+  // only there, as one edit.
+  const { showShots, changeShowShots } = useShotVisibility();
+  const marking = showShots && !assembled;
+  const shotCount = useShotCount(clips.v1.items, assetMap, marking);
+  const splitShot = useTimelineEvent((clip: TimelineClip, offsetSec: number) => {
+    if (clipDrag.current || historyPending()) return;
+    setIsPlaying(false);
+    onEdit({ op: "split", clip: clip.id, at: clip.startSec + offsetSec });
+  });
 
   const handleUnlink = useCallback(() => {
     if (selectedClipId && clips.byId.get(selectedClipId)?.linkId) {
@@ -252,14 +344,30 @@ export function CutView({
   }, [clips, selectedClipId, onEdit]);
 
   const handleDelete = useCallback(() => {
-    if (!selectedClipId) return;
-    onEdit({ op: "delete", clip: selectedClipId });
+    const [clip, ...rest] = picks;
+    if (clip) onEdit({ op: "delete", clip, ...rest.length && { also: rest } });
     setSelectedClipId(null);
-  }, [selectedClipId, onEdit]);
+    setAlso([]);
+  }, [picks, onEdit]);
 
   useEffect(() => {
     if (selectedClipId && !clips.byId.has(selectedClipId)) setSelectedClipId(null);
+    setAlso(old => old.every(id => clips.byId.has(id)) ? old : old.filter(id => clips.byId.has(id)));
   }, [selectedClipId, clips]);
+
+  // Grouping moves the picked blocks into a new clip and leaves one in place.
+  const canGroup = !assembled && !!target.act && !editor.selected && picks.length > 0;
+  const selectedInner = picks.length === 1 && selectedClip && nestedClip(selectedClip.assetRelPath);
+  const handleGroup = useCallback(() => {
+    if (!canGroup) return;
+    setIsPlaying(false);
+    onEdit({ op: "group", clips: picks });
+  }, [canGroup, picks, onEdit]);
+  const handleUngroup = useCallback(() => {
+    if (assembled || !selectedInner || !selectedClipId) return;
+    setIsPlaying(false);
+    onEdit({ op: "ungroup", clip: selectedClipId });
+  }, [assembled, selectedInner, selectedClipId, onEdit]);
 
   function monitorState() {
     const el = monitorRef.current;
@@ -270,7 +378,7 @@ export function CutView({
   }
 
   useImperativeHandle(control, () => ({
-    videoState: video.state,
+    videoState: source.videoState,
     state: () => ({
       playhead, playing: isPlaying, selectedClipId, subtitle: activeSubtitle,
       scope: target.scope, act: target.act ?? section?.act ?? null, duration: contentDuration,
@@ -279,40 +387,46 @@ export function CutView({
       clips: savedCut.clips.map(c => c.id),
       timeline: {
         mountedClips: scrollRef.current?.querySelectorAll(".tl-clip-v1, .tl-clip-a1, .tl-clip-a2").length ?? 0,
+        detailedWaveforms: scrollRef.current?.querySelectorAll('.tl-clip-wf[data-detailed="true"]').length ?? 0,
         mountedCues: scrollRef.current?.querySelectorAll(".tl-clip-s1").length ?? 0,
         mountedActs: scrollRef.current?.querySelectorAll(".episode-block, .tl-act-boundary").length ?? 0,
         totalClips: savedCut.clips.length, totalCues: subtitles.cues.length, totalActs: blocks.items.length,
         startSec: viewport.start, endSec: viewport.end, pixelsPerSecond: scale,
       },
       selectedLayerId: selectedLayer?.id ?? null,
+      source: source.state(),
       backend: native.picture ? "native" : native.active ? "native-audio" : "webview", native: native.state(),
       audio: { a1: a1Clock.state(), a2: a2Clock.state() },
       monitor: monitorState(), videoOpacity, compositor: compositor.current?.state() ?? null,
       layers,
+      picture: picture?.id ?? null, problems: program?.problems ?? [],
       active: { v1: activeV1?.id ?? null, a1: activeA1?.id ?? null, a2: activeA2?.id ?? null },
     }),
     change(cmd) {
       if (cmd.type === "preview") {
-        const asset = assets.find(a => a.id === cmd.asset || a.relPath === cmd.asset);
-        if (asset?.mediaKind !== "video" || !(selectedLayer || sourceAssets.includes(asset) ||
-            Object.values(layersByClip).some(stack => stack.some(l => l.assetId === asset.id)))) {
-          throw new Error("video outside this cut");
+        const inner = sourceClips.find(clip => clip.source === cmd.asset);
+        if (inner) {
+          setIsPlaying(false);
+          source.openClip(inner.name);
+          return;
         }
+        const asset = assets.find(a => a.id === cmd.asset || a.relPath === cmd.asset);
+        const video = asset?.mediaKind === "video" && ((selectedLayer && canChoose(asset)) ||
+          Object.values(layersByClip).some(stack => stack.some(l => l.assetId === asset.id)));
+        if (!asset || !(video || sourceAssets.includes(asset))) throw new Error("source outside this cut");
+        if (asset.mediaKind === "audio" && !asset.audioFile) throw new Error("voice preview is not ready");
         playVideo(asset);
         return;
       }
-      if (video.id) {
-        video.close();
+      if (sourceId) {
+        if (cmd.type === "pause") return source.pause();
+        closeSource();
         if (cmd.type === "stop") return;
-      }
-      if (voiceId && (cmd.type === "stop" || cmd.type === "pause")) {
-        stopVoice();
-        return;
       }
       switch (cmd.type) {
         case "layers": {
           if (cmd.close) { setFocus(null); break; }
-          if (assembled) throw new Error("open an act to edit its layers");
+          if (assembled) throw new Error("open a clip to edit its layers");
           const id = cmd.id ?? layers.at(-1)?.id ?? "base";
           if (activeV1 && !layers.some(l => l.id === id)) throw new Error("unknown layer id");
           selectLayer(id);
@@ -332,6 +446,7 @@ export function CutView({
           editor.close();
           if (assembled && cmd.id) setShowTracks(true);
           setSelectedClipId(cmd.id);
+          setAlso([]);
           break;
         default: throw new Error("unknown transport operation");
       }
@@ -355,18 +470,24 @@ export function CutView({
   }, []);
 
   const stepHistory = useCallback((direction: CutHistoryDirection) => {
-    if (assembled || video.id || preview || exporting || pointerDown.current) return;
+    if (source.modal || preview || exporting || gainHeld || pointerDown.current) return;
     // While a save is in flight the button state still reflects the previous edit.
-    if (!(direction === "undo" ? canUndo : canRedo) && !editing()) return;
+    if (!(direction === "undo" ? canUndo : canRedo) && !historyPending()) return;
     setIsPlaying(false);
-    stopVoice();
     onEdit(direction);
-  }, [assembled, video.id, preview, exporting, canUndo, canRedo, onEdit, stopVoice]);
+  }, [source.modal, preview, exporting, gainHeld, canUndo, canRedo, historyPending, onEdit]);
+
+  usePageHistory(source.modal || preview || exporting || gainHeld ? null : {
+    canUndo, canRedo,
+    undo: () => stepHistory("undo"),
+    redo: () => stepHistory("redo"),
+    shortcut: stepHistory,
+  });
 
   const onKeyDown = useTimelineEvent((e: KeyboardEvent) => {
-    if (video.id || e.defaultPrevented || e.isComposing || document.body.inert || pointerDown.current) return;
+    if (source.modal || e.defaultPrevented || e.isComposing || document.body.inert || pointerDown.current) return;
     const target = e.target instanceof Element ? e.target : document.activeElement;
-    if (target?.closest("input:not(.tl-zoom-range), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog")) return;
+    if (target?.closest("input:not(.tl-zoom-range, .source-seek), textarea, select, [contenteditable], [role=textbox], .terminal-panel, dialog")) return;
     if (e.altKey || (e.ctrlKey && e.metaKey)) return;
     const zoom = timelineZoomShortcut(e);
     if (zoom) {
@@ -374,20 +495,29 @@ export function CutView({
       changeZoom(zoom);
       return;
     }
-    if (e.ctrlKey || e.metaKey) {
-      if (assembled) return;
-      const key = e.key.toLowerCase();
-      if (key !== "z" && !(key === "y" && e.ctrlKey && !e.shiftKey)) return;
+    if (e.key.toLowerCase() === "a" && (e.ctrlKey || e.metaKey) && !assembled) {
       e.preventDefault();
-      if (!e.repeat) stepHistory(key === "y" || e.shiftKey ? "redo" : "undo");
+      editor.close();
+      pick(clipsInBox(savedCut.clips));
       return;
     }
+    if (e.key.toLowerCase() === "g" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (e.shiftKey) handleUngroup();
+      else handleGroup();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
     const tag = target?.tagName;
-    if (voiceId && e.key === "Escape") { stopVoice(); return; }
+    if (sourceId && e.key === "Escape") { closeSource(); return; }
     if (editor.selected && e.key === "Escape") { editor.close(); return; }
     if (selectedLayer && e.key === "Escape") { setFocus(null); return; }
+    if (picks.length > 1 && e.key === "Escape") { pick([]); return; }
     if (selectedLayer && (e.code !== "Space" || tag === "BUTTON")) return;
-    if (e.code === "Space") {
+    if (e.code === "Space" && sourceId && tag !== "BUTTON") {
+      e.preventDefault();
+      source.toggle();
+    } else if (e.code === "Space") {
       if (!contentDuration || tag === "BUTTON") return;
       e.preventDefault();
       togglePlayback();
@@ -416,8 +546,9 @@ export function CutView({
   const pause = useCallback(() => setIsPlaying(false), []);
   const seekTime = useCallback((time: number) => {
     setIsPlaying(false);
+    closeSource();
     setPlayhead(time);
-  }, [setPlayhead]);
+  }, [setPlayhead, closeSource]);
   const jumpToAct = useCallback((time: number) => {
     seekTime(time);
     reveal(time, 20);
@@ -442,7 +573,20 @@ export function CutView({
     e.stopPropagation();
     if (e.button !== 0 || clipDrag.current) return;
     editor.close();
+    if (!assembled && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+      const linked = new Set(clips.linked(clip).map(item => item.id));
+      const rest = picks.filter(id => !linked.has(id));
+      const next = rest.length === picks.length ? [...rest, clip.id] : rest;
+      setSelectedClipId(next.at(-1) ?? null);
+      setAlso(next.slice(0, -1));
+      return;
+    }
+    // Dragging one of several picked clips takes the others along.
+    const own = clips.linked(clip);
+    const rest = mode === "move" && !assembled && own.some(c => picks.includes(c.id))
+      ? picks.filter(id => !own.some(c => c.id === id)) : [];
     setSelectedClipId(clip.id);
+    setAlso(rest);
     if (assembled) {
       seekAtX(e.clientX);
       return;
@@ -450,8 +594,19 @@ export function CutView({
     const scroller = scrollRef.current!;
     const startX = e.clientX + scroller.scrollLeft;
     const solo = e.altKey;
-    const candidates = { ...savedCut, clips: clips.linked(clip) };
-    const snapshot = dragSnapshot(candidates, clip, assetMap);
+    const group = (id: string) => { const c = clips.byId.get(id)!; return solo ? [c] : clips.linked(c); };
+    const moving = [...new Map([clip.id, ...rest].flatMap(group).map(c => [c.id, c])).values()];
+    const ids = new Set(moving.map(c => c.id));
+    const others = mode === "move" ? savedCut.clips.filter(c => !ids.has(c.id)) : [];
+    const fit = laneFitter(moving, others);
+    const edges = dropEdges(others, playhead);
+    // A trim meets the clips on either side of it.
+    const beside = mode === "move" ? [] : moving.flatMap(c => {
+      const { before, after } = clips[c.track].neighbours(c);
+      return [before, after].filter((n): n is TimelineClip => !!n && !ids.has(n.id));
+    });
+    const candidates = { ...savedCut, clips: [...moving, ...new Set(beside)] };
+    const snapshot = dragSnapshot(candidates.clips, ids, assetMap);
     const showPreview = (cut: CutTimeline, envelopes?: GainEnvelopes) =>
       setDragView({ base: savedCut, id: clip.id, clips: cut.clips, envelopes });
     const drag = clipDragPreview(candidates, edit => api.previewClipDrag(snapshot, edit, target), showPreview);
@@ -462,11 +617,13 @@ export function CutView({
       if (!edit) {
         if (Math.abs(dx) <= CLICK_SLOP_PX) return;
         setIsPlaying(false);
+        closeSource();
         showPreview(candidates); // Guard history while the first preview is in flight.
       }
       const delta = dx / scale;
       edit = mode === "move"
-        ? { op: "move", clip: clip.id, to: Math.max(0, clip.startSec + delta), solo }
+        ? { op: "move", clip: clip.id, to: Math.max(0, clip.startSec + fit(snapShift(delta, moving, edges, scale))), solo,
+            ...rest.length && { also: rest } }
         : { op: "trim", clip: clip.id, edge: mode === "trim-left" ? "left" : "right", delta, solo };
       drag.update(edit);
     };
@@ -485,13 +642,291 @@ export function CutView({
       cancel();
       if (ev.type === "pointercancel") return;
       if (edit) onEdit(edit);
-      else if (Math.abs(ev.clientX - e.clientX) <= CLICK_SLOP_PX) seekAtX(e.clientX);
+      else if (Math.abs(ev.clientX - e.clientX) <= CLICK_SLOP_PX) {
+        setAlso([]);
+        seekAtX(e.clientX);
+      }
     };
     clipDrag.current = { id: clip.id, cancel };
     window.addEventListener("blur", cancel);
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  });
+
+  // Fade grips and the volume line follow the pointer on their own clip. Letting
+  // go anywhere saves one edit. Escape or a cancelled pointer restores the clip.
+  const startGainDrag = useTimelineEvent((e: React.PointerEvent<HTMLElement>, clip: TimelineClip, edge: GainEdge) => {
+    const level = edge === "level";
+    // The volume line crosses the whole clip, so picking more clips still works on it.
+    if (level && (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey)) return startClipDrag(e, clip, "move");
+    e.stopPropagation();
+    if (e.button !== 0 || clipDrag.current) return;
+    editor.close();
+    // One of several picked sounds takes the others along.
+    const together = level && marked.has(clip.id);
+    const targets = together ? [clip, ...sounds.filter(c => c.id !== clip.id)] : [clip];
+    if (!together) {
+      setSelectedClipId(clip.id);
+      setAlso([]);
+    }
+    const { pointerId, clientX, clientY, currentTarget: grip } = e;
+    const scroller = scrollRef.current!;
+    const startX = clientX + scroller.scrollLeft;
+    const room = level ? grip.parentElement!.clientHeight : 0;
+    let height = lineHeight(clip.volumeDb ?? 0);
+    let y = clientY;
+    let next = targets;
+    let x = timelineTimeAtX(clientX, scroller, scale) * scale;
+    let frame = 0;
+    const show = (held = true) => setGainView({ base: savedCut, clips: next, edge, x, held });
+    const follow = (ev: PointerEvent) => {
+      if (edge !== "level") {
+        const dx = ev.clientX + scroller.scrollLeft - startX;
+        if (next === targets && Math.abs(dx) <= CLICK_SLOP_PX) return;
+        next = [{ ...clip, ...dragFade(clip, edge, dx, scale) }];
+        return;
+      }
+      if (next === targets && Math.abs(ev.clientY - clientY) <= CLICK_SLOP_PX) return;
+      height += (y - ev.clientY) / room / (ev.shiftKey ? 8 : 1);
+      y = ev.clientY;
+      x = timelineTimeAtX(ev.clientX, scroller, scale) * scale;
+      const volumeDb = volumeAt(height, room, ev.shiftKey);
+      next = targets.map(c => ({ ...c, volumeDb, muted: false }));
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const [dx, dy] = [Math.abs(ev.clientX - clientX), Math.abs(ev.clientY - clientY)];
+      // Sideways moves the clip, as it does anywhere else on it.
+      if (level && next === targets && dx > CLICK_SLOP_PX && dx > dy) {
+        cancel();
+        if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
+        startClipDrag(e, clip, "move");
+        return;
+      }
+      follow(ev);
+      if (level && next === targets) return;
+      frame ||= requestAnimationFrame(() => { frame = 0; show(); });
+    };
+    const release = () => {
+      cancelAnimationFrame(frame);
+      clipDrag.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey, true);
+    };
+    const cancel = () => { release(); setGainView(null); };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (ev.type === "pointercancel") return cancel();
+      follow(ev);
+      const [{ fadeInSec = 0, fadeOutSec = 0, volumeDb = 0 }, ...rest] = next;
+      if (level) {
+        if (next === targets) {
+          // A plain click lands on the clip under the line.
+          cancel();
+          setSelectedClipId(clip.id);
+          setAlso([]);
+          seekAtX(clientX);
+          return;
+        }
+        if (targets.every(c => !c.muted && (c.volumeDb ?? 0) === volumeDb)) return cancel();
+      } else if (fadeInSec === (clip.fadeInSec ?? 0) && fadeOutSec === (clip.fadeOutSec ?? 0)) return cancel();
+      release();
+      onEdit(level ? { op: "volume", clip: clip.id, volumeDb, muted: false, ...rest.length && { also: rest.map(c => c.id) } }
+        : { op: "fade", clip: clip.id, fadeInSec, fadeOutSec });
+      // Keep the new shape on screen until the save replaces the cut or fails.
+      show(false);
+      const settle = () => {
+        if (historyPending()) requestAnimationFrame(settle);
+        else setGainView(view => view?.clips === next ? null : view);
+      };
+      requestAnimationFrame(settle);
+    };
+    clipDrag.current = { id: together ? selectedClipId! : clip.id, cancel };
+    grip.setPointerCapture(pointerId);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey, true);
+    if (!level) show();
+  });
+  const resetVolume = useTimelineEvent((clip: TimelineClip) => {
+    if (clip.volumeDb || clip.muted) onEdit({ op: "volume", clip: clip.id, volumeDb: 0, muted: false });
+  });
+
+  // Rows of the source bin land where they are dropped. The lanes follow from
+  // the kind of source, so the pointer only has to choose a time.
+  const sourceDrag = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => sourceDrag.current?.(), []);
+  const dragSource = useTimelineEvent((e: React.PointerEvent, item: BinSource) => {
+    if (e.button !== 0 || !e.isPrimary || sourceDrag.current) return;
+    const { pointerId, clientX, clientY } = e;
+    const edges = dropEdges(savedCut.clips, playhead);
+    const fit = laneFitter(TRACKS.filter(track => dropsOn(item, track))
+      .map(track => ({ track, startSec: 0, durationSec: item.durationSec })), savedCut.clips);
+    let point: { x: number; y: number } | null = null;
+    let frame = 0;
+    const locate = ({ x, y }: { x: number; y: number }) => {
+      const scroller = scrollRef.current!;
+      const box = scroller.parentElement!.getBoundingClientRect();
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
+      return fit(dropTime(timelineTimeAtX(x, scroller, scale), item.durationSec, edges, scale));
+    };
+    const draw = () => {
+      frame = 0;
+      const { x, y } = point!;
+      const scroller = scrollRef.current!;
+      const { left, right } = scroller.getBoundingClientRect();
+      const before = scroller.scrollLeft;
+      const at = locate(point!);
+      // Hold the pointer at either end to reach the rest of a long cut.
+      if (at !== null) scroller.scrollLeft += x > right - 18 ? 12 : x < left + 18 ? -12 : 0;
+      setDrop({ ...item, x, y, at });
+      if (scroller.scrollLeft !== before) frame = requestAnimationFrame(draw);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!point) {
+        if (Math.hypot(ev.clientX - clientX, ev.clientY - clientY) <= SOURCE_SLOP_PX) return;
+        document.body.dataset.sourceDrag = "";
+      }
+      point = { x: ev.clientX, y: ev.clientY };
+      frame ||= requestAnimationFrame(draw);
+    };
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      sourceDrag.current = null;
+      delete document.body.dataset.sourceDrag;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", cancel);
+      setDrop(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !point) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cancel();
+      if (!point) return;
+      // Letting go over the same row is still a drag, not a click on it.
+      const swallow = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault(); };
+      window.addEventListener("click", swallow, true);
+      window.setTimeout(() => window.removeEventListener("click", swallow, true));
+      const at = ev.type === "pointerup" ? locate({ x: ev.clientX, y: ev.clientY }) : null;
+      if (at !== null) onEdit({ op: "append", asset: item.asset, at, ...shotRange(item.shot) });
+    };
+    sourceDrag.current = cancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", cancel);
+  });
+
+  // Drag over empty track to pick every clip the box touches. A plain click
+  // clears the selection and moves the playhead. The ruler still scrubs.
+  const pick = useCallback((ids: string[]) => {
+    setSelectedClipId(ids.at(-1) ?? null);
+    setAlso(ids.slice(0, -1));
+  }, []);
+  const boxDrag = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => boxDrag.current?.(), [savedCut, scale]);
+  const startBox = useTimelineEvent((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || boxDrag.current || clipDrag.current) return;
+    const { pointerId, clientX, clientY } = e;
+    const scroller = scrollRef.current!;
+    const canvas = e.currentTarget.closest<HTMLElement>(".tl-canvas")!;
+    const adding = e.shiftKey || e.metaKey || e.ctrlKey;
+    const before = picks;
+    const kept = adding ? picks : [];
+    const linked = new Set(kept.flatMap(id => clips.linked(clips.byId.get(id)!).map(c => c.id)));
+    const origin = canvas.getBoundingClientRect();
+    const x0 = clientX - origin.left, y0 = clientY - origin.top;
+    let point = { x: clientX, y: clientY };
+    let moved = false;
+    let shown = before.join();
+    let frame = 0;
+    const draw = () => {
+      frame = 0;
+      const view = scroller.getBoundingClientRect();
+      const from = scroller.scrollLeft;
+      scroller.scrollLeft += point.x > view.right - 18 ? 12 : point.x < view.left + 18 ? -12 : 0;
+      const area = canvas.getBoundingClientRect();
+      const x1 = Math.max(0, Math.min(point.x, view.right) - area.left);
+      const y1 = Math.max(0, Math.min(point.y - area.top, area.height));
+      const [left, right, top, bottom] = [Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1)];
+      setBox({ left, top, width: right - left, height: bottom - top });
+      const inside = [...canvas.querySelectorAll<HTMLElement>("[data-track]")].flatMap(lane => {
+        const { top: laneTop, bottom: laneBottom } = lane.getBoundingClientRect();
+        if (laneBottom - area.top <= top || laneTop - area.top >= bottom) return [];
+        return clips[lane.dataset.track as TimelineClip["track"]].between(left / scale, right / scale);
+      });
+      const next = [...kept, ...clipsInBox(inside.filter(c => !linked.has(c.id)))];
+      if (next.join() !== shown) {
+        shown = next.join();
+        pick(next);
+      }
+      if (scroller.scrollLeft !== from) frame = requestAnimationFrame(draw);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(ev.clientX - clientX, ev.clientY - clientY) <= SOURCE_SLOP_PX) return;
+        moved = true;
+        editor.close();
+      }
+      point = { x: ev.clientX, y: ev.clientY };
+      frame ||= requestAnimationFrame(draw);
+    };
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      boxDrag.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", cancel);
+      setBox(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !moved) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+      pick(before);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (moved) {
+        point = { x: ev.clientX, y: ev.clientY };
+        cancelAnimationFrame(frame);
+        draw();
+      }
+      cancel();
+      if (moved) return;
+      if (!adding) pick([]);
+      seekAtX(clientX);
+    };
+    boxDrag.current = cancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", cancel);
   });
 
   const handleScrub = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -513,12 +948,12 @@ export function CutView({
 
   const handleExport = async (format: SubtitleExport) => {
     try {
-      const base = target.act ? `${episode.id}-${target.act}-cut` :
-        `${episode.id}-${assembled ? "episode" : "original"}`;
+      const name = target.act ? folderLabel("act", target.act) : assembled ? single ? "All clips" : "episode" : "original";
+      const base = single ? name : `${episode.id}-${name}`;
       const srt = format === "srt";
       setExporting(true);
       const dest = await save({
-        title: `Export ${folderLabel("episode", episode.id)} · ${exportLabel}`,
+        title: single ? `Export ${exportLabel}` : `Export ${folderLabel("episode", episode.id)} · ${exportLabel}`,
         defaultPath: base + (srt ? ".srt" : format === "burn" ? "-subtitled.mp4" : ".mp4"),
         filters: [srt ? { name: "SubRip subtitles", extensions: ["srt"] } : { name: "MP4 Video", extensions: ["mp4"] }],
       });
@@ -543,16 +978,23 @@ export function CutView({
     </div>
   )), [assembled, grouped, blocks, viewport, scale]);
   const exportCues = useMemo(() => subtitles.cues.some(c => c.startSec < savedDuration), [subtitles, savedDuration]);
+  const dropped = drop && drop.at !== null ? { ...drop, at: drop.at } : null;
   const trackWidthPx = Math.max(timeline.width,
     Math.round(Math.max(savedDuration, contentDuration) * scale) + END_MARGIN,
     Math.ceil(playhead * scale) + 6);
 
   return (
     <div className={`cut-layout${assembled ? " is-assembled" : ""}${grouped ? " is-grouped" : ""}${native.picture ? " is-native" : ""}`}>
-      {video.dialog}
+      {source.dialog}
+      {drop && createPortal(<div className="source-ghost" data-over={drop.at !== null}
+        style={{ transform: `translate(${drop.x}px, ${drop.y}px)` }}>
+        <span>{drop.label}</span>{drop.at !== null && <small>{formatTimecode(drop.at)}</small>}
+      </div>, document.body)}
       {!native.active && <>
         <audio ref={a1Ref} style={{ display: "none" }} />
         <audio ref={a2Ref} style={{ display: "none" }} />
+        {voices.map(({ track, clip }) => <ExtraVoice key={track} clip={clip} source={audioSource(clip)}
+          playing={webPlaying} playhead={playhead} seek={seek} gain={gain(clip)} />)}
       </>}
 
       {/* Upper stage: source bin + 16:9 monitor */}
@@ -564,12 +1006,14 @@ export function CutView({
           <ActOrder episode={episode} sections={sections} current={section?.act}
             reorder={onReorder} edit={onOpenAct} seek={jumpToAct} />
         ) : activeV1 && selectedLayer ? (
-          <LayerPanel key={activeV1.id} shot={activeV1} layers={layers} assets={assetMap}
+          <LayerPanel canChoose={canChoose} poolRows={poolRows} key={activeV1.id} shot={activeV1} layers={layers} assets={assetMap}
             playVideo={playVideo}
             selected={selectedLayer} select={selectLayer} edit={editLayer} close={() => setFocus(null)} />
         ) : (
-          <CutSourceBin sources={sourceAssets} allVoices={allVoices} setAllVoices={setAllVoices}
-            voice={voice} onPreview={previewSource} onAppend={appendAsset} exportLabel={exportLabel} />
+          <CutSourceBin poolRows={poolRows} search={binSearch} setSearch={setBinSearch} episodePool={!!target.act}
+            clips={sourceClips} onInsert={insertClip} onOpen={onOpenAct} onPreviewClip={previewClip}
+            sources={sourceAssets} allVoices={allVoices} setAllVoices={setAllVoices}
+            current={sourceId} currentShot={source.shot} playing={source.playing} onPreview={previewSource} onDrag={dragSource} onAppend={appendAsset} exportLabel={exportLabel} />
         )}
         <div className="cut-monitor-area">
           <div className="cut-monitor-space">
@@ -577,14 +1021,15 @@ export function CutView({
               {native.picture ? (
                 <div className="cut-native-fade" style={{ opacity: native.ready ? 1 - videoOpacity : 1 }} />
               ) : <>
-                <LayerStack shot={activeV1} layers={layers} assets={assetMap} selected={selectedLayer}
+                <LayerStack shot={selectedLayer ? activeV1 : picture} layers={layers} assets={assetMap} selected={selectedLayer}
                   opacity={videoOpacity} monitorRef={monitorRef} next={upcoming} diagnostics={compositor}
                   select={selectLayer} edit={editLayer} playhead={playhead} playing={isPlaying && (!native.active || native.ready)} />
                 {!savedCut.clips.length && <div className="cut-monitor-blank">
-                  {assembled ? "Choose an act to start editing" : "Add a clip to the timeline"}
+                  {assembled ? "Choose a clip to start editing" : "Add media or another clip"}
                 </div>}
               </>}
               {!!captions.length && <SubtitleOverlay highlights={highlights} cues={captions} time={playhead} style={editor.track.style} />}
+              {source.view}
             </div>
           </div>
 
@@ -611,7 +1056,7 @@ export function CutView({
                 <Scissors size={13} /><span>{folderLabel("act", section.act)}</span>
               </button>
             ) : <div className="transport-mid">
-              {activeV1 && (
+              {activeV1 && !innerClip && !!layers.length && (
                 <button type="button" className="tb-btn layer-toggle" title="Adjust shot layers"
                   aria-label="Shot layers" aria-pressed={!!selectedLayer}
                   onClick={() => selectedLayer ? setFocus(null) : selectLayer(layers.at(-1)!.id)}>
@@ -632,17 +1077,6 @@ export function CutView({
               <button
                 type="button"
                 className="tb-btn"
-                onClick={handleUnlink}
-                disabled={!selectedClip?.linkId}
-                aria-label="Unlink"
-                title="Unlink video & audio for J-cut / L-cut (U)"
-              >
-                <Unlink size={13} />
-                <span>Unlink</span>
-              </button>
-              <button
-                type="button"
-                className="tb-btn"
                 onClick={editor.selected ? editor.remove : handleDelete}
                 disabled={(!selectedClipId && !editor.selected) || !!selectedLayer}
                 aria-label={editor.selected ? "Remove selected subtitle" : "Remove selected clip"}
@@ -653,46 +1087,48 @@ export function CutView({
             </div>}
 
             <div className="transport-right">
-              {!assembled && <span className="jl-hint">Alt + drag edge = J / L-cut</span>}
-              <CutExport label={assembled ? "episode" : target.act ? "act" : "original"}
+              <CutExport label={assembled ? single ? "all clips" : "episode" : target.act ? "clip" : "original"}
                 exporting={exporting} disabled={!savedCut.clips.length}
                 captions={exportCues} run={handleExport} />
             </div>
           </div>
 
           {(a1Clock.error || a2Clock.error) && <div role="alert" className="cut-toast">{a1Clock.error || a2Clock.error}</div>}
+          {!!program?.problems.length && <div role="status" className="cut-toast is-problem">{program.problems[0]}</div>}
           {exportMsg && <div className="cut-toast">{exportMsg}</div>}
         </div>
       </div>
 
       {/* All tracks share the same ruler, scroll position and zoom. */}
       <div className="tl-toolbar">
-        {!assembled && (
-          <div className="tl-history" role="group" aria-label="Timeline history">
-            <button type="button" aria-label="Undo" title="Undo (Ctrl+Z or ⌘Z)"
-              aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo || !!preview || exporting}
-              onClick={() => stepHistory("undo")}><Undo2 size={15} /></button>
-            <button type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z, ⌘⇧Z or Ctrl+Y)"
-              aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled={!canRedo || !!preview || exporting}
-              onClick={() => stepHistory("redo")}><Redo2 size={15} /></button>
-          </div>
-        )}
         {assembled && <button type="button" className="episode-track-toggle"
-          title={grouped ? "Inspect individual tracks" : "Group tracks by act"}
+          title={grouped ? "Inspect individual tracks" : "Show one block per clip"}
           onClick={() => {
             editor.close();
             setSelectedClipId(null);
+            setAlso([]);
             setShowTracks(!showTracks);
           }}>
           {grouped ? <Rows3 size={14} /> : <PanelsLeftBottom size={14} />}
-          {grouped ? "Show tracks" : "Show acts"}
+          {grouped ? "Show tracks" : "Show clips"}
         </button>}
-        {grouped ? <span className="episode-lane-hint">Drag acts to reorder · Double-click to edit</span> : <>
-          <TimelineFades clip={selectedClip} disabled={!!preview || exporting} onEdit={assembled ? undefined : onEdit}
-            act={selectedAct} onOpenAct={onOpenAct} />
-          <button type="button" className="tl-subtitles" title="Subtitles" aria-label="Subtitles"
-            aria-pressed={!!editor.selected} disabled={!subtitles.cues.length && (assembled || !savedDuration)}
-            onClick={editor.toggle}><Captions size={15} /><span>Subtitles</span></button>
+        {grouped ? <span className="episode-lane-hint">Drag clips to reorder · Double-click to edit</span> : <>
+          {!assembled && <button type="button" className="tl-group tl-shots" aria-label="Shots" aria-pressed={showShots}
+            data-found={shotCount.count > 0}            aria-busy={shotCount.loading} disabled={!clips.v1.items.length} onClick={() => changeShowShots(!showShots)}
+            title={!showShots ? "Show the shots inside each video"
+              : shotCount.loading ? "Finding cuts…"
+              : shotCount.count ? "Click the scissors between two shots to split there. Click here to hide them."
+              : shotCount.failed ? "Could not read a video. Click twice to try again." : "No cuts left to split"}>
+            <SquareSplitHorizontal size={14} /><span>Shots</span>
+            {showShots && <b>{shotCount.loading ? "…" : shotCount.count}</b>}</button>}
+          {!assembled && (selectedInner ? (
+            <button type="button" className="tl-group" aria-label="Ungroup" onClick={handleUngroup}
+              title="Ungroup into this timeline (⌘⇧G or Ctrl+Shift+G)"><Ungroup size={14} /><span>Ungroup</span></button>
+          ) : (
+            <button type="button" className="tl-group" aria-label="Group" disabled={!canGroup} onClick={handleGroup}
+              title="Group the selection into a new clip (⌘G or Ctrl+G). Shift-click to select more.">
+              <Group size={14} /><span>Group</span>{picks.length > 1 && <b>{picks.length}</b>}</button>
+          ))}
         </>}
         <TimelineZoomControls timeline={timeline} />
       </div>
@@ -703,7 +1139,7 @@ export function CutView({
       }}>
         <div className="tl-labels">
           <div className="tl-ruler-corner">{grouped ? "TIME" : "TRACK"}</div>
-          {grouped ? <div className="tl-label-row episode-lane-label">ACTS</div> : <>
+          {grouped ? <div className="tl-label-row episode-lane-label">CLIPS</div> : <>
             <div className="tl-label-row tl-row-s">S1
               {!assembled && <button type="button" aria-label="Add subtitle" title="Add subtitle at playhead"
                 disabled={!savedDuration} onClick={editor.add}><Plus size={14} /></button>}
@@ -724,13 +1160,18 @@ export function CutView({
                 seek={seekTime} edit={onOpenAct} reorder={onReorder} />
             ) : <>
               {boundaries}
-              <SubtitleLane editor={editor} viewport={viewport} scroller={scrollRef} scrub={handleScrub} seek={seekAtX} />
-              {(["v1", "a1", "a2"] as const).map(track => (
+              <SubtitleLane editor={editor} viewport={viewport} scroller={scrollRef} scrub={assembled ? handleScrub : startBox} seek={seekAtX} />
+              {TRACKS.map(track => (
                 <ClipLane key={track} track={track} index={clips[track]} assets={assetMap}
-                  viewport={viewport} selected={selected[track]} startDrag={startClipDrag}
-                  scrub={handleScrub} playVideo={playVideo} />
+                  viewport={viewport} pinned={lanes[track]} selected={marked} startDrag={startClipDrag}
+                  startGain={assembled ? undefined : startGainDrag} resetVolume={assembled ? undefined : resetVolume}
+                  splitShot={marking && track === "v1" ? splitShot : undefined}
+                  gain={gainHeld && adjusting!.clips[0].track === track ? { clip: adjusting!.clips[0], edge: adjusting!.edge, x: adjusting!.x } : null}
+                  nested={nested} openClip={onOpenAct} scrub={assembled ? handleScrub : startBox} playVideo={playVideo}
+                  drop={dropped && dropsOn(dropped, track) ? dropped : null} />
               ))}
             </>}
+            {box && <div className="tl-box" style={box} />}
 
             {/* Playhead line */}
             <div

@@ -2310,6 +2310,7 @@ dependencies = [
  "cosmic-text",
  "dirs",
  "dunce",
+ "gtk",
  "http",
  "interprocess",
  "mitty-timeline",

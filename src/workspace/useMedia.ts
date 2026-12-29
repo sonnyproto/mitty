@@ -1,27 +1,32 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { saving, type PreviewControl } from "../control";
+import { filterMedia, imageTagOptions } from "../imageTags";
 import { folderOf, isUnsorted } from "../library";
 import { boardOrigin, libraryLayout } from "../libraryCanvas";
+import { usePool } from "./usePool";
+import { poolFolder, type PoolPatch, type PoolCards } from "../pool";
 import { actPath } from "../storyTree";
-import type { Asset } from "../types";
+import type { Asset, AssetTags } from "../types";
 import { changeAsset } from "./assets";
+import { MediaHistory, type CardEdit } from "./mediaHistory";
+import { usePageHistory } from "./pageHistory";
 import type { Navigation } from "./useNavigation";
 import type { Project } from "./useProject";
 
-type Field = "picked" | "referenceRejected" | "srtText";
 type ReportError = (message: string | null) => void;
 
 export type Media = ReturnType<typeof useMedia>;
 
 export function useMedia(
-  { assets, structure, memory, applySnapshot, setAssets, isCurrent }: Project,
-  { activeEpisode, nav, actTab, entry, libraryTab, libraryCanvasPath, search, archiveTargetAct }: Navigation,
-  setErrorBanner: ReportError,
+  project: Project, navigation: Navigation, setErrorBanner: ReportError,
 ) {
+  const { assets, structure, memory, applySnapshot, setAssets, isCurrent } = project;
+  const { activeEpisode, nav, actTab, entry, libraryTab, libraryCanvasPath, search, imageTag, showMediaTools } = navigation;
+  const pool = usePool(project, navigation, setErrorBanner);
   const canvasRef = useRef<PreviewControl>(null);
-  // Only takes in the selected episode and act appear in Selects and Generations.
+  // Keep existing CLI act and selects views addressable.
   const currentActAssets = useMemo(() => {
     if (nav.kind !== "act") return [];
     const ep = structure.episodes.find((e) => e.id === nav.episodeId);
@@ -52,23 +57,16 @@ export function useMedia(
     : null, [origins, character, entryVoices, stackedHeight]);
 
   // Scoped assets for Canvas
-  const scopedAssets = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const base =
-      nav.kind === "act"
-        ? actTab === "selects"
-          ? currentActAssets.filter((a) => a.picked)
-          : currentActAssets
-        : entry
-        ? board ? entryMedia.map(board.place)
-          : libraryTab === "voices" ? entryVoices : entryVisuals
-        : nav.kind === "generations" ? assets.filter(a => isUnsorted(a.relPath)) : assets;
-
-    if (!q) return base;
-    return base.filter((a) => a.relPath.toLowerCase().includes(q) || a.note.toLowerCase().includes(q));
+  const viewAssets = useMemo(() => {
+    if (nav.kind === "ideas") return [];
+    if (nav.kind === "pool") return pool.assets;
+    if (nav.kind === "act") return actTab === "selects" ? currentActAssets.filter(a => a.picked) : currentActAssets;
+    if (entry) return board ? entryMedia.map(board.place) : libraryTab === "voices" ? entryVoices : entryVisuals;
+    return nav.kind === "generations" ? assets.filter(a => isUnsorted(a.relPath)) : assets;
   }, [
     assets,
     currentActAssets,
+    pool.assets,
     entryMedia,
     entry,
     board,
@@ -77,9 +75,15 @@ export function useMedia(
     nav,
     actTab,
     libraryTab,
-    search,
   ]);
 
+  const filterImages = showMediaTools && !(entry && libraryTab === "voices");
+  const activeTag = filterImages ? imageTag : null;
+  const tagOptions = useMemo(() => filterImages ? imageTagOptions(viewAssets, pool.open) : new Map<string, string[]>(),
+    [filterImages, viewAssets, pool.open]);
+  const filtered = useMemo(() => filterMedia(viewAssets, search, activeTag), [viewAssets, search, activeTag]);
+
+  const scopedAssets = pool.open ? pool.cards : filtered;
   const boardVoices = useMemo(() => board && character ? scopedAssets.filter(a => a.mediaKind === "audio") : [],
     [board, character, scopedAssets]);
 
@@ -88,57 +92,117 @@ export function useMedia(
       if (!activeEpisode) return;
       try {
         setErrorBanner(null);
-        const targetAct = archiveTargetAct || activeEpisode.acts[0] || "act-01";
-        const snapshot = await saving(api.archiveAssetToAct(
-          asset.id,
-          activeEpisode.id,
-          activeEpisode.implicitRoot,
-          targetAct
-        ));
+        const snapshot = await saving(api.archiveAssetToPool(asset.id, activeEpisode.id, activeEpisode.implicitRoot));
         applySnapshot(snapshot);
       } catch (err) {
         setErrorBanner(String(err));
       }
     },
-    [activeEpisode, archiveTargetAct, applySnapshot, setErrorBanner]
+    [activeEpisode, applySnapshot, setErrorBanner]
   );
 
-  const handleMoveAsset = useCallback(
-    (id: string, x: number, y: number, commit: boolean) => {
-      if (board) {
-        const asset = scopedAssets.find(item => item.id === id);
-        if (!asset) return;
-        ({ x, y } = board.toBoard(asset, x, y));
-      }
-      setAssets(prev => changeAsset(prev, id, { canvasX: x, canvasY: y }));
-      if (commit) {
-        saving(api.updateAssetPosition(id, x, y)).catch((err) => {
-          setErrorBanner(String(err));
-        });
-      }
-    },
-    [board, scopedAssets, setAssets, setErrorBanner]
-  );
+  const scope = nav.kind === "pool" ? "pool/" + nav.episodeId : nav.kind === "act" ? "act/" + nav.episodeId + "/" + nav.act
+    : entry ? entry.kind + "/" + entry.name : "generations";
+  const history = useMemo(() => new MediaHistory(), [memory]);
+  const [drag, setDrag] = useState<{ id: string; canvasX: number; canvasY: number } | null>(null);
+  useLayoutEffect(() => setDrag(null), [scope, libraryTab, actTab, showMediaTools]);
+  const cards = useMemo(() => drag ? changeAsset(scopedAssets, drag.id, drag) : scopedAssets, [drag, scopedAssets]);
+  const queue = useRef(Promise.resolve());
+  const [writes, setWrites] = useState(0);
 
-  // Keep unrelated media fields independent when writes resolve out of order.
-  const pending = useRef(new Map<string, Promise<Asset>>());
-  const saveField = useCallback((id: string, field: Field, work: Promise<Asset>) => {
-    const key = id + "/" + field;
-    pending.current.set(key, work);
-    void saving(work).then(updated => {
-      if (pending.current.get(key) !== work) return;
-      setAssets(prev => changeAsset(prev, id, { [field]: updated[field] }));
-    }).catch(err => setErrorBanner(String(err))).finally(() => {
-      if (pending.current.get(key) === work) pending.current.delete(key);
-    });
-  }, [setAssets, setErrorBanner]);
+  // Record only acknowledged edits. Source captions may have been auto-timed
+  // in Rust, so redo must use the returned captions rather than the raw input.
+  const persist = useCallback((asset: Asset, patch: CardEdit, replay = false, auto = false) => {
+    const { id } = asset;
+    setWrites(n => n + 1);
+    const write = async () => {
+      if (!isCurrent()) return;
+      if ("pool" in patch) {
+        const before = pool.byId.get(id);
+        const rows = await pool.save(id, patch.pool);
+        const updated = rows.find(row => row.assetId === id);
+        if (updated && before && !replay && isCurrent()) {
+          const final = { ...patch.pool };
+          if (final.title != null) final.title = updated.title;
+          if (final.model != null) final.model = updated.model;
+          if (final.group != null) final.group = updated.group;
+          history.record(scope, asset, { pool: final }, before, pool.byId, rows);
+        }
+        return;
+      }
+      let saved: CardEdit;
+      if ("canvasX" in patch) {
+        await api.updateAssetPosition(id, patch.canvasX, patch.canvasY);
+        saved = patch;
+      } else if ("picked" in patch) {
+        saved = { picked: (await api.toggleAssetPick(id, patch.picked)).picked };
+      } else if ("referenceRejected" in patch) {
+        saved = { referenceRejected: (await api.setReferenceRejected(id, patch.referenceRejected)).referenceRejected };
+      } else if ("tags" in patch) {
+        saved = { tags: (await api.setAssetTags(id, patch.tags, asset.tags)).tags };
+      } else {
+        saved = { srtText: (await api.saveAssetSrt(id, patch.srtText ?? "", auto, asset.srtText ?? "")).srtText };
+      }
+      if (!isCurrent()) return;
+      if (!replay) history.record(scope, asset, saved);
+      setAssets(prev => changeAsset(prev, id, saved, "tags" in patch ? asset.tags : undefined));
+    };
+    const request = saving(queue.current.then(write));
+    queue.current = request.catch(err => {
+      // The open editor keeps the draft and shows its own save errors.
+      if (("tags" in patch || ("pool" in patch && patch.pool.x == null && !patch.pool.resetPosition)) && !replay) return;
+      history.forget(id);
+      if (isCurrent()) setErrorBanner(String(err));
+    }).finally(() => setWrites(n => n - 1));
+    return request;
+  }, [isCurrent, history, scope, setAssets, setErrorBanner, pool.byId, pool.save]);
+
+  const handleMoveAsset = useCallback((id: string, x: number, y: number, commit: boolean | "cancel") => {
+    const asset = assets.find(item => item.id === id);
+    if (commit) setDrag(null);
+    if (!asset || commit === "cancel") return;
+    if (pool.open) {
+      if (pool.sort !== "manual") return;
+      const anchor = assets.find(a => a.id === pool.anchorIds.get(id));
+      if (commit && anchor) {
+        void persist(anchor, { pool: { x, y } });
+        if (pool.filtered) {
+          pool.setFilter("all");
+          pool.setKind("all");
+          navigation.setSearch("");
+          navigation.setImageTag(null);
+        }
+      }
+      else if (!commit) setDrag({ id, canvasX: x, canvasY: y });
+      return;
+    }
+    if (board) ({ x, y } = board.toBoard(asset, x, y));
+    const position = { canvasX: x, canvasY: y };
+    if (commit) persist(asset, position);
+    else {
+      const point = board ? board.place({ ...asset, ...position }) : position;
+      setDrag({ id, canvasX: point.canvasX, canvasY: point.canvasY });
+    }
+  }, [assets, board, persist, pool.open, pool.sort, pool.anchorIds, pool.filtered, pool.setFilter, pool.setKind, navigation.setSearch, navigation.setImageTag]);
 
   const handleSaveSrt = useCallback((asset: Asset, content: string, auto: boolean) =>
-    saveField(asset.id, "srtText", api.saveAssetSrt(asset.id, content, auto)), [saveField]);
+    persist(asset, { srtText: content }, false, auto), [persist]);
   const handleTogglePick = useCallback((asset: Asset) =>
-    saveField(asset.id, "picked", api.toggleAssetPick(asset.id, !asset.picked)), [saveField]);
+    persist(asset, { picked: !asset.picked }), [persist]);
   const handleToggleReference = useCallback((asset: Asset) =>
-    saveField(asset.id, "referenceRejected", api.setReferenceRejected(asset.id, !asset.referenceRejected)), [saveField]);
+    persist(asset, { referenceRejected: !asset.referenceRejected }), [persist]);
+  const handleSaveTags = useCallback((asset: Asset, tags: AssetTags) =>
+    persist(asset, { tags }), [persist]);
+
+  const step = (direction: "undo" | "redo") => {
+    const change = history.step(scope, assets, direction, pool.byId);
+    if (change) persist(change.asset, change.patch, true);
+  };
+  usePageHistory(showMediaTools && !drag && !writes ? {
+    canUndo: history.can(scope, assets, "undo", pool.byId),
+    canRedo: history.can(scope, assets, "redo", pool.byId),
+    undo: () => step("undo"), redo: () => step("redo"),
+  } : null);
 
   const handleImportFiles = useCallback(
     async (mode: "any" | "audio" | "visual" = "any") => {
@@ -150,8 +214,8 @@ export function useMedia(
             : `assets/characters/${nav.name}`;
       } else if (nav.kind === "location" || nav.kind === "prop") {
         targetRelDir = `assets/${nav.kind === "location" ? "locations" : "props"}/${nav.name}`;
-      } else if (nav.kind === "act" && activeEpisode) {
-        targetRelDir = actPath(activeEpisode, nav.act) + "generations";
+      } else if ((nav.kind === "pool" || nav.kind === "act") && activeEpisode) {
+        targetRelDir = poolFolder(activeEpisode);
       }
 
       try {
@@ -199,8 +263,18 @@ export function useMedia(
     [nav, activeEpisode, isCurrent, setErrorBanner]
   );
 
+  const edit = useCallback(async (id: string, patch: PoolPatch) => {
+    const asset = assets.find(a => a.id === id);
+    if (!asset) throw new Error("This generation is no longer available.");
+    await persist(asset, { pool: patch });
+  }, [assets, persist]);
+  const poolCards = useMemo<PoolCards | undefined>(() => pool.open ? {
+    sort: pool.sort, rows: pool.rows, assets: pool.assets, matching: pool.matching, active: pool.active, setVersion: pool.setVersion, edit,
+  } : undefined, [pool.open, pool.sort, pool.rows, pool.assets, pool.matching, pool.active, pool.setVersion, edit]);
+
   return {
-    canvasRef, scopedAssets, entryVisuals, entryVoices, character, board, boardVoices, setStackedHeight,
+    pool, poolCards, canvasRef, scopedAssets: cards, entryVisuals, entryVoices, character, board, boardVoices, setStackedHeight,
+    activeTag, tagOptions, handleSaveTags,
     handleImportFiles, handleMoveAsset, handleSaveSrt, handleTogglePick, handleToggleReference, handleArchiveToAct,
   };
 }

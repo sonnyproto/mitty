@@ -1,11 +1,46 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { frameAt, moveShot, newShot, sequence, timecode } from "../src/storyboard/sequence.ts";
+import { frameAt, moveShot, newShot, sceneNumbers, sequence, timecode } from "../src/storyboard/sequence.ts";
 import { guidePath, insertShot, layoutShots, zoomAt } from "../src/storyboard/geometry.ts";
 import { appendPoint, hitLine, imagePoint, inkLines, InkHistory } from "../src/storyboard/ink.ts";
 import { ProjectStoryboards, StoryboardSession } from "../src/workspace/storyboardSession.ts";
 
 const view = (revision, shots = []) => ({ revision, shots });
+
+test("blank scene headings continue the current scene, including a leading unnamed scene", () => {
+  assert.deepEqual(sceneNumbers([]), []);
+  const shots = [
+    { ...newShot(), title: "Ignored" }, { ...newShot(), scene: "  " },
+    { ...newShot(), scene: "  EXT.  PLATFORM  " }, newShot(),
+    { ...newShot(), scene: " ext. platform " }, { ...newShot(), scene: "" },
+  ];
+  const before = structuredClone(shots);
+  assert.deepEqual(sceneNumbers(shots), [
+    { scene: 1, shot: 1, heading: "" },
+    { scene: 1, shot: 2, heading: "" },
+    { scene: 2, shot: 1, heading: "EXT.  PLATFORM" },
+    { scene: 2, shot: 2, heading: "" },
+    { scene: 2, shot: 3, heading: "" },
+    { scene: 2, shot: 4, heading: "" },
+  ]);
+  assert.deepEqual(shots, before);
+});
+
+test("returning to a scene restarts numbering unless reordering joins its shots", () => {
+  const shots = ["A", "B", "A"].map(scene => ({ ...newShot(), scene }));
+  const before = structuredClone(shots);
+  assert.deepEqual(sceneNumbers(shots), [
+    { scene: 1, shot: 1, heading: "A" },
+    { scene: 2, shot: 1, heading: "B" },
+    { scene: 3, shot: 1, heading: "A" },
+  ]);
+  assert.deepEqual(sceneNumbers(moveShot(shots, 2, 1)), [
+    { scene: 1, shot: 1, heading: "A" },
+    { scene: 1, shot: 2, heading: "" },
+    { scene: 2, shot: 1, heading: "B" },
+  ]);
+  assert.deepEqual(shots, before);
+});
 
 test("reordering keeps stable IDs and derives continuous millisecond boundaries", () => {
   const first = newShot("acts/act-01/one.png");

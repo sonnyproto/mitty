@@ -123,15 +123,53 @@
   grid-template-columns: minmax(0, 1fr) 28px;
   column-gap: 4px;
 }
+/* A video with several shots shows them below its name. */
+.bin-shots-place { grid-column: 1 / -1; height: 1px; margin-top: -1px; }
+.bin-shots { grid-column: 1 / -1; min-width: 0; margin: 1px 0 8px 7px; }
+.bin-shots-head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--primary-container);
+  color: var(--primary);
+  font: 600 12px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bin-shots-head span { margin-left: 4px; }
+.bin-shots-head svg { flex: none; }
+.bin-shots-head:hover { background: color-mix(in srgb, var(--primary) 24%, white); }
+.bin-shots[data-open="true"] .bin-shots-head { padding-left: 6px; }
+.bin-shots ol { margin: 4px 0 0; padding: 0 0 0 5px; border-left: 2px solid var(--primary-container); list-style: none; }
+.bin-shots small { color: var(--on-surface-muted); font-size: 11px; }
+.bin-shots .cut-bin-item { height: 44px; border-radius: 10px; }
+.bin-shot-picture {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 20px;
+  border-radius: 3px;
+  background: #171920 no-repeat;
+  color: white;
+}
+.bin-shots .cut-bin-item .bin-shot-picture { width: 64px; height: 36px; border-radius: 5px; }
 .cut-sources button:focus-visible { outline: 2px solid var(--primary); }
 .cut-sources .cut-bin-item { padding-inline: 7px; }
 .cut-sources .cut-bin-item:disabled { color: var(--on-surface-muted); cursor: default; background: transparent; }
-.cut-sources .cut-bin-item.is-playing { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.cut-sources .cut-bin-item.is-open { background: var(--primary-container); color: var(--on-primary-container); }
 .cut-sources .cut-bin-item svg { flex-shrink: 0; }
 .bin-icon-audio { color: #146c2e; }
 .bin-icon-video { color: var(--primary); }
 .bin-star { color: var(--amber-ink); }
 .bin-plus { height: 28px; padding: 0; color: var(--primary); }
+.bin-clips { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--outline-subtle); }
+.bin-clips small { margin-left: auto; color: var(--on-surface-muted); font-size: 11px; }
 .bin-plus:hover { background: var(--primary); color: white; }
 .bin-message {
   grid-column: 1 / -1;

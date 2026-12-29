@@ -1,5 +1,5 @@
 import {
-  createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState,
   type PointerEvent, type ReactNode,
 } from "react";
 import { ArrowUpRight, Brush as Paintbrush, Check, Copy, Eraser, FileImage, LoaderCircle, MousePointer2,
@@ -8,7 +8,7 @@ import { api } from "../api";
 import { useEditing } from "../control";
 import type { EpisodeInfo, StoryboardFrame, StoryboardMark, StoryboardShot } from "../types";
 import type { StoryboardSession } from "../workspace/storyboardSession";
-import { appendPoint, DEFAULT_WIDTH, framePath, hitLine, imagePoint, INK_WIDTH, inkLines, InkHistory } from "./ink";
+import { appendPoint, DEFAULT_WIDTH, framePath, hitLine, imagePoint, INK_WIDTH, inkLines } from "./ink";
 
 export interface Brush {
   tool: "select" | "arrow" | "pen" | "erase";
@@ -20,17 +20,15 @@ const palette = [["Red", "#ff4138"], ["Cyan", "#05cdec"], ["Green", "#42d778"],
   ["Yellow", "#ffda28"], ["White", "#ffffff"]] as const;
 export const DEFAULT_BRUSH: Brush = { tool: "select", color: palette[0][1], width: DEFAULT_WIDTH };
 
-type Patch = (patch: Partial<StoryboardShot>) => void;
 type Notice = { path?: string; error?: string };
 const InkContext = createContext<{
   session: StoryboardSession;
-  history: InkHistory;
   report: (value: Notice) => void;
 } | null>(null);
 
 export function DrawingProvider({ session, children }: { session: StoryboardSession; children: ReactNode }) {
   const [notice, report] = useState<Notice | null>(null);
-  const context = useMemo(() => ({ history: new InkHistory(), session, report }), [session, session.loadId]);
+  const context = useMemo(() => ({ session, report }), [session]);
   return <InkContext.Provider value={context}>
     {children}
     {notice && <ReferenceNotice {...notice} close={() => report(null)} />}
@@ -82,7 +80,6 @@ interface ToolsProps {
   frame: StoryboardFrame;
   episode: EpisodeInfo;
   act: string;
-  onEdit: Patch;
 }
 
 const tools = [
@@ -92,29 +89,13 @@ const tools = [
   ["erase", Eraser, "Erase strokes"],
 ] as const;
 
-export function DrawingTools({ brush, onChange, shot, frame, episode, act, onEdit }: ToolsProps) {
+export function DrawingTools({ brush, onChange, shot, frame, episode, act }: ToolsProps) {
   const ink = useContext(InkContext);
   const [preparing, setPreparing] = useState(false);
   useEditing(preparing);
   const marked = shot?.marks?.some(mark => mark.frame === frame);
-  const undo = shot && ink?.history.can(shot, frame);
-  const redo = shot && ink?.history.can(shot, frame, true);
-  function step(forward = false) {
-    const marks = shot && ink?.history.apply(shot, frame, forward);
-    if (marks) onEdit({ marks });
-  }
-  useEffect(() => {
-    function key(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey) ||
-        e.key.toLowerCase() !== "z" || document.querySelector("dialog[open]")) return;
-      if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable], .xterm")) return;
-      if (e.shiftKey ? !redo : !undo) return;
-      e.preventDefault();
-      step(e.shiftKey);
-    }
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  });
+  const undo = shot && ink?.session.canDraw(shot, frame, "undo");
+  const redo = shot && ink?.session.canDraw(shot, frame, "redo");
   async function prepare() {
     if (!shot || !ink || preparing) return;
     setPreparing(true);
@@ -159,11 +140,11 @@ export function DrawingTools({ brush, onChange, shot, frame, episode, act, onEdi
     </label>
     <div className="motion-group">
       <button title="Undo drawing" aria-label="Undo drawing" disabled={!undo}
-        onClick={() => step()}><Undo2 size={15} /></button>
+        onClick={() => shot && ink?.session.draw(shot, frame, "undo")}><Undo2 size={15} /></button>
       <button title="Redo drawing" aria-label="Redo drawing" disabled={!redo}
-        onClick={() => step(true)}><Redo2 size={15} /></button>
+        onClick={() => shot && ink?.session.draw(shot, frame, "redo")}><Redo2 size={15} /></button>
       <button title={"Clear marks on " + frame + " frame"} aria-label="Clear frame marks" disabled={!marked}
-        onClick={() => { if (shot && ink) onEdit({ marks: ink.history.edit(shot, frame, []) }); }}>
+        onClick={() => shot && ink?.session.draw(shot, frame, [])}>
         <Trash2 size={15} />
       </button>
     </div>
@@ -191,7 +172,6 @@ interface LayerProps {
   frame: StoryboardFrame;
   aspect?: number;
   brush?: Brush;
-  onChange?: Patch;
 }
 
 interface Gesture {
@@ -200,7 +180,7 @@ interface Gesture {
   erased: Set<StoryboardMark>;
 }
 
-export function DrawingLayer({ shot, frame, brush, onChange, aspect }: LayerProps) {
+export function DrawingLayer({ shot, frame, brush, aspect }: LayerProps) {
   const ink = useContext(InkContext);
   const svg = useRef<SVGSVGElement>(null);
   const active = useRef<Gesture | null>(null);
@@ -208,7 +188,7 @@ export function DrawingLayer({ shot, frame, brush, onChange, aspect }: LayerProp
   const [measured, setMeasured] = useState(16 / 9);
   const height = INK_WIDTH / (aspect || measured);
   const marks = useMemo(() => shot.marks?.filter(m => m.frame === frame) ?? [], [shot.marks, frame]);
-  const drawing = !!brush && brush.tool !== "select" && !!onChange;
+  const drawing = !!brush && brush.tool !== "select" && !!ink;
   const erasing = brush?.tool === "erase";
   const eraserLines = useMemo(() =>
     erasing ? marks.map(mark => inkLines(mark, height)) : [], [marks, height, erasing]);
@@ -235,7 +215,7 @@ export function DrawingLayer({ shot, frame, brush, onChange, aspect }: LayerProp
   useLayoutEffect(() => {
     if (!draft) return;
     function escape(e: KeyboardEvent) {
-      if (e.key !== "Escape" && !((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z")) return;
+      if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
       cancel();
@@ -298,12 +278,12 @@ export function DrawingLayer({ shot, frame, brush, onChange, aspect }: LayerProp
       let count = g.mark.points.length;
       for (const item of shots) for (const m of item.marks ?? []) count += m.points.length;
       if (count > 250000) {
-        ink.report({ error: "This act has reached its drawing limit. Erase some marks before adding another." });
+        ink.report({ error: "This clip has reached its drawing limit. Erase some marks before adding another." });
         return;
       }
     }
     const next = g.mark ? [...marks, g.mark] : marks.filter(m => !g.erased.has(m));
-    onChange?.({ marks: ink ? ink.history.edit(shot, frame, next) : next });
+    ink?.session.draw(shot, frame, next);
   }
 
   if (!present) return null;
