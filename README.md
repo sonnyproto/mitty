@@ -36,6 +36,10 @@ Filmmaking takes that same devotion to craft. Sometimes it means moving a cut by
 
 Arrange frames on the **Storyboard** canvas, draw motion paths, and write camera directions beside each image. Set shot durations and play the sequence to check the pacing. Moving frames around the canvas leaves the playback order intact.
 
+[![Mitty’s storyboard canvas shows three linked night scenes in Meowtropolis. Red and cyan arrows trace movement across the frames, with camera and action notes beside each image.](docs/images/mitty-storyboard.png)](docs/images/mitty-storyboard.png)
+
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Storyboard with motion paths</sub></p>
+
 ### Compare takes
 
 Each clip has its own **Generation Pool**. Give each take a title, stack versions and mark favorites. Share character artwork, voices, and location references across episodes.
