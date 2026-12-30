@@ -6,6 +6,8 @@ use crate::{
 use serde_json::{json, Value};
 use std::path::Path;
 
+mod tree;
+
 struct Film {
     rt: Arc<ProjectRuntime>,
     _dir: tempfile::TempDir,

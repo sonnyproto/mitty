@@ -10,6 +10,7 @@ import type {
   AssetTags,
   BucketKind,
   ClipOutline,
+  ClipMove,
   CutHistoryDirection,
   CutNav,
   CutState,
@@ -121,6 +122,9 @@ export function projectApi(root: string) {
     },
     setClipArchived(episode: EpisodeInfo, name: string, archived: boolean): Promise<void> {
       return invokeProject("set_clip_archived", { episode, name, archived });
+    },
+    moveClip(episode: EpisodeInfo, move: ClipMove): Promise<{ group: string | null; structure: ProjectStructure }> {
+      return invokeProject("move_clip", { episode, ...move });
     },
     groupClips(projectRoot: string, episode: EpisodeInfo, names: string[]): Promise<{ clip: string; structure: ProjectStructure }> {
       return invokeProject("group_clips", { projectRoot, episode, names });

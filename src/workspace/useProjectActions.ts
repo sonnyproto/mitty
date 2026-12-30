@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { useProjectScope } from "./ProjectScope";
-import type { BucketKind, EpisodeInfo, TrashItem } from "../types";
+import type { BucketKind, ClipMove, EpisodeInfo, TrashItem } from "../types";
 import type { useCut, useDraft } from "./useEditors";
 import type { Navigation } from "./useNavigation";
 import type { Project } from "./useProject";
@@ -12,8 +12,8 @@ function cleanName(name: string) {
 
 export function useProjectActions(
   { projectRoot, assets, memory, ideas, storyboards, applySnapshot, setStructure, isCurrent }: Project,
-  { nav, activeEpisode, libraryRef, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
-  { cutWrites, orderWrites, handleReorder }: ReturnType<typeof useCut>,
+  { nav, activeEpisode, libraryRef, handleExpand, handleNavigate, flushDocuments, reflectRename, reconcile, switchEpisode: navigateEpisode }: Navigation,
+  { cutWrites, orderWrites, handleReorder, reloadCut }: ReturnType<typeof useCut>,
   { draftWrites, failedDraft, draftPath }: ReturnType<typeof useDraft>,
   setErrorBanner: (message: string | null) => void,
 ) {
@@ -89,9 +89,9 @@ export function useProjectActions(
         handleNavigate({ kind, name: clean });
       } else if (kind === "episode") {
         libraryRef.current?.search("", null);
-        handleNavigate({ kind: "act", episodeId: clean, act: "act-01" }, "draft");
+        handleNavigate({ kind: "act", episodeId: clean, act: "act-01" }, "storyboard");
       } else if (parent) {
-        handleNavigate({ kind: "act", episodeId: parent.id, act: clean }, "draft");
+        handleNavigate({ kind: "act", episodeId: parent.id, act: clean }, "storyboard");
       }
     } catch (err) {
       setErrorBanner(String(err));
@@ -110,6 +110,25 @@ export function useProjectActions(
       storyboards.refresh();
     } catch (err) {
       setErrorBanner(String(err));
+    }
+  }
+
+  async function handleMoveClip(move: ClipMove) {
+    if (!activeEpisode || !(await prepare("moving clips"))) return;
+    setErrorBanner(null);
+    try {
+      const { group, structure } = await saving(api.moveClip(activeEpisode, move));
+      if (!isCurrent()) return;
+      const episodeId = activeEpisode.id;
+      const destination = move.placement === "inside" ? move.target : move.targetParent;
+      flushSync(() => {
+        setStructure(structure);
+        if (group) handleNavigate({ kind: "cut", episodeId, scope: "act", act: group });
+        else if (destination) handleExpand(episodeId, destination, true);
+      });
+      if (!group) void reloadCut();
+    } catch (err) {
+      if (isCurrent()) setErrorBanner(String(err));
     }
   }
 
@@ -145,6 +164,6 @@ export function useProjectActions(
     }
   }
 
-  return { refreshing, refreshProject, handleGroupClips, handleUngroupClip,
+  return { refreshing, refreshProject, handleMoveClip, handleGroupClips, handleUngroupClip,
     prepare, handleCreateBucket, handleRenameBucket, handleReorder, switchEpisode };
 }

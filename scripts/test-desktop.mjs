@@ -145,7 +145,7 @@ try {
   assert.deepEqual(state().projects, [{ root: project, active: true, busy: false }]);
   const defaultTree = [{ id: "ep-01", expanded: true, acts: [{ name: "act-01", expanded: true }] }];
   assert.deepEqual(state().tree, defaultTree);
-  assert.equal(state().actTab, "draft");
+  assert.equal(state().actTab, "storyboard");
   const initialPage = state().nav;
   windowAction("collapse", "-e", "ep-01", "-a", "act-01");
   assert.equal(state().tree[0].acts[0].expanded, false);
@@ -220,6 +220,7 @@ try {
   assert.throws(() => edit("memory", "set", note, "--text", "stale", "--expect", first.revision), /revision conflict/);
   assert.throws(() => windowAction("go", "memory", "../secret.md"), /unknown memory note/);
   windowAction("go", "draft");
+  assert.equal(state().actTab, "draft");
   assert.equal(edit("draft", "get").content, "");
   edit("draft", "set", "--text", "车站 / Test");
   assert.equal(edit("draft", "get").content, "车站 / Test");
@@ -670,7 +671,7 @@ exec "${ffmpeg}" "$@"
   const switchProject = join(tmp, "Switch test");
   const heldTabs = terminal("list").tabs.map(t => t.id);
   windowAction("open", switchProject, "--create");
-  assert.equal(state().actTab, "draft");
+  assert.equal(state().actTab, "storyboard");
   windowAction("open", project);
   const restoredSource = await sourceAt(s => !s.playing && s.id === moved.id);
   assert.equal(restoredSource.transport.playhead, 0.5);

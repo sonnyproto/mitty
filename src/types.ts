@@ -170,8 +170,18 @@ export interface ClipRow {
   children: string[];
   topLevel: boolean;
   archived?: boolean;
+  hasStoryboard?: boolean;
+  reorderable?: boolean;
   firstVideoId?: string;
   problem?: string;
+}
+
+export interface ClipMove {
+  name: string;
+  parent: string | null;
+  target: string;
+  targetParent: string | null;
+  placement: "before" | "after" | "inside";
 }
 
 export interface ClipOutline {

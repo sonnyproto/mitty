@@ -55,7 +55,7 @@ mitty memory reveal "Research/Locations"
 
 ## Episode and clip descriptions
 
-The sidebar no longer lists episode or clip descriptions. Existing files remain available through `description` commands and `ui go description` opens the desktop editor. Use the episode description for the whole story and a clip description for a brief account of what happens. **Draft** holds the script. Keep shared worldbuilding, visual style and the overall story arc in **Memory**.
+The sidebar no longer lists episode or clip descriptions. Existing files remain available through `description` commands and `ui go description` opens the desktop editor. Use the episode description for the whole story and a clip description for a brief account of what happens. The sidebar also omits Draft. Use `ui go draft -e EP -c CLIP` to open a legacy script. Keep shared worldbuilding, visual style and the overall story arc in **Memory**.
 
 ```sh
 mitty description list
@@ -257,7 +257,7 @@ mitty cut export ../opening.mp4 -c "Opening"
 mitty clip ungroup "Opening"
 ```
 
-- `clip list` returns `clips` with each `name`, `durationSec`, the `children` it plays and any `problem` that blocks export. A clip in the sidebar’s **Archive** has `archived: true`. Treat a missing flag as false. The empty `acts/CLIP/.mitty-archived` file records sidebar visibility. Playback, ordering and export still include archived clips.
+- `clip list` returns `clips` with each `name`, `durationSec`, the `children` it plays and any `problem` that blocks export. A parent with storyboard shots has `hasStoryboard: true`. A continuous sequence of whole, linked children eligible for reordering has `reorderable: true`. A clip in the sidebar’s **Archive** has `archived: true`. Treat a missing flag as false. The empty `acts/CLIP/.mitty-archived` file records sidebar visibility. Playback, ordering and export still include archived clips.
 - `clip group` makes a clip that plays the named ones back to back in project order and returns its folder name in `clip`. Without `--as` it takes the next free number. Grouping never copies or moves the originals.
 - `clip insert NAME --into CLIP` plays one clip inside another. Add `--at SEC` to choose the start. The command fails if the clip would end up containing itself.
 - `clip ungroup NAME` replaces the group with its `children` wherever it was used. `removed` is true when the group only held a timeline, in which case its folder moves to `.mitty/trash/`. Otherwise it stays with an empty timeline.

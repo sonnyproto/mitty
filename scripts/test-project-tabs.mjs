@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { build } from "vite";
 import { checkIdeaTabs } from "./checkIdeaTabs.mjs";
 
@@ -128,7 +129,7 @@ function check(snapshot, root, count) {
 
 async function create(path, count) {
   assert.equal(ui("open", path, "--create").projectRoot, path);
-  return check(await waitFor("render draft", view, s => s.ready && s.active === path), path, count);
+  return check(await waitFor("render Storyboard", view, s => s.storyboard && s.active === path), path, count);
 }
 
 function processSample() {
@@ -153,13 +154,18 @@ async function sample(count) {
 
 async function checkFocus() {
   check(probe("select", 0), a, 2);
+  // Draft remains available to existing CLI workflows even without a sidebar link.
+  ui("go", "draft", "-e", "ep-01", "-c", "act-01");
+  await waitFor("open the draft editor explicitly", view, s => s.draft === "");
+  const otherDraft = () => existsSync(draft(b)) ? readFileSync(draft(b), "utf8") : null;
+  const untouched = otherDraft();
   const text = "First line for selection\n" + "Draft line\n".repeat(80);
   const { before, after } = probe("edit", 1, text);
   assert.equal(before.focus, "draft-editor");
   assert.ok(before.selection[3] > 0, "Need a scrollable draft");
   check(after, b, 2);
-  await waitFor("draft saved on switch", () => readFileSync(draft(a), "utf8"), saved => saved === text);
-  assert.equal(readFileSync(draft(b), "utf8"), "");
+  await waitFor("draft saved on switch", () => existsSync(draft(a)) && readFileSync(draft(a), "utf8"), saved => saved === text);
+  assert.equal(otherDraft(), untouched);
   const restored = check(probe("select", 0), a, 2);
   assert.equal(restored.focus, "draft-editor");
   assert.equal(restored.draft, text);
@@ -302,7 +308,8 @@ async function checkClipArchive() {
   await create(root, 1);
   cli("-p", root, "clip", "create", name);
   const before = await waitFor("expanded clip and archive target", tree,
-    s => s?.draft && s.main.includes(name) && s.expanded != null);
+    s => s?.storyboard && s.main.includes(name) && s.expanded != null);
+  assert.equal(before.draft, false, "Single-episode tree still offers Draft");
   assert.equal(before.description, false, "Single-episode tree still offers Description");
   assert.deepEqual(archived(), []);
   const order = list().map(clip => clip.name);
@@ -356,12 +363,99 @@ async function checkClipArchive() {
   console.log("PASS move an unassigned file, hide the empty list, and append to its clip from the pool");
 
   cli("-p", root, "episode", "create", "ep-02");
-  ui("go", "draft", "-e", "ep-01", "-c", "act-01");
-  const multi = await waitFor("expanded episode and clip", tree, s => s?.episode && s.draft && s.main.includes(name));
+  ui("go", "storyboard", "-e", "ep-01", "-c", "act-01");
+  const multi = await waitFor("expanded episode and clip", tree, s => s?.episode && s.storyboard && s.main.includes(name));
+  assert.equal(multi.draft, false, "Multi-episode tree still offers Draft");
   assert.equal(multi.description, false, "Episode or clip still offers Description");
   ui("close");
   check(view(), null, 0);
-  console.log("PASS sidebar archive by mouse, expand, reopen, drag back, and no episode or clip Description links");
+  console.log("PASS sidebar archive by mouse, expand, reopen, drag back, and no Draft or Description links");
+}
+
+async function checkClipNesting() {
+  const root = join(tmp, "Clip nesting");
+  const first = "act-01", second = "Second", third = "Third";
+  const pages = ["Storyboard", "Generation Pool", "Timeline"];
+  const outline = () => probe("outline");
+  const list = () => cli("-p", root, "clip", "list").clips;
+  const drop = (source, target, position) => probe("dropClip", source, { target, position });
+  const names = (rows, parent) => rows.filter(row => row.parent === parent).map(row => row.name);
+  await create(root, 1);
+  const [initial] = outline();
+  assert.equal(initial.name, first);
+  assert.deepEqual(initial.pages, pages);
+  assert.deepEqual(initial.current, ["Storyboard"]);
+  for (const name of [second, third]) cli("-p", root, "clip", "create", name);
+  await waitFor("three empty clips", outline, rows => isDeepStrictEqual(names(rows, null), [first, second, third]));
+
+  // Put real source and document data on a child before moving it twice.
+  const child = (...args) => cli("-p", root, ...args, "-c", third);
+  child("draft", "set", "--text", "Keep this script");
+  const board = child("storyboard", "set", "--text", JSON.stringify([{ id: "first", durationMs: 1700 }]),
+    "--expect", child("storyboard", "get").revision);
+  const [take] = child("import", join(tmp, "silent.mp4"));
+  cli("-p", root, "index");
+  drop(first, second, "inside");
+  const grouped = await waitFor("expanded parent on Timeline", outline,
+    rows => rows.some(row => !row.parent && row.current.includes("Timeline") && names(rows, row.name).length === 2));
+  const parent = grouped.find(row => row.current.includes("Timeline"));
+  assert.deepEqual(parent.pages, ["Timeline"]);
+  const group = parent.name;
+  await waitFor("edit new parent timeline", () => ui("state"), s => s.transport?.act === group && !s.busy);
+
+  // Compare the rendered hierarchy with the saved outline, including sibling order.
+  async function verify(top, children) {
+    await waitFor("sidebar order " + JSON.stringify({ top, children }), outline, rows =>
+      rows.length === top.length + children.length &&
+      isDeepStrictEqual(names(rows, null), top) && isDeepStrictEqual(names(rows, group), children));
+    const clips = list();
+    assert.deepEqual(clips.filter(clip => clip.topLevel).map(clip => clip.name), top);
+    const saved = clips.find(clip => clip.name === group);
+    assert.deepEqual(saved.children, children);
+    assert.equal(saved.durationSec, children.length * 3, "Each empty child should occupy three seconds");
+  }
+
+  await verify([group, third], [first, second]);
+  await waitFor("linked V1 blocks", () => probe("timelineChildren"), order => isDeepStrictEqual(order, [first, second]));
+  probe("sortChild", first, second);
+  await verify([group, third], [second, first]);
+  await waitFor("undo after child reorder", () => ui("state"), s => s.transport?.canUndo && !s.busy);
+  assert.equal(probe("undo"), true);
+  await verify([group, third], [first, second]);
+  console.log("PASS parent timeline drag updates the clip tree and undo restores both");
+  probe("expandClip", second);
+  const nested = await waitFor("expanded nested leaf", outline, rows => rows.some(row => row.name === second && row.pages.length));
+  assert.deepEqual(nested.find(row => row.name === second).pages, pages);
+  assert.deepEqual(nested.find(row => row.name === group).pages, ["Timeline"]);
+
+  drop(first, second, "after");
+  await verify([group, third], [second, first]);
+  drop(first, second, "before");
+  await verify([group, third], [first, second]);
+  drop(third, group, "inside");
+  await verify([group], [first, second, third]);
+  drop(first, group, "before");
+  await verify([first, group], [second, third]);
+  drop(third, group, "after");
+  await verify([first, group, third], [second]);
+
+  drop(third, group, "inside");
+  await verify([first, group], [second, third]);
+  probe("liftClip", third);
+  await verify([first, group, third], [second]);
+  assert.equal(child("draft", "get").content, "Keep this script");
+  assert.deepEqual(child("storyboard", "get").shots, board.shots);
+  assert.deepEqual(child("pool", "list").map(item => item.assetId), [take.id]);
+  assert.deepEqual(readFileSync(join(root, take.relPath)), readFileSync(join(tmp, "silent.mp4")));
+  console.log("PASS moving out preserves the child storyboard, pool file, media ID and legacy draft");
+  probe("clipMenu", group);
+  await waitFor("enable parent pages", () => probe("chooseClipAction", "Show Storyboard and Generation Pool"), Boolean);
+  await waitFor("parent exposes all pages", outline, rows =>
+    rows.some(row => row.name === group && isDeepStrictEqual(row.pages, pages)));
+  await verify([first, group, third], [second]);
+  ui("close");
+  check(view(), null, 0);
+  console.log("PASS Storyboard default, sidebar grouping, nested reorder, drop into and out of a parent, and parent pages");
 }
 
 async function run() {
@@ -396,6 +490,7 @@ async function run() {
   check(view(), null, 0);
   await checkStartupRestore();
   await checkClipArchive();
+  await checkClipNesting();
   ui("open", c);
   assert.deepEqual(probe("sidebar"), { projectRows: 0, switcher: false, search: true });
   cli("-p", c, "episode", "create", "ep-02");

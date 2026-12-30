@@ -1,14 +1,15 @@
 import { InlineNameField, folderNameError } from "./InlineNameField";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Archive, ArchiveRestore, GripVertical, ChevronRight, FileText, Folder, FolderOpen, Group, Images, PanelsTopLeft, Pencil, Plus, Scissors, Square,
-  SquareCheck, Ungroup,
+  Archive, ArchiveRestore, ArrowUpLeft, GripVertical, ChevronRight, Folder, FolderOpen, Group, Images, PanelsTopLeft, Pencil, Plus, Scissors, Square,
+  SquareCheck,
 } from "lucide-react";
 import { useEditing } from "../control";
+import { ClipMenu, type ClipMenuTarget } from "./ClipMenu";
 import { useClipDrag } from "./useClipDrag";
 import { seconds, type ClipTree } from "../clipOutline";
 import { folderKey, folderLabel, nextFolder, tabLabels, type StoryKind } from "../storyTree";
-import type { ActTab, EpisodeInfo, NavSection, ReorderActs, TrashHandler } from "../types";
+import type { ActTab, ClipMove, EpisodeInfo, NavSection, ReorderActs, TrashHandler } from "../types";
 import { TrashButton } from "./TrashButton";
 
 export interface EpisodeTreeProps {
@@ -22,6 +23,7 @@ export interface EpisodeTreeProps {
   actTab: ActTab;
   expanded: Set<string>;
   onReorder: ReorderActs;
+  onMoveClip: (move: ClipMove) => void;
   onTrash: TrashHandler;
   onGroup: (names: string[]) => void;
   onUngroup: (name: string) => void;
@@ -30,11 +32,6 @@ export interface EpisodeTreeProps {
   onCreateBucket: (kind: StoryKind, name: string, parent?: EpisodeInfo) => void;
   onRenameBucket: (kind: StoryKind, oldName: string, newName: string, parent?: EpisodeInfo) => void;
 }
-
-const pages = [
-  { tab: "draft", icon: FileText },
-  { tab: "storyboard", icon: PanelsTopLeft },
-] as const;
 
 interface EditFolder {
   parent?: EpisodeInfo;
@@ -69,14 +66,17 @@ export function StoryNameField({ edit, siblings, onSave, onCancel, modal = false
 
 export function EpisodeTree({
   episode: ep, episodes, clips, poolCounts, unassignedCount, onSetArchived, nav, actTab, expanded, onExpand, onReorder, onNavigate, onCreateBucket, onRenameBucket,
-  onGroup, onUngroup, onTrash,
+  onGroup, onUngroup, onMoveClip, onTrash,
 }: EpisodeTreeProps) {
   const [edit, setEdit] = useState<EditFolder | null>(null);
   // Null outside selection. Command or Shift-click starts one directly.
   const [picked, setPicked] = useState<string[] | null>(null);
   useEditing(edit !== null);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const dragClip = useClipDrag(ep, clips.visible, onReorder, onSetArchived);
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
+  const dragClip = useClipDrag(ep, clips, onReorder, onMoveClip, onSetArchived);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     root.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
@@ -111,6 +111,32 @@ export function EpisodeTree({
     return old?.includes(name) ? old.filter(item => item !== name) : [...old ?? [], name];
   });
 
+  const showPages = (name: string) => !clips.children(name).length || revealed.has(name) ||
+    !!clips.row(name)?.hasStoryboard || !!poolCounts.get(name) ||
+    ((nav.kind === "pool" || (nav.kind === "act" && actTab === "storyboard")) && nav.act === name);
+
+  function contextMenu(target: ClipMenuTarget) {
+    const { name } = target;
+    if (!ep.acts.includes(name)) return null;
+    const actions: [string, () => void][] = [
+      ["Open Timeline", () => onNavigate({ kind: "cut", scope: "act", episodeId: ep.id, act: name })],
+    ];
+    if (!showPages(name)) {
+      actions.push(["Show Storyboard and Generation Pool", () => {
+        setRevealed(old => new Set(old).add(name));
+        onExpand(ep.id, name, true);
+      }]);
+    }
+    if (top.includes(name)) {
+      if (top.length > 1) actions.push(["Group clips…", () => setPicked([name])]);
+      if (clips.children(name).length) actions.push(["Ungroup", () => onUngroup(name)]);
+      actions.push(["Move to Archive", () => onSetArchived(name, true)]);
+    } else if (clips.archived.includes(name)) {
+      actions.push(["Restore to Clips", () => onSetArchived(name, false)]);
+    }
+    return <ClipMenu target={target} actions={actions} close={closeMenu} />;
+  }
+
   const pool = (act?: string) => {
     const current = nav.kind === "pool" && nav.episodeId === ep.id && nav.act === act;
     return <button type="button" className={`sb-item tree-page${current ? " is-active" : ""}`}
@@ -137,29 +163,35 @@ export function EpisodeTree({
     const nested = !!act && !!outer.length;
     const archived = !!act && !nested && !!row?.archived;
     const selecting = !!act && !nested && !archived && !!picked;
-    const draggable = act && !nested && !picked && !edit ? dragClip(act, archived) : undefined;
+    const parentName = outer.at(-1) ?? null;
+    const draggable = act && !picked && !edit && !(nested && clips.archived.includes(outer[0]))
+      ? dragClip(act, parentName, archived) : undefined;
     const checked = selecting && picked!.includes(act);
-    const Icon = selecting ? checked ? SquareCheck : Square : inner.length ? Group : open ? FolderOpen : Folder;
+    const Icon = selecting ? checked ? SquareCheck : Square : open ? FolderOpen : Folder;
     const detail = row && [
       row.durationSec > 0 && seconds(row.durationSec),
       inner.length > 0 && `${inner.length} ${inner.length === 1 ? "clip" : "clips"} inside`,
       row.problem,
     ].filter(Boolean).join(" · ");
     return (
-      <div key={place} data-clip-name={!nested ? act : undefined} className={`tree-folder tree-${kind}`} role="group" aria-label={label}>
+      <div key={place} data-clip-name={act} data-parent={parentName ?? undefined} className={`tree-folder tree-${kind}`} role="group" aria-label={label}>
         {edit?.oldName === id && edit.place === place ? field(edit) : (
           <div className="sb-item-row" data-act-row={!nested && !archived ? act : undefined}>
             {act && draggable && <button type="button" className="act-grip"
               aria-label={archived ? "Restore " + label : "Reorder " + label}
-              title={archived ? "Restore to Clips" : "Drag to reorder or drop on Archive. Use ↑ and ↓ to reorder or → to archive."}
+              title={archived ? "Restore to Clips" : "Drag to an edge to reorder or to the middle to combine clips."}
               onPointerDown={draggable}
               onClick={archived ? () => onSetArchived(act, false) : undefined}
               onKeyDown={event => {
                 if (archived || event.repeat) return;
-                if (event.key === "ArrowRight") onSetArchived(act, true);
+                if (!nested && event.key === "ArrowRight") onSetArchived(act, true);
                 else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                  const target = top[top.indexOf(act) + (event.key === "ArrowUp" ? -1 : 1)];
-                  if (target) onReorder(ep, act, target);
+                  const siblings = parentName ? clips.children(parentName) : top;
+                  const up = event.key === "ArrowUp";
+                  const target = siblings[siblings.indexOf(act) + (up ? -1 : 1)];
+                  if (target && parentName) onMoveClip({ name: act, parent: parentName, target, targetParent: parentName,
+                    placement: up ? "before" : "after" });
+                  else if (target) onReorder(ep, act, target);
                 } else return;
                 event.preventDefault();
               }}>
@@ -178,6 +210,10 @@ export function EpisodeTree({
                   toggle(act!, event.shiftKey);
                 } else onExpand(ep.id, act, !open);
               }}
+              onContextMenu={act && !picked ? event => {
+                event.preventDefault();
+                setMenu({ name: act, anchor: event.currentTarget, x: event.clientX, y: event.clientY });
+              } : undefined}
               onDoubleClick={selecting ? undefined : rename}
               onKeyDown={event => {
                 if (selecting) return;
@@ -213,23 +249,17 @@ export function EpisodeTree({
     const editingCut = nav.kind === "cut" && nav.episodeId === ep.id && nav.act === act;
     // A hand-written loop cannot be opened forever.
     const inner = clips.children(act).filter(name => name !== act && !outer.includes(name));
+    const editingBoard = nav.kind === "act" && nav.episodeId === ep.id && nav.act === act && actTab === "storyboard";
     return <>
-      {pool(act)}
-      {pages.map(({ tab, icon: Icon }) => {
-        const current = nav.kind === "act" && nav.episodeId === ep.id && nav.act === act && actTab === tab;
-        return (
-          <button
-            key={tab}
-            type="button"
-            className={`sb-item tree-page${current ? " is-active" : ""}`}
-            aria-current={current ? "page" : undefined}
-            onClick={() => onNavigate({ kind: "act", episodeId: ep.id, act }, tab)}
-          >
-            <Icon className="sb-item-icon" size={14} aria-hidden />
-            <span className="sb-item-label">{tabLabels[tab]}</span>
-          </button>
-        );
-      })}
+      {showPages(act) && <>
+        <button type="button" className={`sb-item tree-page${editingBoard ? " is-active" : ""}`}
+          aria-current={editingBoard ? "page" : undefined}
+          onClick={() => onNavigate({ kind: "act", episodeId: ep.id, act }, "storyboard")}>
+          <PanelsTopLeft className="sb-item-icon" size={14} aria-hidden />
+          <span className="sb-item-label">{tabLabels.storyboard}</span>
+        </button>
+        {pool(act)}
+      </>}
       <button
         type="button"
         className={`sb-item tree-page${editingCut ? " is-active" : ""}`}
@@ -241,11 +271,6 @@ export function EpisodeTree({
         <span className="sb-item-label">Timeline</span>
       </button>
       {inner.map(name => clip(name, [...outer, act]))}
-      {!outer.length && inner.length > 0 && <button type="button" className="sb-item tree-page tree-ungroup"
-        title="Keep the clips inside and remove this group" onClick={() => onUngroup(act)}>
-        <Ungroup className="sb-item-icon" size={14} aria-hidden />
-        <span className="sb-item-label">Ungroup</span>
-      </button>}
     </>;
   });
 
@@ -266,12 +291,9 @@ export function EpisodeTree({
         </div> : edit?.parent && !edit.oldName ? field(edit) : <>
           <button type="button" className="sb-item tree-add-act tree-new-clip"
             title={single ? "New clip" : `New clip in ${folderLabel("episode", ep.id)}`} onClick={() => setEdit({ parent: ep })}>
-            <Plus size={14} aria-hidden /> New clip
+            <span className="new-clip-label"><Plus size={14} aria-hidden /> New clip</span>
+            <span className="clip-lift-label"><ArrowUpLeft size={14} aria-hidden /> Move to top level</span>
           </button>
-          {top.length > 1 && <button type="button" className="sb-item tree-add-act"
-            title="Choose clips to combine. Each one stays editable." onClick={() => setPicked([])}>
-            <Group size={14} aria-hidden /> Group clips
-          </button>}
         </>}
       </div>
       <div className="tree-archive">
@@ -310,6 +332,7 @@ export function EpisodeTree({
         event.stopPropagation();
         setPicked(null);
       }}>
+      {menu && contextMenu(menu)}
       {single ? <div className="tree-project">{contents()}</div> : folder(undefined, [], contents)}
     </div>
   );

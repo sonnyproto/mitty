@@ -183,7 +183,9 @@ export function workspaceCommands(
       if (cmd.act && !ep.acts.includes(cmd.act)) throw new Error("unknown clip");
       if (!("episodeId" in target)) setActiveEpisodeId(ep.id);
       if (cmd.act) setArchiveTargetAct(cmd.act);
-      handleNavigate(target, view === "draft" || view === "storyboard" || view === "selects" ? view : undefined, cmd.tab ?? "all");
+      const tab = view === "act" ? "generations"
+        : view === "draft" || view === "storyboard" || view === "selects" ? view : undefined;
+      handleNavigate(target, tab, cmd.tab ?? "all");
       return target;
     }
     if (cmd.type === "terminal") {

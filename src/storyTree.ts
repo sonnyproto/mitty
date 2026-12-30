@@ -1,4 +1,5 @@
 import type { ActSection, ActTab, Asset, DescriptionNav, EpisodeInfo, NavSection } from "./types";
+import type { ClipTree } from "./clipOutline";
 
 export type StoryKind = "episode" | "act";
 export const tabLabels: Record<ActTab, string> = {
@@ -70,15 +71,25 @@ export function sectionOrder(ep: EpisodeInfo, sections: readonly ActSection[]) {
   return shown.size ? ep.acts.filter(name => shown.has(name)) : ep.acts;
 }
 
-export function initialTab(assets: Asset[], ep: EpisodeInfo, act: string): ActTab {
+export function initialTab(assets: Asset[], ep: EpisodeInfo, act: string) {
   const prefix = actPath(ep, act);
-  let hasTakes = false;
-  for (const asset of assets) {
-    if (!asset.relPath.startsWith(prefix)) continue;
-    if (asset.picked) return "selects";
-    hasTakes = true;
+  return assets.some(asset => asset.relPath.startsWith(prefix)) ? "generations" : "storyboard";
+}
+
+export function clipStart(ep: EpisodeInfo, assets: Asset[], act: string) {
+  const tab = initialTab(assets, ep, act);
+  return { nav: { kind: tab === "generations" ? "pool" : "act", episodeId: ep.id, act }, tab } as const;
+}
+
+// The outline arrives after the project structure. Wait for it before choosing
+// a top-level clip, since the first folder may be archived or nested.
+export function visibleClipStart(ep: EpisodeInfo, assets: Asset[], tree: ClipTree) {
+  const act = tree.visible[0] ?? tree.top[0];
+  if (!act || !tree.row(act)) return;
+  if (tree.children(act).length) {
+    return { nav: { kind: "cut", scope: "act", episodeId: ep.id, act }, tab: undefined } as const;
   }
-  return hasTakes ? "generations" : "draft";
+  return clipStart(ep, assets, act);
 }
 
 type EpisodePage = Extract<NavSection, { episodeId: string }>;
@@ -90,10 +101,7 @@ export function episodeView(views: EpisodeViews, episode: EpisodeInfo, assets: A
   const last = views.get(episode.id);
   if (last && (!last.nav.act || episode.acts.includes(last.nav.act))) return last;
   const act = preferredAct && episode.acts.includes(preferredAct) ? preferredAct : episode.acts[0];
-  if (act) return {
-    nav: { kind: "act", episodeId: episode.id, act } as const,
-    tab: initialTab(assets, episode, act),
-  };
+  if (act) return clipStart(episode, assets, act);
   return { nav: { kind: "cut", episodeId: episode.id, scope: "episode" } as const, tab: undefined };
 }
 

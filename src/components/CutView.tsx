@@ -15,7 +15,7 @@ import {
   Ungroup,
   SquareSplitHorizontal,
 } from "lucide-react";
-import type { ActSection, Asset, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
+import type { ActSection, Asset, ClipMove, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
 import { isUnsorted } from "../library";
 import { clipSource, nestedClip, type ClipTree } from "../clipOutline";
 import { matchesPoolSearch, poolLabel, type PoolRow } from "../pool";
@@ -26,6 +26,7 @@ import { clipsInBox, laneFitter } from "../lanes";
 import type { Shot } from "../shots";
 import { folderLabel } from "../storyTree";
 import { ActOrder } from "./CutScope";
+import { dragNestedClip } from "./dragNestedClip";
 import { EpisodeLane } from "./EpisodeLane";
 import { formatTimecode } from "../api";
 import { useProjectActive, useProjectScope } from "../workspace/ProjectScope";
@@ -57,6 +58,7 @@ interface CutViewProps {
   target: CutNav;
   onOpenAct: (name: string) => void;
   onReorder: ReorderActs;
+  onMoveClip: (move: ClipMove) => void;
   assets: Asset[];
   poolRows: Map<string, PoolRow>;
   state: IndexedCut;
@@ -88,6 +90,7 @@ export function CutView({
   target,
   onOpenAct,
   onReorder,
+  onMoveClip,
   onEdit,
   historyPending,
   control,
@@ -608,6 +611,16 @@ export function CutView({
       return;
     }
     const scroller = scrollRef.current!;
+    if (mode === "move" && clip.track === "v1" && !rest.length && !e.altKey && target.act &&
+        nested.row(target.act)?.reorderable && nestedClip(clip.assetRelPath)) {
+      const children = savedCut.clips.filter(item => item.track === "v1").sort((a, b) => a.startSec - b.startSec);
+      if (children.length > 1 && children.includes(clip) && children.every(item => nestedClip(item.assetRelPath))) {
+        clipDrag.current = dragNestedClip(e, clip, target.act, children, scroller, scale,
+          () => { setIsPlaying(false); closeSource(); return scope.begin(); },
+          () => { setAlso([]); seekAtX(e.clientX); }, onMoveClip, () => { clipDrag.current = null; });
+        return;
+      }
+    }
     const startX = e.clientX + scroller.scrollLeft;
     const solo = e.altKey;
     const group = (id: string) => { const c = clips.byId.get(id)!; return solo ? [c] : clips.linked(c); };

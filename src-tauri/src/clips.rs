@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
 };
 
+mod tree;
+pub(crate) use tree::Placement;
+
 // Lives with the clip so renames and episode migrations carry its sidebar state.
 const ARCHIVE_MARKER: &str = ".mitty-archived";
 
@@ -40,6 +43,10 @@ pub(crate) struct ClipRow {
     pub name: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_storyboard: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reorderable: bool,
     pub duration_sec: f64,
     pub clip_count: usize,
     /// Clips played directly by this one, in timeline order.
@@ -86,6 +93,8 @@ impl ProjectRuntime {
                 name: name.clone(),
                 // A malformed marker must never hide a clip or block the outline.
                 archived: is_archived(&folder).unwrap_or(false),
+                has_storyboard: false,
+                reorderable: false,
                 duration_sec: 0.,
                 clip_count: 0,
                 children: Vec::new(),
@@ -102,6 +111,11 @@ impl ProjectRuntime {
                         .filter_map(|rel| nesting::child_name(&ep, rel))
                         .map(str::to_owned)
                         .collect();
+                    row.reorderable = tree::reorderable(&cut, &row.children);
+                    row.has_storyboard = !row.children.is_empty()
+                        && folder.join(crate::storyboard::FILE).is_file()
+                        && crate::storyboard::Storyboard::read(&self.root, &ep, name)
+                            .is_ok_and(|board| board.has_shots());
                     row.first_video_id = resolver.first_video(&rel);
                 }
                 Err(problem) if folder.is_dir() => row.problem = Some(problem),
@@ -113,8 +127,12 @@ impl ProjectRuntime {
         let top: HashSet<_> = nesting::top_level(&ep.acts, &children)
             .into_iter()
             .collect();
+        let parents = tree::parents(&children);
         for row in &mut clips {
             row.top_level = top.contains(&row.name);
+            row.reorderable = row.reorderable
+                && row.children.iter().all(|child| parents[child].len() == 1)
+                && tree::unique_path(&parents, &row.name).is_ok();
         }
         Ok(Outline {
             episode: ep.id,
@@ -250,14 +268,7 @@ impl ProjectRuntime {
             for child in &picked {
                 let rel = nesting::source(&ep, child);
                 let length = resolver.child(&rel)?.duration_sec();
-                let source = nesting::as_asset(&rel, length);
-                let append = Edit::Append {
-                    asset: source.id.clone(),
-                    at: None,
-                    in_sec: None,
-                    duration_sec: None,
-                };
-                edit::apply(&mut cut, &append, &[source])?;
+                tree::append(&mut cut, &rel, length)?;
             }
         }
         let mut next = order.clone();

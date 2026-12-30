@@ -88,6 +88,7 @@ pub fn run() {
             desktop::projects::order_acts,
             desktop::clips::clip_outline,
             desktop::clips::set_clip_archived,
+            desktop::clips::move_clip,
             desktop::clips::group_clips,
             desktop::clips::ungroup_clip,
             desktop::cuts::get_cut,

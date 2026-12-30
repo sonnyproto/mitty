@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ClipTree, clipSource, nestedClip } from "../src/clipOutline.ts";
+import { ClipTree, clipPlacement, orderTarget, clipSource, nestedClip } from "../src/clipOutline.ts";
 import { extraVoices, programClip } from "../src/cutPlayback.ts";
 import { folderLabel, nextFolder, sectionOrder } from "../src/storyTree.ts";
 
@@ -110,4 +110,21 @@ test("voices beyond A2 follow their own spans", () => {
   assert.deepEqual(extraVoices(program, 3).map(v => [v.track, v.clip?.id]), [["a3", "reply"]]);
   assert.equal(extraVoices(program, 1)[0].clip, null);
   assert.deepEqual(extraVoices(undefined, 1), []);
+});
+
+test("clip headers distinguish the two edges from the middle", () => {
+  assert.deepEqual([0, .2, .25, .5, .75, .8, 1].map(clipPlacement),
+    ["before", "before", "inside", "inside", "inside", "after", "after"]);
+});
+
+test("sidebar insertion uses the intended side in either direction and ignores adjacent no-ops", () => {
+  const names = ["a", "b", "c", "d"];
+  assert.equal(orderTarget(names, "a", "d", false), "c");
+  assert.equal(orderTarget(names, "a", "d", true), "d");
+  assert.equal(orderTarget(names, "d", "a", false), "a");
+  assert.equal(orderTarget(names, "d", "a", true), "b");
+  assert.equal(orderTarget(names, "a", "b", false), undefined);
+  assert.equal(orderTarget(names, "a", "a", false), undefined);
+  assert.equal(orderTarget(names, "b", "a", true), undefined);
+  assert.equal(orderTarget(names, "a", "gone", true), undefined);
 });

@@ -39,6 +39,7 @@ export function Sidebar({
   onMemoryRename,
   structure,
   clips, poolCounts, unassignedCount,
+  onMoveClip,
   onGroup,
   onUngroup,
   onSetArchived,
@@ -89,6 +90,7 @@ export function Sidebar({
             episode={activeEpisode}
             episodes={structure.episodes}
             clips={clips}
+            onMoveClip={onMoveClip}
             onGroup={onGroup}
             onUngroup={onUngroup}
             onSetArchived={onSetArchived}

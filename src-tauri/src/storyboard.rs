@@ -270,6 +270,10 @@ impl Storyboard {
         manifest::atomic_write(&self.path, &bytes)
     }
 
+    pub(crate) fn has_shots(&self) -> bool {
+        !self.document.shots.is_empty()
+    }
+
     pub(crate) fn images(&self) -> impl Iterator<Item = &str> {
         self.document
             .shots

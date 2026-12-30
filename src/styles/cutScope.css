@@ -36,7 +36,8 @@ button.act-grip.is-dragging { cursor: grabbing; color: var(--primary); }
 .tree-act .sb-item-row:has(.trash-button) .act-grip { right: 51px; }
 .tree-act .sb-item-row:has(.trash-button) .tree-toggle { padding-right: 72px; }
 [data-act-row] { position: relative; }
-[data-act-row][data-drop]::after {
+[data-act-row][data-drop]:not([data-drop="inside"])::after,
+.tree-act > .sb-item-row:is([data-drop="before"], [data-drop="after"])::after {
   content: "";
   z-index: 2;
   position: absolute;

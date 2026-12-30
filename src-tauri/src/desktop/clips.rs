@@ -1,7 +1,7 @@
 //! The clip outline and whole-clip grouping used by the sidebar.
 use super::AppState;
 use crate::{
-    clips::{Outline, Ungrouped},
+    clips::{Outline, Placement, Ungrouped},
     models::{EpisodeInfo, ProjectStructure},
 };
 use serde::Serialize;
@@ -10,6 +10,12 @@ use tauri::State;
 #[derive(Serialize)]
 pub(crate) struct Grouped {
     clip: String,
+    structure: ProjectStructure,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Moved {
+    group: Option<String>,
     structure: ProjectStructure,
 }
 
@@ -40,6 +46,33 @@ pub(crate) async fn set_clip_archived(
     state
         .project(&project_root)?
         .set_clip_archived(&episode, &name, archived)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn move_clip(
+    project_root: String,
+    episode: EpisodeInfo,
+    name: String,
+    parent: Option<String>,
+    target: String,
+    target_parent: Option<String>,
+    placement: Placement,
+    state: State<'_, AppState>,
+) -> Result<Moved, String> {
+    let rt = state.project(&project_root)?;
+    let group = rt.move_clip(
+        &episode,
+        &name,
+        parent.as_deref(),
+        &target,
+        target_parent.as_deref(),
+        placement,
+    )?;
+    Ok(Moved {
+        group,
+        structure: rt.structure()?,
+    })
 }
 
 #[tauri::command]

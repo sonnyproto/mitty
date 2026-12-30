@@ -85,7 +85,6 @@
 }
 
 .tree-project .tree-episode-page, .tree-project > .tree-active-clips > .tree-add-act, .tree-project > .tree-cut { padding-left: 11px; }
-.tree-ungroup { color: var(--on-surface-muted); }
 .tree-grouping { display: flex; gap: 6px; padding: 6px 4px; }
 .tree-grouping .tb-btn-ink { flex: 1; justify-content: center; }
 
@@ -142,6 +141,26 @@
 .tree-active-clips[data-drop="inside"] {
   background: var(--primary-container);
   color: var(--primary);
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.tree-act > .sb-item-row[data-drop="inside"] > .tree-toggle {
+  color: var(--primary);
+  background: var(--primary-container);
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.clip-menu.asset-file-menu { width: min(294px, 100vw - 12px); }
+.episode-tree .new-clip-label,
+.episode-tree[data-dragging="move"] .clip-lift-label { display: inline-flex; align-items: center; gap: 4px; }
+.episode-tree .clip-lift-label,
+.episode-tree[data-dragging="move"] .new-clip-label { display: none; }
+.episode-tree[data-dragging="move"] .tree-new-clip {
+  outline: 1px dashed var(--primary);
+  outline-offset: -1px;
+}
+.episode-tree .tree-new-clip[data-drop="inside"] {
+  background: var(--primary-container);
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }

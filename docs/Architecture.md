@@ -57,6 +57,8 @@ The [workspace history controls](../src/workspace/pageHistory.tsx) route buttons
 
 The [clip outline](../src/clipOutline.ts) partitions top-level clips between the main list and Archive. [Clip operations](../src-tauri/src/clips.rs) create or remove an empty `acts/CLIP/.mitty-archived` file under the edit lock. This changes only sidebar visibility. The full order, references, playback and export stay intact. Episode and clip descriptions remain accessible through the CLI and revisioned document editor even though the sidebar omits their links.
 
+[Tree moves](../src-tauri/src/clips/tree.rs) edit clip references and playback order under the project edit lock. The sidebar sends a source, target, their expected parents and an insertion position. Two leaves can become siblings in a new parent. Reordering whole children in a simple timeline uses the same command as the sidebar. Preserve linked pairs, reject cycles and ambiguous shared references, and never reassemble individually edited cuts from a list of names. Keep same-parent edits in cut history. A move that spans documents must not offer a partial undo.
+
 ## Clip Generation Pools
 
 Each clip has its own Generation Pool. Imports go to `acts/CLIP/generations/` under the episode. The card’s **+** action appends to the same clip. [Pool](../src-tauri/src/worker/pool.rs) assigns permanent source numbers across the episode using its UUID and a monotonic board counter. Board entries own titles, optional models, manual canvas positions and version membership. The active version is a view preference. A cut or storyboard references the exact file.

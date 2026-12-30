@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>AI native creative engine for AI filmmakers</strong><br>
-  Write scripts, storyboard scenes, compare takes, and cut clips into films in one project folder.
+  Storyboard scenes, compare takes, and cut clips into films in one project folder.
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-[![Mitty’s storyboard canvas shows three linked night scenes in Meowtropolis. Red and cyan arrows trace movement across the frames, with camera and action notes beside each image.](docs/images/mitty-storyboard.png)](docs/images/mitty-storyboard.png)
+[![Mitty shows the Opening clip from Age of Cats, with two project tabs, a Generation Pool, a subtitled cityscape and a multitrack timeline.](docs/images/mitty-opening-timeline.png)](docs/images/mitty-opening-timeline.png)
 
-<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Episode 01, Act 01 &nbsp;·&nbsp; Storyboard with motion paths</sub></p>
+<p align="center"><sub><i>Age of Cats</i> &nbsp;·&nbsp; Opening &nbsp;·&nbsp; Timeline with subtitles and two audio tracks</sub></p>
 
 ## Why Mitty?
 
@@ -74,7 +74,7 @@ pnpm tauri dev
 
 ## Group clips into a film
 
-Every shot, scene and finished film is a clip. Choose **Group clips** to play several as one, then drag the group as a single block, put it inside a longer clip or export it on its own. Double-click a block to edit the clip inside. The change shows up everywhere it plays.
+Every shot, scene and finished film is a clip. Drag one clip onto another in the sidebar to create a parent that plays both. Drag a child to the edge of its parent to move it back out. You can reorder whole clips on the parent timeline or export the sequence as a film. Double-click a block to edit the clip inside. The change shows up everywhere it plays.
 
 Keep character profiles beside their artwork and voices. Style captions on **S1** and export a clean MP4, an MP4 with subtitles or a separate SRT.
 

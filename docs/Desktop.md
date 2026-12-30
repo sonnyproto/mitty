@@ -2,13 +2,13 @@
 
 [Mitty overview and setup](../README.md) · [CLI guide](CLI.md) · [Keyboard shortcuts](#keyboard-shortcuts) · [Project folder layout](#project-folder-layout)
 
-To make a first cut, expand a clip in the sidebar and open its **Generation Pool**. Import a video and click **+** on the card to append it to that clip. Open the clip’s **Timeline** to play the edit. When you have several clips, [group them](#group-clips) into a longer one.
+To make a first cut, expand a clip in the sidebar and open its **Generation Pool**. Import a video and click **+** on the card to append it to that clip. Open the clip’s **Timeline** to play the edit. When you have several clips, [group them](#arrange-clips-in-the-tree) into a longer one.
 
 ## Start a project and plan the story
 
 On the **Projects** screen, choose **New Project**, enter a name and location, then click **Create**. To return to an existing film, choose **Open Folder** or select a recent project.
 
-A new project opens at **Clip 01 → Draft**. Use the **Clips**, **Characters**, **Locations** and **Ideas** tabs to switch sections. Mitty remembers your last selection in each section until you close the project.
+A new project opens at **Clip 01 → Storyboard**. Use the **Clips**, **Characters**, **Locations** and **Ideas** tabs to switch sections. Mitty remembers your last selection in each section until you close the project.
 
 ### Work with several projects
 
@@ -37,7 +37,7 @@ On a media canvas you can undo a card move, a pick, an image tag edit, a change 
 
 ### Work with clips
 
-Everything you make is a clip. A clip has its own Generation Pool, script, storyboard and timeline, and you can export it on its own. A clip can also contain other clips, so one short shot, a scene and the finished film all work the same way.
+Everything you make is a clip. Each clip has a Storyboard, a Generation Pool and a Timeline. You can export any clip on its own. A clip can also contain other clips, so one short shot, a scene and the finished film all work the same way.
 
 In **Clips**, the sidebar lists the project’s clips in order. Expand one to open its pages. **New clip** adds an empty clip at the end. Drag a clip’s name or handle to change the order. To rename a clip, click the pencil, double-click the name or press F2.
 
@@ -47,15 +47,20 @@ Drag a top-level clip’s name or handle onto **Archive** to hide it from the ma
 
 Archiving changes only the sidebar. The clip keeps its files and its place in the playback and export order.
 
-### Group clips
+### Arrange clips in the tree
 
-Click **Group clips** in the sidebar, tick two or more clips and click **Group**. You can also hold ⌘, Ctrl or Shift while clicking clip names. Mitty creates a clip that plays the chosen ones back to back in project order and lists them inside it.
+Drag a clip by its name or handle. Release when the highlight shows where you want it.
 
-- **A group plays its clips, it does not copy them.** Edit a clip inside a group and the group shows the change. If the clip gets longer or shorter, everything after it in the group moves along.
-- **Move a group as one piece.** Drag its handle in the sidebar, or put the group inside another clip and drag its block on that timeline.
-- **Empty clips hold a place.** An empty clip in a group shows as a three-second block until you add something to it.
-- **Use a clip more than once.** Any clip can play inside several others. A clip cannot contain itself, directly or through another clip.
-- **Ungroup** sits at the end of an expanded group. The clips inside return to the project list unchanged. Mitty removes the group’s folder to `.mitty/trash/` if it only held a timeline. A group with its own script, storyboard, description or media stays in the list with an empty timeline.
+- **A line above or below a clip** inserts the dragged clip at that level. Drop just above or below its parent to move a child out one level. Drop on **Move to top level** below the list to take it directly to the top level.
+- **A highlighted clip with no children** creates a new parent for the two clips. Siblings keep their playback order.
+- **A highlighted parent** adds the dragged clip at the end of its timeline. An empty child occupies three seconds until it has content.
+- **Escape** cancels the drag. To combine several top-level clips, right-click one and choose **Group clips…** or click their names with ⌘, Ctrl or Shift held. Then click **Group**.
+
+A parent plays its children by reference. Editing a child updates the parent and keeps the child's media and storyboard in place. A parent with no storyboard shots or pool files shows only **Timeline** above its children. Right-click its name and choose **Show Storyboard and Generation Pool** to start adding its own content.
+
+On a parent timeline made of consecutive whole clips, drag a **V1** block across another block’s midpoint to reorder the pair. Sound follows the picture. The sidebar reflects playback order. Undo restores the previous order. For repeated references, trims, fades, mixes or other individual edits, use the timeline to edit the blocks directly. A clip cannot contain itself.
+
+To release all children, right-click a top-level parent and choose **Ungroup**. Mitty moves the parent folder to `.mitty/trash/` if it only held a timeline. A parent with its own documents or media stays in the list. Moving a single child out of a parent keeps the parent. Changes spanning multiple timelines or both a timeline and the episode order cannot be undone in one step.
 
 To arrange clips on a timeline, see [Put clips inside a clip](#put-clips-inside-a-clip).
 
@@ -65,21 +70,22 @@ Episodes are optional. A project with one episode shows only clips. Once a proje
 
 From any tab, click the **project name** at the top of the sidebar to open **Switch episode**. Each row shows the episode name and clip count. A checkmark marks the active episode.
 
-- **Switch episodes.** Click a row. Mitty returns to the last page you visited in that episode while this project has been open. Expand a clip to browse its **Generation Pool**. A new episode opens on its first draft.
-- **Create an episode.** In the same dialog, choose **New episode**, enter a name and click **Create episode**. The new episode opens on **Clip 01 → Draft**.
+- **Switch episodes.** Click a row. Mitty returns to the last page you visited in that episode while this project has been open. Expand a clip to browse its **Generation Pool**. A new episode opens on its first storyboard.
+- **Create an episode.** In the same dialog, choose **New episode**, enter a name and click **Create episode**. The new episode opens on **Clip 01 → Storyboard**.
 
 Characters, locations and Memory remain shared across episodes.
 
-### Write notes, descriptions and scripts
+### Write notes and plan scenes
 
 | Where to write | What belongs there |
 | --- | --- |
 | **Memory** below the clips | Worldbuilding, visual style and story arcs shared across the film |
-| **Draft** inside a clip | The full script for that clip |
 | **Storyboard** inside a clip | Ordered shots with stills, timing and directing notes |
 | **Profile** inside a character or location | Details specific to that character or place |
 
 **Memory** starts empty. You can create notes and nested folders, import attachments or open the folder in your file manager. Markdown and text notes save automatically. Attachments stay out of the media bin.
+
+Existing `draft.md` files stay on disk. To edit one, run `mitty ui go draft -e ep-01 -c act-01`.
 
 Existing episode and clip descriptions stay on disk. The sidebar has no **Description** links. To open the editor from the CLI, run `mitty ui go description -e ep-01` for an episode or add `-c act-01` for a clip. Mitty creates each `description.md` on first edit and moves it with its episode or clip. If a description, profile or note changes on disk while you edit, compare the two versions before choosing which to keep.
 
@@ -87,7 +93,7 @@ Codex and Claude Code can read [project memory](CLI.md#project-memory) with `mit
 
 ### Plan shots in Storyboard
 
-Open **Storyboard** just below **Draft** in a clip. Start with **Choose frame** or use **Add shot** for a blank three-second panel. Write camera directions, action and dialogue beside the pictures. Click the duration or **Edit** to adjust seconds to millisecond precision and add sound directions or notes.
+Expand a clip and open **Storyboard**. Start with **Choose frame** or use **Add shot** for a blank three-second panel. Write camera directions, action and dialogue beside the pictures. Click the duration or **Edit** to adjust seconds to millisecond precision and add sound directions or notes.
 
 Each scene has one read-only heading above its first picture. The circled number beside each picture counts shots within that scene. For example, two consecutive shots of the platform share one heading and carry numbers ① and ②. The next scene starts at ①. The playback strip shows the same scene and shot numbers. Dragging a panel leaves the numbering in place. Changing playback order updates the numbers.
 
@@ -306,7 +312,7 @@ Manual adjustments take priority over later layout changes for the fields you ed
 
 ## Assemble and export
 
-Open the clip you want to export. Any clip works, from a single shot to a group that holds the whole film. To export everything, [group all your clips](#group-clips) first.
+Open the clip you want to export. Any clip works, from a single shot to a group that holds the whole film. To export everything, [group all your clips](#arrange-clips-in-the-tree) first.
 
 In a project with several episodes, or one with an older **Original** cut, choose the scope at the top.
 

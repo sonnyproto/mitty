@@ -21,7 +21,7 @@ import { useTerminalVisibility } from "./preferences";
 import { useClips } from "./useClips";
 import { useDraft, useCut } from "./useEditors";
 import { useMedia } from "./useMedia";
-import { INITIAL_CAMERA, LIBRARY_CAMERA, useNavigation } from "./useNavigation";
+import { INITIAL_CAMERA, LIBRARY_CAMERA, useEpisodeStart, useNavigation } from "./useNavigation";
 import type { Project, WorkspaceControl } from "./useProject";
 import { useProjectActions } from "./useProjectActions";
 import { workspaceCommands } from "./workspaceCommands";
@@ -42,6 +42,7 @@ export function Workspace({ project, control, onHome }: Props) {
   const ideas = useIdeas(project, navigation);
   const media = useMedia(project, navigation, setErrorBanner);
   const clips = useClips(project, navigation, setErrorBanner);
+  useEpisodeStart(navigation, clips.tree);
   const cut = useCut(project, navigation, setErrorBanner, clips.refresh);
   const draftEditor = useDraft(navigation, setErrorBanner);
   const actions = useProjectActions(project, navigation, cut, draftEditor, setErrorBanner);
@@ -86,6 +87,7 @@ export function Workspace({ project, control, onHome }: Props) {
         clips={clips.tree}
         poolCounts={media.pool.countsByClip}
         unassignedCount={media.pool.unassignedCount}
+        onMoveClip={actions.handleMoveClip}
         onGroup={names => void handleGroupClips(names)}
         onUngroup={name => void handleUngroupClip(name)}
         onSetArchived={clips.setArchived}
@@ -193,6 +195,7 @@ export function Workspace({ project, control, onHome }: Props) {
                 key={cutKey}
                 target={nav}
                 onReorder={handleReorder}
+                onMoveClip={actions.handleMoveClip}
                 onOpenAct={act => handleNavigate({ kind: "cut", episodeId: activeEpisode.id, scope: "act", act })}
                 control={transportRef}
                 onEdit={handleEdit}

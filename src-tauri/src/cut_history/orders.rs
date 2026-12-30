@@ -62,6 +62,15 @@ impl ProjectRuntime {
         change: OrderChange,
     ) -> Result<ProjectStructure, String> {
         let mut history = self.edit_lock()?;
+        self.order_acts_locked(&mut history, previous, change)
+    }
+
+    pub(crate) fn order_acts_locked(
+        &self,
+        history: &mut CutHistory,
+        previous: &EpisodeInfo,
+        change: OrderChange,
+    ) -> Result<ProjectStructure, String> {
         let ep = self.resolve_episode(Some(&previous.id), Some(previous.implicit_root))?;
         let path = sequence::order_path(&self.root, &ep)?;
         let head = Revision::read(&path)?;

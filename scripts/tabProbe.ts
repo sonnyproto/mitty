@@ -33,7 +33,7 @@ function view() {
     size: [innerWidth, innerHeight], overflow: list.scrollWidth > list.clientWidth,
     tabInView: !!tab && tab.left >= box.left - 1 && tab.right <= box.right + 1,
     plusInView: add.left >= box.right && add.right <= innerWidth && add.top >= 0 && add.bottom <= innerHeight,
-    ready: !!field, focus: document.activeElement?.className,
+    storyboard: !!current?.querySelector(".storyboard-page .storyboard"), focus: document.activeElement?.className,
     error: current?.querySelector(".error-banner")?.textContent ?? null,
     selection: field ? [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop] : null,
     draft: field?.value, terminalFocused: document.activeElement?.matches(".xterm-helper-textarea"),
@@ -55,24 +55,28 @@ function clipRows(tree: HTMLElement, archived: boolean) {
     .filter(button => !!button.closest(".tree-archive") === archived);
 }
 
-function dragClip(name: string, intoArchive: boolean) {
-  const tree = clipTree()!;
-  const source = clipRows(tree, !intoArchive).find(button => clipLabel(button) === name);
-  const target = tree.querySelector<HTMLButtonElement>(intoArchive ? ".tree-archive-toggle" : ".tree-new-clip");
-  if (!source || !target) throw new Error("Missing drag source or target for " + name);
+function clipButton(name: string) {
+  const selector = `.tree-act[data-clip-name="${CSS.escape(name)}"] > .sb-item-row > .tree-toggle`;
+  const button = clipTree()?.querySelector<HTMLButtonElement>(selector);
+  if (!button) throw new Error("Missing clip row for " + name);
+  return button;
+}
+
+function dragBetween(source: HTMLButtonElement, target: HTMLButtonElement, position: "before" | "inside" | "after") {
   source.scrollIntoView({ block: "nearest" });
   target.scrollIntoView({ block: "nearest" });
   // A captured mouse keeps dispatching to the original button over the drop target.
-  function pointer(type: string, rect: DOMRect) {
+  function pointer(type: string, rect: DOMRect, fraction: number) {
     if (!rect.width || !rect.height) throw new Error("Clip drag requires a visible row");
-    source!.dispatchEvent(new PointerEvent(type, {
+    source.dispatchEvent(new PointerEvent(type, {
       pointerId: 17, pointerType: "mouse", isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
-      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, bubbles: true, cancelable: true,
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height * fraction, bubbles: true, cancelable: true,
     }));
   }
-  pointer("pointerdown", source.getBoundingClientRect());
-  pointer("pointermove", target.getBoundingClientRect());
-  pointer("pointerup", target.getBoundingClientRect());
+  const fraction = { before: 0.125, inside: 0.5, after: 0.875 }[position];
+  pointer("pointerdown", source.getBoundingClientRect(), 0.5);
+  pointer("pointermove", target.getBoundingClientRect(), fraction);
+  pointer("pointerup", target.getBoundingClientRect(), fraction);
   return true;
 }
 
@@ -88,8 +92,20 @@ export async function tabProbe(query: string) {
         main: clipRows(tree, false).map(clipLabel), archived: clipRows(tree, true).map(clipLabel),
         expanded: tree.querySelector(".tree-archive-toggle")?.getAttribute("aria-expanded"),
         episode: !!tree.querySelector(".tree-episode"), draft: pages.includes("Draft"),
-        description: pages.includes("Description"),
+        storyboard: pages.includes("Storyboard"), description: pages.includes("Description"),
       };
+    }
+    case "outline": {
+      const rows = clipTree()!.querySelectorAll<HTMLElement>(".tree-active-clips .tree-act[data-clip-name]");
+      return Array.from(rows, row => {
+        const pages = Array.from(row.querySelectorAll<HTMLButtonElement>(":scope > .tree-children > .tree-page:not(.tree-ungroup)"));
+        return {
+          name: row.dataset.clipName,
+          parent: row.parentElement?.closest<HTMLElement>(".tree-act")?.dataset.clipName ?? null,
+          pages: pages.map(clipLabel),
+          current: pages.filter(page => page.getAttribute("aria-current") === "page").map(clipLabel),
+        };
+      });
     }
     case "pool": {
       const panel = visible()!;
@@ -114,7 +130,54 @@ export async function tabProbe(query: string) {
       button.click();
       return true;
     }
-    case "dragClip": return dragClip(arg, value);
+    case "dragClip": {
+      const tree = clipTree()!;
+      const source = clipRows(tree, !value).find(button => clipLabel(button) === arg);
+      const target = tree.querySelector<HTMLButtonElement>(value ? ".tree-archive-toggle" : ".tree-new-clip");
+      if (!source || !target) throw new Error("Missing archive drag source or target for " + arg);
+      return dragBetween(source, target, "inside");
+    }
+    case "timelineChildren": {
+      const items = visible()!.querySelectorAll<HTMLElement>('.tl-track[data-track="v1"] [data-nested]');
+      return [...items].sort((a,b) => a.offsetLeft - b.offsetLeft).map(node => node.dataset.nested);
+    }
+    case "sortChild": {
+      const item = (name: string) => visible()!.querySelector<HTMLElement>(
+        `.tl-track[data-track="v1"] [data-nested="${CSS.escape(name)}"]`)!;
+      const source = item(arg);
+      const target = item(value);
+      const dispatch = (type: string, element: HTMLElement, fraction: number) => {
+        const rect = element.getBoundingClientRect();
+        source.dispatchEvent(new PointerEvent(type, { pointerId: 19, pointerType: "mouse", isPrimary: true,
+          bubbles: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
+          clientX: rect.left + rect.width * fraction, clientY: rect.top + rect.height / 2 }));
+      };
+      dispatch("pointerdown", source, .4);
+      dispatch("pointermove", target, .8);
+      dispatch("pointerup", target, .8);
+      return true;
+    }
+    case "liftClip": return dragBetween(clipButton(arg), clipTree()!.querySelector<HTMLButtonElement>(".tree-new-clip")!, "inside");
+    case "dropClip": return dragBetween(clipButton(arg), clipButton(value.target), value.position);
+    case "expandClip": {
+      const button = clipButton(arg);
+      if (button.getAttribute("aria-expanded") !== "true") button.click();
+      return true;
+    }
+    case "clipMenu": {
+      const button = clipButton(arg);
+      button.scrollIntoView({ block: "nearest" });
+      const rect = button.getBoundingClientRect();
+      button.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, button: 2, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+      }));
+      return true;
+    }
+    case "chooseClipAction": {
+      const action = Array.from(visible()!.querySelectorAll("button")).find(b => b.textContent?.trim() === arg);
+      action?.click();
+      return !!action;
+    }
     case "toggleArchive": clipTree()!.querySelector<HTMLButtonElement>(".tree-archive-toggle")!.click(); return true;
     case "sidebar": {
       const sidebar = visible()!.querySelector(".sidebar")!;

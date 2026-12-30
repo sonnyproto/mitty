@@ -67,3 +67,17 @@ export class ClipTree {
 export function seconds(value: number) {
   return `${Number(value.toFixed(2))}s`;
 }
+
+// Top and bottom quarters are insertion targets. Use the full middle half
+// for nesting so a small pointer wobble doesn't switch operations.
+export function clipPlacement(fraction: number) {
+  return fraction < .25 ? "before" : fraction > .75 ? "after" : "inside";
+}
+
+// The order editor expects the item whose index the source will occupy.
+export function orderTarget(names: string[], name: string, target: string, after: boolean) {
+  const a = names.indexOf(name), b = names.indexOf(target);
+  if (a < 0 || b < 0 || a === b) return;
+  const to = b + Number(after) - Number(a < b);
+  return to !== a ? names[to] : undefined;
+}
