@@ -5,7 +5,7 @@ fn build_macos_player() {
     let object = output.join("MittyPlayer.o");
     let (arch, minimum) = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => ("arm64", "11.0"),
-        "x86_64" => ("x86_64", "10.13"),
+        "x86_64" => ("x86_64", "10.15"),
         other => panic!("unsupported macOS architecture: {other}"),
     };
     println!("cargo:rerun-if-changed=native/MittyPlayer.m");

@@ -629,6 +629,59 @@ fn subtitles_follow_sidecars_until_first_edit_and_again_on_undo() {
 }
 
 #[tokio::test]
+async fn subtitles_cli_guards_translation_revisions_and_undo_restores_automatic_tracks() {
+    let f = Fixture::new();
+    fs::write(
+        f.rt.root.join("take.srt"),
+        "1\n00:00:00,000 --> 00:00:01,000\noriginal",
+    )
+    .unwrap();
+    let before = project::revision(&f.read().cut);
+    let update = |value: &str, revision: &str| {
+        cli::Cli::try_parse_from([
+            "mitty",
+            "-c",
+            "act-01",
+            "cut",
+            "--expect",
+            revision,
+            "subtitle-language",
+            "zh",
+            value,
+        ])
+        .unwrap()
+    };
+    let zh = r#"{"cues":[{"id":"z","text":"字幕","startSec":0,"endSec":1}]}"#;
+    let reply = json!(cli::execute(&f.rt, &update(zh, &before), true)
+        .await
+        .unwrap());
+    assert_eq!(reply["cut"]["subtitles"]["inherit"], true);
+    assert_eq!(reply["cut"]["subtitles"]["cues"], json!([]));
+    assert_eq!(reply["subtitles"]["cues"][0]["text"], "original");
+    assert_eq!(
+        reply["subtitles"]["translations"]["zh"]["cues"][0]["text"],
+        "字幕"
+    );
+    let authored = f.text();
+    assert!(!authored.contains("original"));
+    assert!(cli::execute(&f.rt, &update("--remove", &before), true)
+        .await
+        .is_err());
+    assert_eq!(f.text(), authored);
+    let rev = reply["revision"].as_str().unwrap();
+    cli::execute(&f.rt, &update("--remove", rev), true)
+        .await
+        .unwrap();
+    assert!(f.read().cut.subtitles.is_none());
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), authored);
+    f.step(Undo).unwrap();
+    assert_eq!(f.text(), BEFORE);
+    f.step(Redo).unwrap();
+    assert_eq!(f.text(), authored);
+}
+
+#[tokio::test]
 async fn subtitles_cli_replaces_a_track_atomically_in_one_editable_scope() {
     let f = Fixture::new();
     let cli = |json: &str, scope: &str, name: &str| {

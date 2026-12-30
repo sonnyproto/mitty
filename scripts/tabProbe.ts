@@ -80,10 +80,52 @@ function dragBetween(source: HTMLButtonElement, target: HTMLButtonElement, posit
   return true;
 }
 
+function captionName(el: HTMLElement) {
+  const label = el.getAttribute("aria-label");
+  if (label) return label;
+  const copy = el.cloneNode(true) as HTMLElement;
+  copy.querySelector("small")?.remove();
+  return copy.textContent?.trim();
+}
+
 export async function tabProbe(query: string) {
   const [operation, arg, value] = JSON.parse(query.slice("tabtest:".length));
   switch (operation) {
     case "view": return view();
+    case "captions": {
+      const panel = visible()!;
+      const lines = [...panel.querySelectorAll<HTMLElement>(".cut-monitor-frame .subtitle-line")];
+      const lane = [...panel.querySelectorAll<HTMLElement>(".tl-clip-s1")];
+      const outputs = [...panel.querySelectorAll<HTMLInputElement>(".cc-popup input:checked")];
+      return {
+        lines: lines.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(el => el.textContent),
+        lane: lane.map(el => el.dataset.laneId),
+        outputs: outputs.map(captionName),
+        toast: panel.querySelector(".cut-toast")?.textContent,
+        error: panel.querySelector('.cc-manager [role="alert"]')?.textContent,
+      };
+    }
+    case "captionClick": {
+      const controls = visible()!.querySelectorAll<HTMLElement>(
+        ".cc-toggle, .export-scope, .cc-popup button, .cc-popup input, .cc-manager button"
+      );
+      const button = [...controls].find(el => !el.matches(":disabled") && captionName(el) === arg);
+      button?.click();
+      return !!button;
+    }
+    case "captionField": {
+      const labels = visible()!.querySelectorAll<HTMLLabelElement>(".cc-manager label");
+      const field = [...labels].find(label => label.firstChild?.textContent?.trim() === arg)?.control;
+      if (field instanceof HTMLSelectElement) {
+        field.value = value;
+        if (field.value !== value) throw new Error("No subtitle choice " + value);
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      } else if (field instanceof HTMLInputElement) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } else return false;
+      return true;
+    }
     case "clipTree": {
       const tree = clipTree();
       if (!tree) return null;

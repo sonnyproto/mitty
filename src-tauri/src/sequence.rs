@@ -204,26 +204,15 @@ pub(crate) fn assemble(
         // An audio tail, a leading gap, and the clip's source in-point have
         // distinct meanings. Only shift the timeline positions.
         let track = subtitles::effective(root, &act);
-        let cue_start = captions.cues.len();
-        for mut cue in track.cues {
-            // A shortened act may still own hidden cues. Never let one
-            // spill into the next act or change the episode duration.
-            if cue.start_sec >= duration {
-                continue;
-            }
-            cue.id.insert_str(0, &prefix);
-            cue.start_sec += start;
-            cue.end_sec = start + cue.end_sec.min(duration);
-            cue.style.get_or_insert_with(|| track.style.clone());
-            captions.cues.push(cue);
-        }
+        // Clip every language to this section, including previously hidden tails.
+        let cue_count = captions.project(&track, 0.0..duration, start, &prefix, None);
         sections.push(ActSection {
             act: name,
             index: sections.len(),
             start_sec: start,
             duration_sec: duration,
             clip_count: act.clips.len(),
-            cue_count: captions.cues.len() - cue_start,
+            cue_count,
             first_video_id: act
                 .clips
                 .iter()

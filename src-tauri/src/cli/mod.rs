@@ -154,7 +154,9 @@ fn run(mut cli: Cli, frame: &mut Vec<u8>) -> Result<Payload<'_>, String> {
         | Action::Draft(DocumentAction::Set(input))
         | Action::Ideas(IdeasAction::Set(input))
         | Action::Storyboard(StoryboardAction::Set(input))
-        | Action::Srt(SrtAction::Set { input, .. }) => input.resolve()?,
+        | Action::Srt(SrtAction::Align { input, .. } | SrtAction::Set { input, .. }) => {
+            input.resolve()?
+        }
         Action::Cut {
             command: CutAction::Export { output, .. },
             ..
@@ -248,7 +250,7 @@ impl Cli {
                 | Action::Draft(DocumentAction::Get)
                 | Action::Ideas(IdeasAction::Get | IdeasAction::Media)
                 | Action::Storyboard(StoryboardAction::Get | StoryboardAction::Prepare { .. })
-                | Action::Srt(SrtAction::Get { .. })
+                | Action::Srt(SrtAction::Get { .. } | SrtAction::Align { .. })
                 | Action::Cut {
                     command: CutAction::Show | CutAction::Export { .. },
                     ..
@@ -567,7 +569,8 @@ fn assets(rt: &Arc<ProjectRuntime>, cli: &Cli, s: &ProjectStructure, cmd: &Asset
 
 async fn subtitles(rt: &ProjectRuntime, cmd: &SrtAction) -> Output {
     let key = match cmd {
-        SrtAction::Get { asset }
+        SrtAction::Align { asset, .. }
+        | SrtAction::Get { asset }
         | SrtAction::Set { asset, .. }
         | SrtAction::Clear { asset, .. } => asset,
     };
@@ -578,6 +581,23 @@ async fn subtitles(rt: &ProjectRuntime, cmd: &SrtAction) -> Output {
     if path.is_symlink() {
         return Err("symbolic link in subtitle path".into());
     }
+    if let SrtAction::Align {
+        input,
+        language,
+        download_model,
+        ..
+    } = cmd
+    {
+        crate::ideas::require_production(&asset.rel_path)?;
+        let old = manifest::read_text(&path)?;
+        check_revision(&old, input.expect.as_deref())?;
+        let mut result =
+            crate::speech::align(&abs, input.value()?, language.as_deref(), *download_model)
+                .await?;
+        result["assetId"] = json!(asset.id);
+        result["revision"] = json!(revision(&old));
+        return Ok(result);
+    }
     let duration =
         if matches!(cmd, SrtAction::Set { auto: true, .. }) && asset.duration_ms.is_none() {
             media::probe_media(&abs).await?.duration_ms
@@ -587,6 +607,7 @@ async fn subtitles(rt: &ProjectRuntime, cmd: &SrtAction) -> Output {
     let _guard = rt.edit_lock()?;
     let old = manifest::read_text(&path)?;
     let content = match cmd {
+        SrtAction::Align { .. } => unreachable!(),
         SrtAction::Get { .. } => old,
         SrtAction::Set { input, auto, .. } => {
             check_revision(&old, input.expect.as_deref())?;
@@ -633,9 +654,17 @@ async fn cut(
         output,
         force,
         subtitles,
+        languages,
     } = cmd
     {
-        let path = rt.export_cut(&state, output, *force, *subtitles).await?;
+        let version = crate::media::SubtitleVersion {
+            languages: languages.clone(),
+            ..crate::media::SubtitleVersion::primary(*subtitles)
+        };
+        let path = rt
+            .export_versions(&state, output, *force, &[version])
+            .await?
+            .remove(0);
         return Ok(Payload::Json(
             json!({"path":path,"episode":ep.id,"scope":scope_name,"act":act_name,"revision":state.revision}),
         ));

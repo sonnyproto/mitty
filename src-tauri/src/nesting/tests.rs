@@ -234,7 +234,8 @@ fn blocks_follow_their_clip_and_the_rest_makes_room() {
             picture, partner, media("a2","song",3.,0.,20.)],
         "subtitles":{"cues":[
             {"id":"during","text":"a","startSec":4.,"endSec":5.},
-            {"id":"after","text":"b","startSec":11.,"endSec":12.}]}
+            {"id":"after","text":"b","startSec":11.,"endSec":12.}],
+            "translations":{"es":{"cues":[{"id":"after","text":"c","startSec":11.,"endSec":12.}]}}}
     });
     let clips = Clips::new(&[
         ("film", film),
@@ -260,6 +261,10 @@ fn blocks_follow_their_clip_and_the_rest_makes_room() {
     );
     let cues = &longer.subtitles.as_ref().unwrap().cues;
     assert_eq!((cues[0].start_sec, cues[1].start_sec), (4., 13.5));
+    assert_eq!(
+        longer.subtitles.as_ref().unwrap().translations["es"].cues[0].start_sec,
+        13.5
+    );
 
     clips.save("scene", json!({"clips":[media("v1","one",0.,0.,6.)]}));
     let (shorter, _) = clips.open("film");
@@ -352,6 +357,126 @@ fn captions_come_from_the_visible_clip_until_s1_is_authored() {
     );
     let (_, silent) = clips.open("film");
     assert!(silent.cut.subtitles.as_ref().unwrap().cues.is_empty());
+}
+
+#[test]
+fn nested_voice_only_groups_project_their_sidecar_once() {
+    let clips = Clips::new(&[
+        ("voice", json!({"clips":[media("a2","voice",0.,0.,2.)]})),
+        (
+            "audio",
+            json!({"clips":[block("a1","voice",2.,0.,2.,true)]}),
+        ),
+        (
+            "linked",
+            json!({"clips":[block("v1","voice",2.,0.,2.,true),block("a1","voice",2.,0.,2.,true)]}),
+        ),
+    ]);
+    std::fs::write(
+        clips.dir.path().join("voice.srt"),
+        "1\n00:00:00,000 --> 00:00:01,000\nvoice",
+    )
+    .unwrap();
+    for name in ["audio", "linked"] {
+        let (_, program) = clips.open(name);
+        let captions = program.cut.subtitles.as_ref().unwrap();
+        assert_eq!(captions.cues.len(), 1);
+        assert_eq!(captions.cues[0].start_sec, 2.);
+    }
+}
+
+#[test]
+fn captions_merge_mixed_primaries_by_language_across_nested_and_episode_cuts() {
+    let cue = |text: &str| json!({"id":"same","startSec":0.,"endSec":3.,"text":text});
+    let captioned = |language: &str, other: &str, id: &str, primary: &str, translation: &str| {
+        json!({"clips":[media("v1",id,0.,0.,2.)], "subtitles":{
+            "language":language,"cues":[cue(primary)],
+            "translations":{(other):{"style":{"fontSize":61.},"cues":[cue(translation)]}}
+        }})
+    };
+    let a = captioned("en", "zh", "one", "hello", "你好");
+    let b = captioned("zh", "en", "two", "世界", "world");
+    let check = |track: &SubtitleTrack, duration: f64| {
+        track.validate().unwrap();
+        assert_eq!(track.language(), "en");
+        let en = track.track("en").unwrap();
+        let zh = track.track("zh").unwrap();
+        assert_eq!(
+            en.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["hello", "world"]
+        );
+        assert_eq!(
+            zh.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["你好", "世界"]
+        );
+        assert_eq!(en.cues[1].style.as_ref().unwrap().font_size, 61.);
+        assert_eq!(zh.cues[0].style.as_ref().unwrap().font_size, 61.);
+        for t in [en, zh] {
+            assert_eq!(t.cues[0].end_sec, duration);
+            assert_eq!(t.cues[1].start_sec, duration);
+            assert_eq!(t.cues[1].end_sec, duration * 2.);
+        }
+    };
+    let clips = Clips::new(&[("a", a.clone()), ("b", b.clone())]);
+    let episode = Target::Episode.read(clips.dir.path(), &clips.ep).unwrap();
+    check(episode.subtitles.as_ref().unwrap(), 2.);
+    let mut outer =
+        json!({"clips":[block("v1","a",0.,0.5,1.,false),block("v1","b",1.,0.5,1.,false)]});
+    let clips = Clips::new(&[("a", a), ("b", b), ("film", outer.clone())]);
+    let (_, program) = clips.open("film");
+    check(program.cut.subtitles.as_ref().unwrap(), 1.);
+    outer["subtitles"] = json!({"inherit":true,"cues":[],"translations":{"zh":{"cues":[]}}});
+    clips.save("film", outer.clone());
+    let (_, program) = clips.open("film");
+    let track = program.cut.subtitles.as_ref().unwrap();
+    assert_eq!(track.cues.len(), 2);
+    assert!(track.track("zh").unwrap().cues.is_empty());
+    outer["subtitles"] = json!({"language":"en","cues":[]});
+    clips.save("film", outer);
+    let (_, program) = clips.open("film");
+    let track = program.cut.subtitles.as_ref().unwrap();
+    assert!(track.cues.is_empty());
+    assert_eq!(track.track("zh").unwrap().cues.len(), 2);
+}
+
+#[test]
+fn ungroup_preserves_authored_languages_and_keeps_source_sidecars_live() {
+    let clips = Clips::new(&[
+        (
+            "film",
+            json!({"clips":[block("v1","scene",1.,0.,2.,true),block("a1","scene",1.,0.,2.,true)]}),
+        ),
+        (
+            "scene",
+            json!({"clips":[media("v1","take",0.,0.,2.)],"subtitles":{
+                "inherit":true, "cues":[], "translations":{"zh":{"cues":[{"id":"x","startSec":0.,"endSec":1.,"text":"你好"}]}}
+            }}),
+        ),
+    ]);
+    let save = |text| {
+        std::fs::write(
+            clips.dir.path().join("take.srt"),
+            format!("1\n00:00:00,000 --> 00:00:01,000\n{text}"),
+        )
+        .unwrap()
+    };
+    save("early");
+    let (outer, program) = clips.open("film");
+    let inner = clips.open("scene").0;
+    let mut cut = (*outer).clone();
+    group::ungroup(
+        &mut cut,
+        "v1-scene",
+        &inner,
+        program.cut.subtitles.as_deref().unwrap().clone(),
+    )
+    .unwrap();
+    assert!(cut.subtitles.as_ref().unwrap().inherit);
+    save("late");
+    let captions = subtitles::effective(clips.dir.path(), &cut);
+    assert_eq!(captions.cues[0].text, "late");
+    assert_eq!(captions.translations["zh"].cues[0].text, "你好");
+    assert_eq!(captions.translations["zh"].cues[0].start_sec, 1.);
 }
 
 #[test]

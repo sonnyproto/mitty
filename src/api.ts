@@ -27,6 +27,8 @@ import type {
   StoryboardShot,
   StoryboardView,
   SubtitleCatalog,
+  SubtitlePreset,
+  SubtitleVersion,
   SubtitleExport,
   SubtitleHighlights,
   TrashItem,
@@ -45,6 +47,9 @@ export const homeApi = {
   },
   openProject(path: string): Promise<ProjectSnapshot> {
     return invoke<ProjectSnapshot>("open_project", { path });
+  },
+  prepareWhisper(download: boolean): Promise<string | null> {
+    return invoke("prepare_whisper", { download });
   },
   subtitleCatalog(): Promise<SubtitleCatalog> {
     return invoke("subtitle_catalog");
@@ -165,6 +170,16 @@ export function projectApi(root: string) {
     },
     subtitleHighlights(text: string): Promise<SubtitleHighlights> {
       return invoke("subtitle_highlights", { text });
+    },
+    subtitlePresets(): Promise<{ revision: string; presets: SubtitlePreset[] }> {
+      return invokeProject("subtitle_presets");
+    },
+    saveSubtitlePresets(presets: SubtitlePreset[], expect: string): Promise<{ revision: string; presets: SubtitlePreset[] }> {
+      return invokeProject("save_subtitle_presets", { presets, expect });
+    },
+    exportSubtitleVersions(episodeId: string, implicitRoot: boolean, outputPath: string,
+      { scope, act }: CutTarget, versions: SubtitleVersion[]): Promise<string[]> {
+      return invokeProject("export_subtitle_versions", { episodeId, implicitRoot, outputPath, scope, act: act ?? null, versions });
     },
     exportCut(
       episodeId: string,

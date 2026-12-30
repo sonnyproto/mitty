@@ -213,6 +213,48 @@ fn connected_edit_undo_and_external_history_reset_refresh_one_snapshot() {
 }
 
 #[test]
+fn voice_sidecars_stay_live_behind_translation_edits_and_watcher_updates() {
+    let f = Fixture::new();
+    let mut cut = CutTimeline::default();
+    let mut audio = clip(0, "a2", 1.);
+    audio.asset_rel_path = "voice.wav".into();
+    audio.link_id = None;
+    cut.clips.push(audio);
+    let file = f.rt.root.join("voice.srt");
+    let save =
+        |text| fs::write(&file, format!("1\n00:00:00,000 --> 00:00:01,000\n{text}")).unwrap();
+    save("one");
+    let edit: Edit =
+        serde_json::from_value(json!({"op":"subtitleLanguage","language":"es","subtitles":{
+            "cues":[{"id":"x","startSec":1.,"endSec":2.,"text":"uno"}]
+        }}))
+        .unwrap();
+    edit::apply(&mut cut, &edit, &[]).unwrap();
+    let first = f.reply(Target::Original, state(cut.clone()), &Value::Null);
+    assert_eq!(first["cut"]["subtitles"]["inherit"], true);
+    assert_eq!(first["subtitles"]["cues"][0]["text"], "one");
+    assert_eq!(
+        first["subtitles"]["translations"]["es"]["cues"][0]["text"],
+        "uno"
+    );
+    save("two");
+    assert!(f.rt.desktop_cut.sidecar_changed(Path::new("voice.srt")));
+    let updated = f.reply(Target::Original, state(cut.clone()), &first);
+    assert_eq!(updated["revision"], first["revision"]);
+    assert_eq!(updated["cues"][0][2][0]["text"], "two");
+    cut.clips[0].in_sec = 0.25;
+    let trimmed = f.reply(Target::Original, state(cut.clone()), &updated);
+    assert_eq!(trimmed["cues"][0][2][0]["endSec"], 1.75);
+    let cache = f.rt.desktop_cut.0.lock().unwrap();
+    let view = &cache.as_ref().unwrap().view;
+    assert_eq!(view.subtitles.translations["es"].cues[0].text, "uno");
+    assert_eq!(
+        view.subtitles,
+        DesktopCutState::new(&f.rt, state(cut)).subtitles
+    );
+}
+
+#[test]
 fn source_changes_do_not_require_an_authored_revision_and_misses_are_full() {
     let f = Fixture::new();
     let mut cut = CutTimeline::default();

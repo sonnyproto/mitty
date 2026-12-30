@@ -54,7 +54,7 @@ Export any clip as a 1080p MP4 at 24 fps, rendered locally. Burn subtitles into 
 
 ## Quick start
 
-Install [Tauri 2’s system dependencies](https://v2.tauri.app/start/prerequisites/) for your platform, stable Rust, Node.js, and pnpm. Make sure both `ffmpeg` and `ffprobe` are on your `PATH`.
+Install [Tauri 2’s system dependencies](https://v2.tauri.app/start/prerequisites/) for your platform, stable Rust, Node.js, pnpm, CMake and a C++ compiler with libclang for the built-in Whisper engine. Make sure both `ffmpeg` and `ffprobe` are on your `PATH`.
 
 ```sh
 git clone https://github.com/sonnyproto/mitty.git

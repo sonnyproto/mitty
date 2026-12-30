@@ -200,7 +200,11 @@ Use a silent test cut with two distinct video sources, a continuous split, a gap
 
 ### Repeated subtitle sources
 
-When several shots use one video, the [subtitle reader](../src-tauri/src/subtitles.rs) builds one interval index for its sidecar during the projection. Each visible V1 interval queries the source cues it overlaps. A long cue can start before that interval and continue through it. Keep each valid cue's original ordinal in its ID and use file order to break ties after clipping. The next projection reads the current sidecar again.
+When several shots use one video, the [subtitle reader](../src-tauri/src/subtitles.rs) builds one interval index for its sidecar during the projection. Each visible V1 or independent A2 interval queries the source cues it overlaps. A long cue can start before that interval and continue through it. Keep each valid cue's original ordinal in its ID and use file order to break ties after clipping. The next projection reads the current sidecar again.
+
+The [language rules](../src-tauri/src/subtitles/languages.rs) resolve each code independently. A cut with only a label or translated cues uses `inherit` so the original keeps following source intervals. A parent projects each child window by language. `subtitle-presets.json` stores only named, ordered language keys at the project root. The monitor samples the selected indices locally. A [batch export](../src-tauri/src/media/versions.rs) resolves all requested languages once, stages results in the destination directory and publishes after the last render.
+
+The [speech timing command](../src-tauri/src/speech.rs) runs local Whisper on one original take at a time. It matches recognized text monotonically to approved phrases, trims long quiet boundaries and returns a proposal. A separate revision-checked SRT save changes the source. The model is released after recognition. No playback or export path invokes the recognizer.
 
 ### Waveform memory
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +17,7 @@ assert.ok(existsSync("dist/index.html"), "Run pnpm build first to allow a normal
 // The CLI Unix socket under the sandbox HOME must fit macOS's 104-byte sun_path.
 const tmp = realpathSync(mkdtempSync("/private/tmp/mt-"));
 const outDir = join(tmp, "test-dist");
+const subtitleExports = join(tmp, "Subtitle exports");
 const profile = randomBytes(6).toString("hex");
 const env = { ...process.env };
 delete env.MITTY_PROJECT;
@@ -59,6 +60,16 @@ async function buildProbe() {
     plugins: [{
       name: "mitty-test-tab-probe", enforce: "pre",
       transform(source, id) {
+        // Replace only the native file dialogs in this disposable build. The
+        // actual export picker, project API, Tauri command and file writer run.
+        if (id === resolve("src/components/CutView.tsx")) {
+          const dialogs = 'import { open, save } from "@tauri-apps/plugin-dialog";';
+          assert.ok(source.includes(dialogs), "Update the isolated export dialog override");
+          return source.replace(dialogs, `
+            const open = async () => ${JSON.stringify(subtitleExports)};
+            const save = async () => { throw new Error("Expected a batch export"); };
+          `);
+        }
         if (id !== resolve("src/App.tsx")) return;
         const point = "useDesktopControl(cmd => {";
         assert.equal(source.split(point).length, 2, "Desktop control entry point changed");
@@ -458,6 +469,92 @@ async function checkClipNesting() {
   console.log("PASS Storyboard default, sidebar grouping, nested reorder, drop into and out of a parent, and parent pages");
 }
 
+async function checkProjectSubtitles() {
+  const root = join(tmp, "Multilingual");
+  await create(root, 1);
+  const edit = (...args) => cli("-p", root, ...args);
+  const captions = () => probe("captions");
+  const click = name => waitFor("click " + name, () => probe("captionClick", name), Boolean);
+  const field = (name, value) => waitFor("set " + name, () => probe("captionField", name, value), Boolean);
+  const zh = "下站见", en = "See you there";
+  const cue = (id, text) => ({ id, text, startSec: 0, endSec: 0.9 });
+  const first = "act-01", other = "Next";
+  edit("clip", "create", other);
+  const [source] = edit("import", join(tmp, "silent.mp4"), "-e", "ep-01");
+  edit("index");
+  for (const clip of [first, other]) {
+    edit("cut", "append", source.id, "-c", clip);
+    edit("cut", "subtitles", JSON.stringify({ language: "zh", cues: [cue("zh1", zh)] }), "-c", clip);
+    edit("cut", "subtitle-language", "en", JSON.stringify({ cues: [cue("en1", en)] }), "-c", clip);
+  }
+  async function openClip(clip) {
+    ui("go", "cut", "-c", clip);
+    await waitFor("caption timeline " + clip, () => ui("state"), s => s.transport?.act === clip && !s.busy);
+    ui("seek", "0.4");
+  }
+  await openClip(first);
+  const time = ui("state").transport.playhead;
+  async function verify(lines, lane) {
+    await waitFor("monitor and S1 " + JSON.stringify({ lines, lane }), captions,
+      s => isDeepStrictEqual(s.lines, lines) && isDeepStrictEqual(s.lane, [lane]));
+    assert.equal(ui("state").transport.playhead, time, "Changing subtitles must preserve the playhead");
+  }
+  async function choose(name) {
+    await click("Subtitles");
+    await click(name);
+  }
+  await verify([zh], "zh1");
+  await choose("Off");
+  await verify([], "zh1");
+  await choose("English");
+  await verify([en], "zh1");
+  await choose("Manage subtitles…");
+  await field("Edit on the timeline", "en");
+  await click("Presets");
+  await click("New preset");
+  await field("Preset name", "Bilingual");
+  await field("Top language", "en");
+  await field("Bottom language", "zh");
+  await click("Swap languages");
+  await click("Create preset");
+  const file = join(root, "subtitle-presets.json");
+  const saved = await waitFor("saved subtitle preset", () => existsSync(file) && JSON.parse(readFileSync(file, "utf8")),
+    entries => entries?.[0]?.name === "Bilingual");
+  assert.deepEqual(saved[0].languages, ["zh", "en"]);
+  await click("Close subtitles");
+  await choose("Chinese");
+  await verify([zh], "en1");
+  await choose("Bilingual");
+  await verify([zh, en], "en1");
+  await openClip(other);
+  await choose("Bilingual");
+  await verify([zh, en], "zh1");
+  console.log("PASS project subtitle preset, line order, independent S1 selection, playback position and clip switch");
+
+  mkdirSync(subtitleExports);
+  const files = () => readdirSync(subtitleExports).filter(name => name.endsWith(".srt"));
+  async function exportPair(total) {
+    await click("Export");
+    const picker = await waitFor("default to active preview", captions, s => s.outputs.length > 0);
+    assert.deepEqual(picker.outputs, ["Burn into MP4 · Bilingual"]);
+    await click("Burn into MP4 · Bilingual");
+    await click("Export SRT · English");
+    await click("Export SRT · Bilingual");
+    await click("Export 2 files…");
+    await waitFor("batch Tauri SRT export", captions, s => files().length === total && s.toast?.includes("Exported 2 files"));
+  }
+  await exportPair(2);
+  const contents = () => files().map(name => readFileSync(join(subtitleExports, name), "utf8").replaceAll("\r", ""));
+  assert.ok(contents().some(text => text.includes(en) && !text.includes(zh)));
+  assert.ok(contents().some(text => text.includes(zh + "\n" + en)));
+  const originals = files().map(name => [name, statSync(join(subtitleExports, name)).ino]);
+  await exportPair(4);
+  for (const [name, inode] of originals) assert.equal(statSync(join(subtitleExports, name)).ino, inode);
+  ui("close");
+  check(view(), null, 0);
+  console.log("PASS preview defaults, single and combined SRT files, repeated batch keeps existing outputs");
+}
+
 async function run() {
   await buildProbe();
   mkdirSync(runtime.HOME);
@@ -491,6 +588,7 @@ async function run() {
   await checkStartupRestore();
   await checkClipArchive();
   await checkClipNesting();
+  await checkProjectSubtitles();
   ui("open", c);
   assert.deepEqual(probe("sidebar"), { projectRows: 0, switcher: false, search: true });
   cli("-p", c, "episode", "create", "ep-02");

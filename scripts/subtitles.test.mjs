@@ -56,3 +56,37 @@ test("sample Rust UTF-16 ranges at word boundaries without trimming or splitting
   assert.equal(activeHighlight(line, 0.4, ranges, 1e-9), undefined);
   assert.equal(activeHighlight(line, 0.2, [], 1e-9), undefined);
 });
+
+import { separateTracks, captionSampler, projectSubtitleEdit } from "../src/subtitleTracks.ts";
+import { TimelineIndex } from "../src/timelineWindow.ts";
+
+test("CC follows language order and draft identity without rebuilding the overlay on ticks", () => {
+  const ja = { style: { preset: "japanese" }, cues: [{ ...cue, text: "こんにちは", endSec: 4 }] };
+  const input = { ...track, language: "en", translations: { ja } };
+  const { original, tracks } = separateTracks(input);
+  assert.equal(original, "en");
+  assert.equal(tracks.en.translations, undefined);
+  const lane = new TimelineIndex(track.cues);
+  const both = captionSampler(tracks, ["en","ja"], "en", lane);
+  assert.equal(both(2, null).text, cue.text + "\nこんにちは");
+  assert.deepEqual(both(2, null).cues.map(c => c.id), ["ja:one","en:one"]);
+  assert.equal(both(2.01, null), both(3, null));
+  assert.equal(both(2, null).cues[0].style, ja.style);
+  assert.equal(both(2, { ...cue, text: "Draft" }).text, "Draft\nこんにちは");
+  assert.equal(both(4, null).text, cue.text);
+  assert.equal(captionSampler(tracks, null, "en", lane)(2, null).text, null);
+  assert.equal(captionSampler(tracks, ["ja","en"], "en", lane)(2, null).text, "こんにちは\n" + cue.text);
+  assert.equal(input.cues[0], cue);
+});
+
+test("S1 optimistic edits preserve other languages and legacy tracks stay unlabelled", () => {
+  assert.equal(separateTracks(track).original, "und");
+  const labelled = projectSubtitleEdit(track,{ op: "subtitlePrimaryLanguage",language:"en" });
+  const added = projectSubtitleEdit(labelled,{ op: "subtitleLanguage",language:"ja",subtitles:track });
+  const updated = projectSubtitleEdit(added,{ op:"subtitles",subtitles:{ ...track,cues:[] } });
+  assert.equal(updated.translations.ja,track);
+  assert.equal(updated.language,"en");
+  assert.deepEqual(updated.cues,[]);
+  assert.equal(projectSubtitleEdit(updated,{ op:"subtitleLanguage",language:"ja",subtitles:null }).translations.ja,undefined);
+  assert.equal(added.translations.ja,track);
+});

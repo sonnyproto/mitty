@@ -24,7 +24,7 @@ pub(crate) struct CutReply {
     scope: &'static str,
     act: Option<String>,
     state: SharedCutState,
-    sidecars: Option<subtitles::SubtitleTrack>,
+    projected: Option<std::sync::Arc<subtitles::SubtitleTrack>>,
 }
 
 impl CutReply {
@@ -35,28 +35,22 @@ impl CutReply {
         act: Option<String>,
         state: SharedCutState,
     ) -> Self {
-        // Authored S1 (including an empty track) already lives in the snapshot.
-        // Read sidecars afresh: they can change without changing its revision.
-        let sidecars = state
-            .cut
-            .subtitles
-            .is_none()
-            .then(|| match &state.program {
-                Some(program) => program
-                    .cut
-                    .subtitles
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_default(),
-                None => subtitles::effective(root, &state.cut),
-            })
-            .filter(|track| !track.cues.is_empty());
+        // Authored data stays inside cut. The top-level field also includes
+        // automatic tracks from sidecars or individual nested languages.
+        let projected = if let Some(program) = &state.program {
+            program.cut.subtitles.clone()
+        } else if state.cut.subtitles.as_ref().is_none_or(|s| s.inherit) {
+            Some(subtitles::effective_with_playback(root, &state.cut, None))
+        } else {
+            None
+        }
+        .filter(|track| state.cut.subtitles.is_some() || track.has_cues());
         Self {
             episode: episode.to_owned(),
             scope,
             act,
             state,
-            sidecars,
+            projected,
         }
     }
 
@@ -74,7 +68,7 @@ impl Serialize for CutReply {
         data.serialize_entry("act", &self.act)?;
         data.serialize_entry("revision", &self.state.revision)?;
         data.serialize_entry("cut", cut)?;
-        if let Some(track) = cut.subtitles.as_deref().or(self.sidecars.as_ref()) {
+        if let Some(track) = self.projected.as_deref().or(cut.subtitles.as_deref()) {
             data.serialize_entry("subtitles", track)?;
         }
         data.end()

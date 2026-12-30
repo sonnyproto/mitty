@@ -246,12 +246,17 @@ A split changes only the timeline. The video file stays whole, and you can drag 
 
 ### Edit and style subtitles
 
-**S1** starts with the subtitles from the visible parts of your video takes. The first subtitle edit saves an independent track for this timeline. Subsequent picture trims and source SRT edits leave its timing intact. Editing S1 leaves the source files alone. Undoing that first edit restores the connection to the sources.
+Click **CC** beside **Export** to choose a language, a named preset or **Off**. This changes the monitor immediately and keeps the playhead and the editing language in place.
+
+- Under **Manage subtitles → Language tracks**, label the original track with its language code, such as `en`. Older captions start as **Original**. Choose the language to edit on **S1**. Each has its own text, timing and style.
+- Ask your agent to prepare subtitles with the video or voice, using the approved words. For [local timing](CLI.md#align-approved-dialogue), select **Check Whisper model**. If needed, choose **Download Whisper Base (148 MB)** once. Audio stays on the computer. The engine loads a model only for timing work.
+- Under **Presets**, name a single language or choose a top and bottom language. Try Chinese above English, then English above Japanese. Swap their order without duplicating the cues. Changes to English appear in both versions. The project shares presets across clips. A missing language disables its combination.
+- **S1** starts with same-name SRT files for visible V1 takes and independent A2 voices. A linked A1 track contributes no duplicate. Editing a language saves its own track at cut times. Adding a translation or labelling the original preserves automatic timing for the original. Undoing the first text or style edit restores the source connection. Nested clips and episode cuts combine languages by code.
 
 1. Click an S1 caption to open it. Use the arrows in the panel to step between captions. Click **+** beside **S1** to add one at the playhead.
 2. Edit the text and use Enter for a line break. Click away or press ⌘Enter or Ctrl+Enter to save. Drag the caption to move it, drag an edge to trim it or enter **Start** and **End** in seconds. Click the trash button to remove a caption.
 3. Choose **Cinematic**, **Retro Yellow**, **Anime** or **TikTok**. The monitor previews the font, size, weight, spacing, position, colors, outline, shadow and opacity. Use **Backdrop** for a translucent black box behind the text. **Fade** softens each end. **Word highlight** divides the available time evenly across words or characters in an unspaced CJK phrase.
-4. Choose **Apply to all** to copy the selected style across this cut and use it for new captions. Otherwise changes affect only the selected caption.
+4. Choose **Apply to all** to copy the selected style across the editing language and use it for new captions. Otherwise changes affect only the selected caption.
 
 In **Episode cut**, choose **Show tracks** to review the assembled S1 track. Select a caption and choose **Edit in clip** to make changes. Subtitles never extend the running time.
 
@@ -337,7 +342,9 @@ Open **Episode cut** to undo or redo changes to clip order, including moves made
 
 ### Export the selected cut
 
-Click **Export**, choose a format and select an output path. Both video options render a 1080p MP4 at 24 fps from the original files. The two subtitle options become available when there are captions within the cut.
+Click **Export**. The current preview is checked initially. With **CC** off, the default is a clean video. Check any combination of **Clean MP4**, **Burn in** and **SRT** outputs for up to 32 files. A language needs at least one caption inside the cut. Both video options render 1080p MP4 at 24 fps from the original files.
+
+For one file, choose its name. For several, choose a folder. Mitty takes one cut snapshot and renders the outputs in sequence, using unique filenames to keep existing files intact. Bilingual SRT preserves the selected line order as either language changes.
 
 | Format | Output |
 | --- | --- |

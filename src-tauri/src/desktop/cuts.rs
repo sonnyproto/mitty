@@ -192,6 +192,20 @@ pub(crate) async fn edit_cut(
         .reply(&rt, &ep, target, state, base.as_deref())
 }
 
+fn export_snapshot(
+    rt: &crate::worker::ProjectRuntime,
+    episode_id: &str,
+    implicit_root: bool,
+    scope: Option<sequence::Scope>,
+    act: Option<&str>,
+) -> Result<crate::cut_history::SharedCutState, String> {
+    let mut history = rt.edit_lock()?;
+    let ep = rt.resolve_episode(Some(episode_id), Some(implicit_root))?;
+    rt.check_episode(episode_id, implicit_root)?;
+    let target = sequence::Target::new(&ep, scope, act)?;
+    history.read_target(&rt.root, &ep, &target)
+}
+
 #[tauri::command]
 pub(crate) async fn export_cut(
     project_root: String,
@@ -204,17 +218,33 @@ pub(crate) async fn export_cut(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let rt = state.project(&project_root)?;
-    rt.check_episode(&episode_id, implicit_root)?;
-    let cut = {
-        let mut history = rt.edit_lock()?;
-        let ep = rt.resolve_episode(Some(&episode_id), Some(implicit_root))?;
-        let target = sequence::Target::new(&ep, scope, act.as_deref())?;
-        history.read_target(&rt.root, &ep, &target)?
-    };
+    let cut = export_snapshot(&rt, &episode_id, implicit_root, scope, act.as_deref())?;
     let out = PathBuf::from(&output_path);
     let mode = subtitles.unwrap_or_default();
     rt.export_cut(&cut, &out, true, mode).await?;
     Ok(output_path)
+}
+
+#[tauri::command]
+pub(crate) async fn export_subtitle_versions(
+    project_root: String,
+    episode_id: String,
+    scope: Option<sequence::Scope>,
+    act: Option<String>,
+    implicit_root: bool,
+    output_path: String,
+    versions: Vec<media::SubtitleVersion>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let rt = state.project(&project_root)?;
+    let cut = export_snapshot(&rt, &episode_id, implicit_root, scope, act.as_deref())?;
+    let paths = rt
+        .export_versions(&cut, &PathBuf::from(output_path), true, &versions)
+        .await?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
 }
 
 #[cfg(test)]

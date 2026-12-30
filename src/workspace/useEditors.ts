@@ -1,3 +1,4 @@
+import { projectSubtitleEdit } from "../subtitleTracks";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useProjectScope } from "./ProjectScope";
 import { type Edit } from "../control";
@@ -109,9 +110,9 @@ export function useCut({ projectRoot, memory, isCurrent, setStructure }: Project
     const request = ++cutRead.current;
     // S1 writes replace the entire track. The next input can arrive before
     // the previous save finishes, so base each update on the latest gesture.
-    if (typeof edit !== "string" && edit.op === "subtitles") {
+    if (typeof edit !== "string" && (edit.op === "subtitles" || edit.op === "subtitleLanguage" || edit.op === "subtitlePrimaryLanguage")) {
       setTimeline(current => current?.projection === projection ?
-        { projection, state: { ...current.state, subtitles: edit.subtitles } } : current);
+        { projection, state: { ...current.state, subtitles: projectSubtitleEdit(current.state.subtitles, edit) } } : current);
     }
     // Preserve input order even when Undo follows pointer-up before the save returns.
     pendingEdit.current = projection;

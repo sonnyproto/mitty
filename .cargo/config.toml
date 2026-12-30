@@ -1,0 +1,3 @@
+[env]
+# Distributable Whisper builds must also run on earlier CPUs of the target architecture.
+GGML_NATIVE = "OFF"

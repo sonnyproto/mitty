@@ -444,6 +444,18 @@ pub enum DescriptionAction {
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize)]
 pub enum SrtAction {
+    /// Preview local Whisper timings for approved dialogue (one line per cue). Never writes subtitles.
+    Align {
+        asset: String,
+        #[command(flatten)]
+        input: TextInput,
+        /// Spoken language, e.g. en, zh, ja. By default Whisper detects it.
+        #[arg(long)]
+        language: Option<String>,
+        /// Download verified multilingual Whisper Base (148 MB) if no local model is available.
+        #[arg(long)]
+        download_model: bool,
+    },
     Get {
         asset: String,
     },
@@ -472,6 +484,10 @@ pub enum CutAction {
         #[arg(long, value_enum, default_value_t)]
         #[serde(default)]
         subtitles: crate::media::SubtitleExport,
+        /// Caption languages from top to bottom, e.g. zh-hans,en. Defaults to the primary track.
+        #[arg(long, value_delimiter = ',')]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        languages: Vec<String>,
         #[arg(long)]
         force: bool,
     },

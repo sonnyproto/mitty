@@ -1,26 +1,26 @@
 @container monitor (max-width: 740px) {
   .cut-transport .tb-btn { padding: 0 9px; }
 }
-@container monitor (max-width: 550px) {
+@container monitor (max-width: 590px) {
   .cut-transport .tb-btn span { display: none; }
   .cut-transport .tb-btn { width: 30px; height: 30px; justify-content: center; padding: 0; }
   .cut-transport { gap: 4px; }
   .cut-transport .timecode { font-size: 10px; margin: 0; }
 }
-@container monitor (max-width: 462px) {
+@container monitor (max-width: 498px) {
   .cut-transport .timecode { display: none; }
   .cut-transport { justify-content: center; }
 }
 /* Show the export destination in the button as long as it fits. */
-@container monitor (min-width: 318px) and (max-width: 550px) {
+@container monitor (min-width: 354px) and (max-width: 590px) {
   .cut-transport .export-scope { width: auto; padding-inline: 9px; }
   .cut-transport .export-scope span { display: inline; }
 }
-@container monitor (min-width: 210px) and (max-width: 317px) {
+@container monitor (min-width: 246px) and (max-width: 353px) {
   .is-assembled .cut-transport .export-scope { width: auto; padding-inline: 8px; }
   .is-assembled .cut-transport .export-scope span { display: inline; }
 }
-@container monitor (min-width: 350px) and (max-width: 462px) {
+@container monitor (min-width: 386px) and (max-width: 498px) {
   .is-assembled .cut-transport .timecode { display: inline; }
   .is-assembled .cut-transport { justify-content: space-between; }
 }

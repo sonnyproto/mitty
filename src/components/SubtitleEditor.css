@@ -212,39 +212,3 @@
 @container cut (max-width: 357px) {
   .subtitle-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-
-.cut-export { position: relative; }
-.cut-export .export-scope span svg { margin: 0 -2px -2px 4px; }
-.cut-export-options {
-  z-index: 12;
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  width: 214px;
-  padding: 5px;
-  background: var(--surface-lowest);
-  border-radius: 14px;
-  box-shadow: 0 8px 24px #1520352b;
-  border: 1px solid var(--outline-subtle);
-}
-.cut-export-options button {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  text-align: left;
-  width: 100%;
-  padding: 9px;
-  border: 0;
-  border-radius: 9px;
-  background: none;
-  color: var(--on-surface);
-  font: 550 12.5px var(--font-sans);
-  cursor: pointer;
-}
-.cut-export-options button:hover:enabled { background: var(--surface-container); }
-.cut-export-options button:disabled { opacity: 0.45; cursor: default; }
-.cut-export-options svg { color: var(--primary); }
-.cut-export-options small { display: block; margin-top: 2px; color: var(--on-surface-variant); font: 11px var(--font-sans); }
-@container monitor (max-width: 320px) {
-  .cut-export .export-scope span svg { display: none; }
-}

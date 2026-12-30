@@ -42,6 +42,9 @@ notify-debouncer-mini = "0.5"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "fs", "macros", "io-util"] }
 walkdir = "2"
 blake3 = "1"
+whisper-rs = "0.16"
+sha2 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 http = "1"
 portable-pty = "0.9"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }

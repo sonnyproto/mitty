@@ -30,7 +30,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": ["fonts/OFL.txt"],
+    "macOS": { "minimumSystemVersion": "10.15" },
+    "resources": ["fonts/OFL.txt", "Whisper-LICENSE.txt"],
     "icon": [
       "icons/icon.png",
       "icons/icon.icns",

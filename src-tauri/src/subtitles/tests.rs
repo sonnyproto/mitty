@@ -7,6 +7,8 @@ use crate::{
 use serde_json::json;
 use std::fs;
 
+mod languages;
+
 #[test]
 fn desktop_catalog_uses_the_yaml_default_and_all_presets_validate() {
     let catalog = subtitle_catalog();

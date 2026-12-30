@@ -22,6 +22,7 @@ mod native_playback;
 mod nesting;
 mod pty;
 mod sequence;
+mod speech;
 mod storyboard;
 mod subtitles;
 mod trash;
@@ -103,6 +104,10 @@ pub fn run() {
             bridge::control_ready,
             bridge::control_reply,
             desktop::cuts::export_cut,
+            desktop::cuts::export_subtitle_versions,
+            desktop::captions::prepare_whisper,
+            desktop::captions::subtitle_presets,
+            desktop::captions::save_subtitle_presets,
             subtitles::subtitle_catalog,
             subtitles::subtitle_highlights,
             desktop::assets::layer_image,

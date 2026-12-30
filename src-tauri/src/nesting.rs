@@ -8,7 +8,7 @@ use crate::{
         PlaybackPlan, TimelineClip,
     },
     project,
-    subtitles::{self, SubtitleCue, SubtitleTrack},
+    subtitles::{self, SubtitleTrack},
 };
 use mitty_timeline::{
     playback::{combined_envelope, Gain},
@@ -204,17 +204,19 @@ fn ripple(cut: &mut CutTimeline, block: usize, from: f64, delta: f64) {
         let clip = &mut cut.clips[i];
         clip.start_sec = rounded(clip.start_sec + shift);
     }
-    if cut
-        .subtitles
-        .as_ref()
-        .is_some_and(|track| track.cues.iter().any(|c| c.start_sec >= from - EPSILON))
-    {
-        for cue in &mut Arc::make_mut(cut.subtitles.as_mut().unwrap()).cues {
-            if cue.start_sec >= from - EPSILON {
-                cue.start_sec = rounded((cue.start_sec + delta).max(0.));
-                cue.end_sec = rounded(cue.end_sec + delta).max(cue.start_sec);
+    if cut.subtitles.as_ref().is_some_and(|track| {
+        track
+            .tracks()
+            .any(|(_, t)| t.cues.iter().any(|c| c.start_sec >= from - EPSILON))
+    }) {
+        Arc::make_mut(cut.subtitles.as_mut().unwrap()).each_mut(|track| {
+            for cue in &mut track.cues {
+                if cue.start_sec >= from - EPSILON {
+                    cue.start_sec = rounded((cue.start_sec + delta).max(0.));
+                    cue.end_sec = rounded(cue.end_sec + delta).max(cue.start_sec);
+                }
             }
-        }
+        });
     }
 }
 
@@ -513,11 +515,25 @@ impl<'a> Resolver<'a> {
                     count += opened.len();
                     opened
                 };
+                // An audio-only group may have a single A1 block. For a
+                // linked pair, project through its picture exactly once.
+                if lane == 0
+                    || (child.lanes[0].is_empty()
+                        && !cut
+                            .clips
+                            .iter()
+                            .any(|clip| clip.track == "v1" && edit::same_group(clip, item)))
+                {
+                    flat.captions.project(
+                        &child.captions,
+                        from..to,
+                        start,
+                        &prefix,
+                        cut.subtitles.as_deref(),
+                    );
+                }
                 if lane == 0 {
                     flat.lanes[0].extend(open(&child.lanes[0]));
-                    if cut.subtitles.is_none() {
-                        project_captions(&mut flat.captions, &child, from, to, start, &prefix);
-                    }
                 } else {
                     flat.lanes[lane].extend(open(&child.lanes[1]));
                     extra.extend(
@@ -551,37 +567,12 @@ impl<'a> Resolver<'a> {
         for lane in &mut flat.lanes {
             lane.sort_by(|a, b| a.clip.start_sec.total_cmp(&b.clip.start_sec));
         }
-        flat.captions
-            .cues
-            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        flat
-    }
-}
-
-fn project_captions(
-    captions: &mut SubtitleTrack,
-    child: &Flat,
-    from: f64,
-    to: f64,
-    start: f64,
-    prefix: &str,
-) {
-    for cue in &child.captions.cues {
-        let (begin, end) = (cue.start_sec.max(from), cue.end_sec.min(to));
-        if end - begin <= 1e-9 {
-            continue;
-        }
-        captions.cues.push(SubtitleCue {
-            id: format!("{prefix}{}", cue.id),
-            start_sec: start + begin - from,
-            end_sec: start + end - from,
-            style: Some(
-                cue.style
-                    .clone()
-                    .unwrap_or_else(|| child.captions.style.clone()),
-            ),
-            ..cue.clone()
+        flat.captions.each_mut(|track| {
+            track
+                .cues
+                .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec))
         });
+        flat
     }
 }
 

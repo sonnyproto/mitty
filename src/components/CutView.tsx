@@ -1,7 +1,10 @@
+import { useSubtitleTracks } from "../workspace/useSubtitleTracks";
+import { captionSampler } from "../subtitleTracks";
+import { SubtitleMenu } from "./SubtitleMenu";
 import { useEditing, type Edit, type LayerEdit, type TransportControl } from "../control";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useImperativeHandle, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Play,
   Pause,
@@ -15,7 +18,7 @@ import {
   Ungroup,
   SquareSplitHorizontal,
 } from "lucide-react";
-import type { ActSection, Asset, ClipMove, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleExport } from "../types";
+import type { ActSection, Asset, ClipMove, CutHistoryDirection, CutTimeline, CutNav, GainEnvelopes, EpisodeInfo, TimelineClip, ReorderActs, SubtitleVersion } from "../types";
 import { isUnsorted } from "../library";
 import { clipSource, nestedClip, type ClipTree } from "../clipOutline";
 import { matchesPoolSearch, poolLabel, type PoolRow } from "../pool";
@@ -272,9 +275,13 @@ export function CutView({
     setPlayhead(time);
     reveal(time);
   }, [setPlayhead, reveal]);
-  const editor = useSubtitleEditor(subtitles, savedDuration, playhead, selectSubtitle, seekSubtitle, assembled ? undefined : onEdit);
-  const captions = playhead < contentDuration ? editor.index.at(playhead, editor.draft ? [editor.draft] : []) : [];
-  const activeSubtitle = captions.map(c => c.text).join("\n") || null;
+  const cc = useSubtitleTracks(JSON.stringify([episode.id, target.scope, target.act]), subtitles, onEdit, setExportMsg);
+  const editor = useSubtitleEditor(cc.tracks[cc.editing], savedDuration, playhead, selectSubtitle, seekSubtitle,
+    assembled ? undefined : cc.edit);
+  useLayoutEffect(() => { editor.close(); }, [cc.editing]);
+  const sample = useMemo(() => captionSampler(cc.tracks, cc.preview, cc.editing, editor.index),
+    [cc.tracks, cc.preview, cc.editing, editor.index]);
+  const { cues: captions, text: activeSubtitle } = sample(playhead < contentDuration ? playhead : -1, editor.draft);
 
   // Follow the next visible V1 span, including through gaps and overlaps.
   // The saved playback plan is invalid for a tentative drag.
@@ -403,7 +410,7 @@ export function CutView({
         detailedWaveforms: scrollRef.current?.querySelectorAll('.tl-clip-wf[data-detailed="true"]').length ?? 0,
         mountedCues: scrollRef.current?.querySelectorAll(".tl-clip-s1").length ?? 0,
         mountedActs: scrollRef.current?.querySelectorAll(".episode-block, .tl-act-boundary").length ?? 0,
-        totalClips: savedCut.clips.length, totalCues: subtitles.cues.length, totalActs: blocks.items.length,
+        totalClips: savedCut.clips.length, totalCues: editor.track.cues.length, totalActs: blocks.items.length,
         startSec: viewport.start, endSec: viewport.end, pixelsPerSecond: scale,
       },
       selectedLayerId: selectedLayer?.id ?? null,
@@ -975,7 +982,9 @@ export function CutView({
     window.addEventListener("pointercancel", onUp);
   }, [seekAtX]);
 
-  const handleExport = async (format: SubtitleExport) => {
+  const handleExport = async (versions: SubtitleVersion[]) => {
+    if (!versions.length) return;
+    const { format, languages } = versions[0];
     // Navigation can unmount this cut while the export continues in Rust.
     if (scope.exporting) return setExportMsg("This project is already exporting.");
     scope.exporting = true;
@@ -984,15 +993,17 @@ export function CutView({
       const base = single ? name : `${episode.id}-${name}`;
       const srt = format === "srt";
       setExporting(true);
-      const dest = await save({
+      const batch = versions.length > 1;
+      const dest = batch ? await open({ directory: true, multiple: false, title: "Export " + versions.length + " versions" }) : await save({
         title: single ? `Export ${exportLabel}` : `Export ${folderLabel("episode", episode.id)} · ${exportLabel}`,
-        defaultPath: base + (srt ? ".srt" : format === "burn" ? "-subtitled.mp4" : ".mp4"),
+        defaultPath: base + (languages.length ? "-" + languages.join("-") : "") + (srt ? ".srt" : ".mp4"),
         filters: [srt ? { name: "SubRip subtitles", extensions: ["srt"] } : { name: "MP4 Video", extensions: ["mp4"] }],
       });
       if (!dest) return;
       setExportMsg(null);
-      await api.exportCut(episode.id, episode.implicitRoot, dest, target, format);
-      setExportMsg(`Exported ${dest.split(/[/\\]/).pop()}`);
+      const paths = await api.exportSubtitleVersions(episode.id, episode.implicitRoot, dest, target,
+        versions.map(v => ({ ...v, name: v.format === "none" ? base : base + "-" + v.name })));
+      setExportMsg(batch ? `Exported ${paths.length} files to ${dest}` : `Exported ${dest.split(/[/\\]/).pop()}`);
     } catch (err) {
       setExportMsg(String(err));
     } finally {
@@ -1010,7 +1021,6 @@ export function CutView({
       <span>{folderLabel("act", s.act)}</span>
     </div>
   )), [assembled, grouped, blocks, viewport, scale]);
-  const exportCues = useMemo(() => subtitles.cues.some(c => c.startSec < savedDuration), [subtitles, savedDuration]);
   const dropped = drop && drop.at !== null ? { ...drop, at: drop.at } : null;
   const trackWidthPx = Math.max(timeline.width,
     Math.round(Math.max(savedDuration, contentDuration) * scale) + END_MARGIN,
@@ -1120,9 +1130,10 @@ export function CutView({
             </div>}
 
             <div className="transport-right">
+              <SubtitleMenu {...cc} readOnly={assembled} authored={Object.keys(savedCut.subtitles?.translations ?? {})} />
               <CutExport label={assembled ? single ? "all clips" : "episode" : target.act ? "clip" : "original"}
                 exporting={exporting} disabled={!savedCut.clips.length}
-                captions={exportCues} run={handleExport} />
+                tracks={cc.tracks} presets={cc.presets} preview={cc.preview} duration={savedDuration} run={handleExport} />
             </div>
           </div>
 

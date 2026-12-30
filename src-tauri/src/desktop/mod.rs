@@ -1,6 +1,7 @@
 //! Desktop project sessions. Only the UI decides which workspace is visible.
 pub(crate) mod asset_files;
 pub(crate) mod assets;
+pub(crate) mod captions;
 pub(crate) mod clips;
 pub(crate) mod cut_sync;
 pub(crate) mod cuts;

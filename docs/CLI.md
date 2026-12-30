@@ -4,7 +4,7 @@ You can edit the same project from the desktop app and the command line. All pro
 
 ## Install the CLI and explore commands
 
-Install Rust 1.89 or later, Node.js, pnpm, ffmpeg and ffprobe. Mitty looks for ffmpeg and ffprobe on your `PATH` first. On macOS, the app also checks `/opt/homebrew/bin` and `/usr/local/bin` when launched from Finder.
+Install Rust 1.89 or later, Node.js, pnpm, CMake, a C++ compiler, libclang, ffmpeg and ffprobe. The source build links whisper.cpp into the desktop and CLI binaries. The macOS bundle requires macOS 10.15 or later on Intel and macOS 11 or later on Apple Silicon. Mitty looks for ffmpeg and ffprobe on your `PATH` first. On macOS, the app also checks `/opt/homebrew/bin` and `/usr/local/bin` when launched from Finder.
 
 Run these commands once from the Mitty source directory.
 
@@ -50,7 +50,7 @@ mitty memory reveal "Research/Locations"
 - `get` returns fields including `content`, `revision`, `exists` and `unlinked`. Replace `REVISION` in the example with the revision you read. Use `set` to replace the entire note. It also accepts `--text` or `--file -`. Use `create` for new notes to avoid overwriting files. Imports preserve the source file and fail on name conflicts.
 - With the app open, run `mitty ui go memory Research/Locations/Platform.md` to open a note or `mitty ui expand --memory .` to expand the root. Inspect `memory.expanded` and `memory.document` in `mitty ui state` for expanded paths, the current revision and any conflicts.
 - The editor saves automatically and picks up external edits. If two edits conflict, the window keeps your local changes so you can compare them with the disk copy and choose **Use disk version** or **Save my version**.
-- When Codex or Claude Code starts in the project root, the generated `AGENTS.md` and `CLAUDE.md` files tell it to list the directory first and read the notes relevant to the task. Run `mitty init .` in an older project to add missing folders and instructions. Mitty updates existing instructions only if they match the previous default template exactly. It preserves custom instructions. The `unlinked` field lists instruction files with no detected reference to Memory. It cannot tell whether an agent has read the notes.
+- When Codex or Claude Code starts in the project root, the generated `AGENTS.md` and `CLAUDE.md` files tell it to list the directory first, read the notes relevant to the task and save captions along with any generated speech. Run `mitty init .` in an older project to add missing folders and instructions. Mitty updates existing instructions only if they match the previous default template exactly. It preserves custom instructions. The `unlinked` field lists instruction files with no detected reference to Memory. It cannot tell whether an agent has read the notes.
 - For compatibility, a nonempty `project.md` in the project root appears as a note if no file of the same name exists in `memory/`. Editing it keeps the original path. Renaming it moves it into `memory/`. The legacy `mitty bible get` and `mitty bible set` commands still work.
 
 ## Episode and clip descriptions
@@ -323,7 +323,7 @@ mitty index
 mitty asset list --generations --kind video
 mitty asset archive generations/take.mp4 -e ep-01 -c act-01
 mitty asset pick episodes/ep-01/acts/act-01/generations/take.mp4
-mitty srt set episodes/ep-01/acts/act-01/generations/take.mp4 --auto --file ../lines.txt
+mitty srt set episodes/ep-01/acts/act-01/generations/take.mp4 --file ../reviewed.srt
 mitty cut append episodes/ep-01/acts/act-01/generations/take.mp4 -c act-01
 mitty cut append "assets/characters/Partner/voices/voice.wav" --at 0.4 -c act-01
 mitty cut show -c act-01
@@ -366,11 +366,23 @@ If the destination exists, pass `--force`. Even with that flag, Mitty protects t
 | Images and videos in a shot | `cut layer add`, `cut layer set`, `cut layer replace`, `cut layer reset`, `cut layer remove` |
 | Export | `cut export PATH.mp4 [--subtitles burn]` or `cut export PATH.srt --subtitles srt` with `-c CLIP`, `--scope episode` or `--scope original` |
 
+## Align approved dialogue
+
+Use final recording timestamps when available. Otherwise give the agent the actual take and the approved wording, one phrase per line. Use a spoken language code such as `en`, `zh` or `ja`, or omit it for detection.
+
+```sh
+mitty srt align generations/take.mp4 --file approved.txt --language en
+```
+
+The desktop and CLI include [whisper.cpp](https://github.com/ggml-org/whisper.cpp). FFmpeg decodes the audio locally. If no verified multilingual weights are available, add `--download-model` to fetch [Whisper Base](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.bin) once (148 MB). The application checks size and SHA-256 before saving in the user's local application data folder. It also recognizes standard multilingual Base and Medium GGML files in `~/.cache/whisper` and `~/.cache/hyperframes/whisper/models`. No separate Whisper installation, account or audio upload is needed. Each take can be up to 15 minutes with 6,000 letters or digits.
+
+`align` returns a proposal and leaves the sidecar untouched. Compare `data.recognized` to the script. Check `reviewLines`, `extraSpeech` and pauses against the sound. Timings are estimates. The proposed `data.content` uses the approved text and is null if any line lacks a usable match. Save reviewed SRT with `mitty srt set generations/take.mp4 --file reviewed.srt --expect REVISION` using the returned sidecar revision. Align again after changing the voice or timing. The older `srt set --auto` estimates intervals from text alone.
+
 ## Edit cut subtitles
 
-Run `mitty cut show -c act-01` first. The response includes `data.subtitles` when the cut has an authored S1 track or visible sidecar cues. On an untouched cut, Mitty reads the current V1 source files’ `.srt` sidecars and applies trims, repeats, gaps and overlaps. These cues are absent from `data.cut` and its revision. Changing a sidecar alone does not change that revision.
+Run `mitty cut show -c act-01` first. The response includes `data.subtitles` when the cut has an authored S1 track or visible sidecar cues. On an untouched cut, Mitty reads the current V1 and independent A2 source files’ `.srt` sidecars and applies trims, repeats, gaps and overlaps. These cues are absent from `data.cut` and its revision. Changing a sidecar alone does not change that revision.
 
-The following example **replaces the entire S1 track** on a clip at least two seconds long. Copy the current `data.subtitles` and edit its cues to keep existing captions. Use `--expect REVISION` with the cut revision to guard against competing timeline edits.
+The following example **replaces the original language track** on a clip at least two seconds long. Copy the current style and cues to keep existing captions. Omit `translations` to keep other languages unchanged. Use `--expect REVISION` with the cut revision to guard against competing timeline edits.
 
 ```sh
 mitty cut subtitles '{"style":{"fontSize":52},"cues":[{"id":"intro","startSec":0.2,"endSec":2,"text":"Opening title"}]}' -c act-01
@@ -380,6 +392,19 @@ mitty cut subtitles '{"style":{"fontSize":52},"cues":[{"id":"intro","startSec":0
 - Use the style object returned by `cut show` to preserve all settings. Missing fields take cinematic defaults. The `preset` field accepts `cinematic`, `retro`, `anime` or `tiktok`. Changing this label alone leaves the other style fields at their supplied or default values. To reproduce a customized look, supply its actual values, including `fontFamily`, `fontSize`, `fontWeight`, `letterSpacing`, `color`, `strokeColor`, `strokeWidth`, `shadowOpacity`, `opacity`, `backgroundOpacity`, `bottomPercent`, `animation` and `highlightColor`. Sizes are in pixels at 1080p. Colors are `#RRGGBB` and opacity values range from 0 to 1. Animations are `none`, `fade` or `highlight`. Highlight advances evenly across words or across graphemes in an unspaced CJK phrase.
 - The first edit saves the whole track in `cut.yaml`. Later edits to source sidecars or V1 clips leave those saved cues in place. Passing `'{"cues":[]}'` clears the track and keeps it independent. Source sidecars remain unchanged. Undoing the first edit in the open desktop project restores live sidecar timing.
 - Each clip and the original cut have separate tracks. A nested clip brings its own captions along. The read-only episode places each clip’s cues at its offset and cuts them off at its boundary. Shortening the media can hide saved captions. Extending it reveals them again.
+
+### Add translations and export a combination
+
+```sh
+mitty cut subtitle-primary-language en -c act-01
+mitty cut show -c act-01
+mitty cut subtitle-language ja '{"cues":[{"id":"intro","startSec":0.2,"endSec":2,"text":"タイトル"}]}' -c act-01
+mitty cut export ../english.mp4 -c act-01 --subtitles burn --languages en
+mitty cut export ../english-japanese.mp4 -c act-01 --subtitles burn --languages en,ja
+mitty cut export ../japanese-english.srt -c act-01 --subtitles srt --languages ja,en
+```
+
+Transfer approved timing to each translation, then adjust that language independently. Each `subtitle-language` write replaces a complete language. Use `--expect REVISION` from the latest cut read. `subtitle-language ja --remove` restores inherited Japanese, while an empty cues array hides inherited lines. `subtitle-primary-language` labels the original without freezing its sidecar. `und` represents an unlabelled original. Read effective tracks in `data.subtitles` and `data.subtitles.translations`. Parent clips and episodes offset and trim by language. `--languages` lists codes from top to bottom. Without it, subtitle exports use the original.
 
 ## Set the volume
 

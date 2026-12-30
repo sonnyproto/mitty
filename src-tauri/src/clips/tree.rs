@@ -49,7 +49,7 @@ pub(super) fn unique_path<'a>(parents: &'a Links, mut name: &'a str) -> Result<(
 pub(super) fn reorderable(cut: &CutTimeline, children: &[String]) -> bool {
     if children.is_empty()
         || cut.clips.len() != children.len() * 2
-        || cut.subtitles.as_ref().is_some_and(|s| !s.cues.is_empty())
+        || cut.subtitles.as_ref().is_some_and(|s| s.has_cues())
     {
         return false;
     }

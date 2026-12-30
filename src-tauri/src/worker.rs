@@ -162,8 +162,30 @@ impl ProjectRuntime {
         overwrite: bool,
         mode: crate::media::SubtitleExport,
     ) -> Result<PathBuf, String> {
+        let version = crate::media::SubtitleVersion::primary(mode);
+        Ok(self
+            .export_versions(state, path, overwrite, &[version])
+            .await?
+            .remove(0))
+    }
+
+    pub(crate) async fn export_versions(
+        &self,
+        state: &crate::cut_history::SharedCutState,
+        path: &Path,
+        overwrite: bool,
+        versions: &[crate::media::SubtitleVersion],
+    ) -> Result<Vec<PathBuf>, String> {
         let _export = self.start_export();
-        crate::media::export_state(&self.root, state, path, overwrite, mode).await
+        crate::media::export_state(
+            &self.root,
+            state,
+            path,
+            overwrite,
+            versions,
+            &self.cancelled,
+        )
+        .await
     }
 
     pub fn stats(&self) -> PipelineStats {

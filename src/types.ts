@@ -221,7 +221,22 @@ export interface SubtitleCue {
   style?: SubtitleStyle;
 }
 
+export interface SubtitlePreset {
+  id: string;
+  name: string;
+  languages: string[];
+}
+
+export interface SubtitleVersion {
+  format: SubtitleExport;
+  name: string;
+  languages: string[];
+}
+
 export interface SubtitleTrack {
+  language?: string;
+  translations?: Record<string, SubtitleTrack>;
+  inherit?: boolean;
   style: SubtitleStyle;
   cues: SubtitleCue[];
 }

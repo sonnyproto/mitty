@@ -1,8 +1,8 @@
 //! S1 owns cut-time captions. Until the first explicit edit, project visible
-//! ranges of V1's sidecars into cut time without changing the source or YAML.
+//! V1 and independent A2 sidecars into cut time without changing source files.
 use crate::{
     manifest,
-    models::{CutTimeline, PlaybackPlan},
+    models::{CutTimeline, PlaybackPlan, TimelineClip},
     project,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,9 @@ use std::{
 };
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
+
+mod languages;
+pub(crate) use languages::validate_language;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -160,6 +163,13 @@ pub struct SubtitleTrack {
     #[serde(default)]
     pub style: SubtitleStyle,
     pub cues: Vec<SubtitleCue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, SubtitleTrack>,
+    /// The base is still automatic. Only the label or translations were edited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit: bool,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -265,11 +275,13 @@ pub(crate) type HighlightMap = HashMap<String, Vec<(usize, usize)>>;
 // Never serialize these derived offsets into S1, YAML or undo history.
 pub(crate) fn track_highlights(track: &SubtitleTrack) -> HighlightMap {
     let mut highlights = HighlightMap::new();
-    for cue in &track.cues {
-        if cue.style.as_ref().unwrap_or(&track.style).animation == "highlight"
-            && !highlights.contains_key(&cue.text)
-        {
-            highlights.insert(cue.text.clone(), subtitle_highlights(&cue.text));
+    for (_, track) in track.tracks() {
+        for cue in &track.cues {
+            if cue.style.as_ref().unwrap_or(&track.style).animation == "highlight"
+                && !highlights.contains_key(&cue.text)
+            {
+                highlights.insert(cue.text.clone(), subtitle_highlights(&cue.text));
+            }
         }
     }
     highlights
@@ -286,7 +298,7 @@ fn valid_text(text: &str) -> bool {
 }
 
 impl SubtitleTrack {
-    pub fn validate(&self) -> Result<(), String> {
+    fn validate_cues(&self) -> Result<(), String> {
         self.style.validate()?;
         let mut ids = HashSet::new();
         for cue in &self.cues {
@@ -315,11 +327,9 @@ impl SubtitleTrack {
 
     // An unrelated trim can hide part of an existing cue. Preserve that text
     // and timing through subsequent edits without allowing S1 to extend a cut.
-    pub fn check_duration(&self, cut: &CutTimeline) -> Result<(), String> {
-        let end = cut.duration_sec();
-        let previous: HashMap<_, _> = cut
-            .subtitles
-            .iter()
+    fn check_cue_duration(&self, end: f64, previous: Option<&Self>) -> Result<(), String> {
+        let previous: HashMap<_, _> = previous
+            .into_iter()
             .flat_map(|s| &s.cues)
             .map(|c| (&c.id, (c.start_sec, c.end_sec)))
             .collect();
@@ -453,11 +463,12 @@ fn parse_srt(raw: &str) -> Vec<SourceCue> {
     cues
 }
 
+pub(crate) fn uses_sidecar(clip: &TimelineClip) -> bool {
+    clip.track == "v1" || (clip.track == "a2" && clip.link_id.is_none())
+}
+
 pub fn effective(root: &Path, cut: &CutTimeline) -> SubtitleTrack {
-    cut.subtitles
-        .as_deref()
-        .cloned()
-        .unwrap_or_else(|| sidecars(root, cut, None))
+    Arc::unwrap_or_clone(effective_with_playback(root, cut, None))
 }
 
 pub(crate) fn effective_with_playback(
@@ -465,9 +476,17 @@ pub(crate) fn effective_with_playback(
     cut: &CutTimeline,
     playback: Option<&PlaybackPlan>,
 ) -> Arc<SubtitleTrack> {
-    cut.subtitles
-        .clone()
-        .unwrap_or_else(|| Arc::new(sidecars(root, cut, playback)))
+    match &cut.subtitles {
+        Some(track) if !track.inherit => track.clone(),
+        authored => {
+            let mut result = sidecars(root, cut, playback);
+            if let Some(track) = authored {
+                result.language.clone_from(&track.language);
+                result.translations.clone_from(&track.translations);
+            }
+            Arc::new(result)
+        }
+    }
 }
 
 fn sidecars(root: &Path, cut: &CutTimeline, playback: Option<&PlaybackPlan>) -> SubtitleTrack {
@@ -475,18 +494,19 @@ fn sidecars(root: &Path, cut: &CutTimeline, playback: Option<&PlaybackPlan>) -> 
     let mut cache = HashMap::new();
     let mut fragments = HashMap::new();
     let mut hits = Vec::new();
-    // The desktop already resolved V1 for this snapshot. Headless callers
-    // only need V1 when projecting sidecars into a cut without authored S1.
-    let video;
-    let spans = if let Some(plan) = playback {
-        &plan.v1
+    // Use the same visible and audible intervals as playback. Linked A1
+    // partners share their picture's source and must never duplicate its cues.
+    let (video, voice);
+    let (v1, a2) = if let Some(plan) = playback {
+        (&plan.v1, &plan.a2)
     } else {
         video = cut.track_spans("v1");
-        &video
+        voice = cut.track_spans("a2");
+        (&video, &voice)
     };
-    for &(start, end, clip_index) in spans {
+    for &(start, end, clip_index) in v1.iter().chain(a2) {
         let clip = &cut.clips[clip_index];
-        if crate::nesting::child_dir(&clip.asset_rel_path).is_some() {
+        if !uses_sidecar(clip) || crate::nesting::child_dir(&clip.asset_rel_path).is_some() {
             continue; // A nested clip brings its own captions.
         }
         let source = cache.entry(&clip.asset_rel_path).or_insert_with(|| {
@@ -529,6 +549,11 @@ fn sidecars(root: &Path, cut: &CutTimeline, playback: Option<&PlaybackPlan>) -> 
             }
         }
         *fragment += 1;
+    }
+    if !a2.is_empty() && !v1.is_empty() {
+        track
+            .cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     }
     track
 }

@@ -11,7 +11,13 @@ use cosmic_text::{
     fontdb::Source, Align, Attrs, Buffer, Command, Family, FontSystem, Metrics, Shaping,
     SwashCache, Weight, Wrap,
 };
-use std::{fmt::Write, io::BufWriter, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    io::BufWriter,
+    sync::Arc,
+};
 use tiny_skia::{
     FillRule, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
     Stroke, Transform,
@@ -22,7 +28,62 @@ const HEIGHT: u32 = 1080;
 const FPS: f64 = 24.;
 const MONTSERRAT: &[u8] = include_bytes!("../../fonts/Montserrat.ttf");
 
-pub(super) fn srt(track: &SubtitleTrack) -> String {
+pub(super) fn srt(tracks: &[Arc<SubtitleTrack>]) -> String {
+    if let [track] = tracks {
+        return single_srt(track);
+    }
+    // SRT cannot assign independent layers. At every start or end, write
+    // one block with exactly the lines on screen until the next change.
+    let mut events = BTreeMap::<u64, Vec<_>>::new();
+    for (language, track) in tracks.iter().enumerate() {
+        for (index, cue) in track.cues.iter().enumerate() {
+            let start = (cue.start_sec * 1000.).round() as u64;
+            let end = (cue.end_sec * 1000.).round() as u64;
+            if end <= start {
+                continue;
+            }
+            // Within one language the earliest active cue sits at the bottom.
+            let key = (language, Reverse(index));
+            events.entry(start).or_default().push((key, true));
+            events.entry(end).or_default().push((key, false));
+        }
+    }
+    let mut out = String::new();
+    let mut active = BTreeSet::<(usize, Reverse<usize>)>::new();
+    let mut previous = 0;
+    let mut number = 0;
+    for (ms, changes) in events {
+        if !active.is_empty() {
+            number += 1;
+            writeln!(
+                out,
+                "{number}\n{} --> {}",
+                timestamp(previous as f64 / 1000.),
+                timestamp(ms as f64 / 1000.)
+            )
+            .unwrap();
+            for &(language, Reverse(index)) in &active {
+                let text = tracks[language].cues[index]
+                    .text
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                writeln!(out, "{}", text.trim_end_matches('\n')).unwrap();
+            }
+            out.push('\n');
+        }
+        for (key, show) in changes {
+            if show {
+                active.insert(key);
+            } else {
+                active.remove(&key);
+            }
+        }
+        previous = ms;
+    }
+    out
+}
+
+fn single_srt(track: &SubtitleTrack) -> String {
     let mut out = String::new();
     for (n, c) in track.cues.iter().enumerate() {
         let text = c.text.replace("\r\n", "\n").replace('\r', "\n");
@@ -45,10 +106,20 @@ fn first_frame(time: f64) -> u64 {
     (time * FPS - 1e-9).ceil() as u64
 }
 
-fn changes(track: &SubtitleTrack, end: u64) -> Vec<u64> {
+fn changes(tracks: &[Arc<SubtitleTrack>], end: u64) -> Vec<u64> {
     // APNG delay numerator is u16. Keep each interval below 65535 ms.
     let mut frames: Vec<_> = (0..end).step_by(60 * 24).collect();
     frames.push(end);
+    for track in tracks {
+        add_changes(track, &mut frames);
+    }
+    frames.retain(|frame| *frame <= end);
+    frames.sort_unstable();
+    frames.dedup();
+    frames
+}
+
+fn add_changes(track: &SubtitleTrack, frames: &mut Vec<u64>) {
     for cue in &track.cues {
         let first = first_frame(cue.start_sec);
         let after = first_frame(cue.end_sec);
@@ -76,31 +147,27 @@ fn changes(track: &SubtitleTrack, end: u64) -> Vec<u64> {
             _ => {}
         }
     }
-    frames.retain(|frame| *frame <= end);
-    frames.sort_unstable();
-    frames.dedup();
-    frames
 }
 
 pub(super) fn overlay(
-    track: &SubtitleTrack,
+    tracks: &[Arc<SubtitleTrack>],
     end_frame: u64,
 ) -> Result<tempfile::NamedTempFile, String> {
     let file = tempfile::Builder::new()
         .suffix(".apng")
         .tempfile()
         .map_err(|e| e.to_string())?;
-    encode(file.as_file(), track, end_frame)
+    encode(file.as_file(), tracks, end_frame)
         .map_err(|e| format!("could not render subtitles: {e}"))?;
     Ok(file)
 }
 
 fn encode(
     file: &std::fs::File,
-    track: &SubtitleTrack,
+    tracks: &[Arc<SubtitleTrack>],
     end_frame: u64,
 ) -> Result<(), png::EncodingError> {
-    let frames = changes(track, end_frame);
+    let frames = changes(tracks, end_frame);
     let mut encoder = png::Encoder::new(BufWriter::new(file), WIDTH, HEIGHT);
     encoder.set_animated((frames.len() - 1) as u32, 1)?;
     encoder.set_color(png::ColorType::Rgba);
@@ -110,22 +177,35 @@ fn encode(
     let mut writer = encoder.write_header()?;
     let mut fonts = FontSystem::new_with_fonts([Source::Binary(Arc::new(MONTSERRAT))]);
     let mut glyphs = SwashCache::new();
-    let mut active: Vec<Layer> = Vec::new();
-    let mut upcoming = track.cues.iter().peekable();
+    // Layout starts at the bottom. Keep an independent queue per language so
+    // a late cue cannot move its entire language above an earlier one.
+    let mut layers: Vec<_> = tracks
+        .iter()
+        .rev()
+        .map(|track| {
+            (
+                &track.style,
+                track.cues.iter().peekable(),
+                Vec::<Layer>::new(),
+            )
+        })
+        .collect();
     let mut frame = Pixmap::new(WIDTH, HEIGHT).unwrap();
     for pair in frames.windows(2) {
         let t = pair[0] as f64 / FPS;
-        active.retain(|layer| first_frame(layer.cue.end_sec) > pair[0]);
-        while let Some(cue) = upcoming.next_if(|c| first_frame(c.start_sec) <= pair[0]) {
-            if first_frame(cue.end_sec) > pair[0] {
-                let style = cue.style.as_ref().unwrap_or(&track.style);
-                active.push(Layer::layout(&mut fonts, &mut glyphs, cue, style));
+        for (default, upcoming, active) in &mut layers {
+            active.retain(|layer| first_frame(layer.cue.end_sec) > pair[0]);
+            while let Some(cue) = upcoming.next_if(|c| first_frame(c.start_sec) <= pair[0]) {
+                if first_frame(cue.end_sec) > pair[0] {
+                    let style = cue.style.as_ref().unwrap_or(*default);
+                    active.push(Layer::layout(&mut fonts, &mut glyphs, cue, style));
+                }
             }
         }
         let mut top = HEIGHT as i32;
         let mut bottom = 0;
         let mut stacked = 0;
-        for layer in &active {
+        for layer in layers.iter().flat_map(|(_, _, active)| active) {
             let mut inset = (layer.style.bottom_percent * 10.8).round() as i32;
             if stacked > 0 {
                 inset = inset.max(stacked + (0.4 * layer.style.font_size).round() as i32);

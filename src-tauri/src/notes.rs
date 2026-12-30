@@ -11,6 +11,8 @@ use walkdir::WalkDir;
 pub const DIR: &str = "memory";
 pub const LEGACY: &str = "project.md";
 const STORY_GUIDE: &str = "\nAt startup, run `mitty description list` for a short overview of episodes. Read act summaries only when needed with `mitty description list -e EP`. Use `mitty description get -e EP` for the full episode description, adding `-a ACT` for an act instead. Keep project-wide context in Memory, episode and act summaries with their owners, and full scripts in act drafts.\n";
+const SUBTITLE_GUIDE: &str = "\nWhen you generate or import a video or voice recording with speech, save what the characters say in the same step. Write an SRT file with one cue per spoken phrase, using the approved wording and the timing of the audio in use. Save it with `mitty srt set ASSET --file captions.srt`. Mitty then shows the captions wherever that source is visible on V1. Use speech recognition to locate and check each phrase, never to replace approved wording. Recognizers stretch words across pauses, so set each start and end from where the sound actually begins and stops. If the cut already has edited subtitles, read them with `mitty cut show` and add the new cues with `mitty cut subtitles`, keeping every existing cue. Update the captions when the speech is replaced or retimed.\n";
+const ALIGNMENT_GUIDE: &str = "\nUse accurate timestamps from the final recording when available. Otherwise run `mitty srt align ASSET --file approved.txt --language en` with the spoken language and one approved line per phrase. This uses local Whisper. Review the recognized words, reviewLines, extraSpeech and any long pauses before saving the proposed content with `mitty srt set` and the returned --expect revision. If content is null, check the recording and correct the timing by hand. Independent A2 voices also supply captions. For translations, read `mitty cut show -c CLIP`, label the original with `mitty cut subtitle-primary-language en -c CLIP`, then write each requested language with `mitty cut subtitle-language ja TRACK_JSON -c CLIP`. Use the actual language codes, preserve cue timings and existing translations, and recheck them after a change of voice or timing.\n";
 const MEMORY_GUIDE: &str = "# Mitty project\n\nProject memory lives in `memory/`. Before creative work, list the file names with `mitty memory list` or inspect the folder. Read only the notes relevant to the current task. Keep confirmed decisions distinct from tentative ideas. When asked to remember something, update the relevant Markdown note or create a small new one. Keep act drafts in their own act folders.\n";
 const REFERENCE_GUIDE: &str = "\nBefore generating a video, run `mitty asset list --references` from the project root. Optionally scope it with `--character NAME`, `--location NAME` or `--prop NAME`. Use only the returned `relPath` values for library images. Never fall back to a directory scan, an earlier list or a path in a note. An empty list means there are no approved images for that scope. If the query fails, resolve it before using library images.\n";
 const OLD_CODEX: &str = "# Mitty project\n\nBefore doing creative work in this project, read [project.md](project.md). Use it as the shared creative reference across episodes. Keep tentative ideas separate from confirmed decisions.\n";
@@ -51,8 +53,10 @@ fn guides(root: &Path) -> [(&'static str, &'static str); 2] {
 }
 
 fn ensure_guides(root: &Path) -> Result<(), String> {
-    let previous = format!("{MEMORY_GUIDE}{REFERENCE_GUIDE}");
-    let guide = format!("{previous}{STORY_GUIDE}");
+    let references = format!("{MEMORY_GUIDE}{REFERENCE_GUIDE}");
+    let previous = format!("{references}{STORY_GUIDE}");
+    let captions = format!("{previous}{SUBTITLE_GUIDE}");
+    let guide = format!("{captions}{ALIGNMENT_GUIDE}");
     for (name, old_template) in guides(root) {
         if !matches!(name, "AGENTS.md" | "CLAUDE.md") {
             continue;
@@ -64,7 +68,9 @@ fn ensure_guides(root: &Path) -> Result<(), String> {
             && fs::read(&path).is_ok_and(|bytes| {
                 bytes == old_template.as_bytes()
                     || bytes == MEMORY_GUIDE.as_bytes()
+                    || bytes == references.as_bytes()
                     || bytes == previous.as_bytes()
+                    || bytes == captions.as_bytes()
             })
         {
             manifest::atomic_write(&path, guide.as_bytes())?;
@@ -454,12 +460,20 @@ fn upgrade_only_known_mitty_templates() {
     fs::write(root.join("CLAUDE.md"), OLD_CLAUDE).unwrap();
     init(root).unwrap();
     for name in ["AGENTS.md", "CLAUDE.md"] {
-        let expected = format!("{MEMORY_GUIDE}{REFERENCE_GUIDE}{STORY_GUIDE}");
+        let previous = format!("{MEMORY_GUIDE}{REFERENCE_GUIDE}{STORY_GUIDE}");
+        let captions = format!("{previous}{SUBTITLE_GUIDE}");
+        let expected = format!("{captions}{ALIGNMENT_GUIDE}");
         assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
         fs::write(root.join(name), MEMORY_GUIDE).unwrap();
         init(root).unwrap();
         assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
         fs::write(root.join(name), format!("{MEMORY_GUIDE}{REFERENCE_GUIDE}")).unwrap();
+        init(root).unwrap();
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
+        fs::write(root.join(name), &captions).unwrap();
+        init(root).unwrap();
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
+        fs::write(root.join(name), &previous).unwrap();
         init(root).unwrap();
         assert_eq!(fs::read_to_string(root.join(name)).unwrap(), expected);
     }

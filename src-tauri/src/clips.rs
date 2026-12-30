@@ -306,7 +306,7 @@ impl ProjectRuntime {
             .clips
             .iter()
             .any(|clip| nesting::child_dir(&clip.asset_rel_path).is_none());
-        if own_media || cut.subtitles.as_ref().is_some_and(|s| !s.cues.is_empty()) {
+        if own_media || cut.subtitles.as_ref().is_some_and(|s| s.has_cues()) {
             return Err(format!(
                 "“{name}” also has its own media or subtitles. Open it and ungroup its blocks there."
             ));

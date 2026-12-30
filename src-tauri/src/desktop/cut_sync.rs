@@ -234,7 +234,7 @@ impl DesktopCutState {
         let mut spans = BTreeMap::new();
         let mut envelopes = vec![];
         let cut = &state.cut;
-        let mut video_mapping = false;
+        let mut caption_mapping = false;
         if !changed.is_empty() {
             let plan = &mut self.playback;
             for (track, saved) in [
@@ -258,8 +258,9 @@ impl DesktopCutState {
             for &i in &changed {
                 let a = &old.cut.clips[i];
                 let b = &cut.clips[i];
-                video_mapping |=
-                    b.track == "v1" && (a.start_sec != b.start_sec || a.in_sec != b.in_sec);
+                caption_mapping |= subtitles::uses_sidecar(a) != subtitles::uses_sidecar(b)
+                    || (subtitles::uses_sidecar(b)
+                        && (a.start_sec != b.start_sec || a.in_sec != b.in_sec));
                 let points = b.timing().gain_envelope();
                 if plan
                     .envelopes
@@ -287,8 +288,12 @@ impl DesktopCutState {
         // Authored S1 is fixed in cut time. Sidecars always use the default
         // non-highlighted style, so timing changes leave highlight maps intact.
         let mut cues = vec![];
-        if cut.subtitles.is_none()
-            && (sources_changed || sidecars_changed || video_mapping || spans.contains_key("v1"))
+        if cut.subtitles.as_ref().is_none_or(|s| s.inherit)
+            && (sources_changed
+                || sidecars_changed
+                || caption_mapping
+                || spans.contains_key("v1")
+                || spans.contains_key("a2"))
         {
             let next = subtitles::effective_with_playback(&rt.root, cut, Some(&self.playback));
             cues = splices(&self.subtitles.cues, &next.cues, |cue| cue.start_sec);
@@ -365,13 +370,17 @@ impl CutCache {
             return false;
         };
         let state = &monitor.view.state;
-        if monitor.target != Target::Episode && state.cut.subtitles.is_some() {
+        if monitor.target != Target::Episode
+            && state.program.is_none()
+            && state.cut.subtitles.as_ref().is_some_and(|s| !s.inherit)
+        {
             return false;
         }
         let cut = state.program.as_ref().map_or(&*state.cut, |p| &p.cut);
         let changed = cut.clips.iter().any(|clip| {
             let media = Path::new(&clip.asset_rel_path);
-            clip.track == "v1"
+            // Nested voices can end up on extra lanes after flattening.
+            (subtitles::uses_sidecar(clip) || state.program.is_some())
                 && media.file_stem() == relative.file_stem()
                 && media.parent() == relative.parent()
         });

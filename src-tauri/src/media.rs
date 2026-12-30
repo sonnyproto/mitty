@@ -1,7 +1,9 @@
 mod shots;
 mod subtitle_render;
+mod versions;
 mod waveform;
 pub use shots::{draw_strip, find_cuts, Shots};
+pub(crate) use versions::SubtitleVersion;
 pub use waveform::{extract_levels, extract_waveform, read_levels};
 
 use crate::{
@@ -10,7 +12,10 @@ use crate::{
 };
 use mitty_timeline::playback::Gain;
 use serde::Deserialize;
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc},
+};
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -294,17 +299,20 @@ pub(crate) async fn export_state(
     state: &crate::cut_history::SharedCutState,
     path: &Path,
     overwrite: bool,
-    mode: SubtitleExport,
-) -> Result<std::path::PathBuf, String> {
-    match &state.program {
+    versions: &[SubtitleVersion],
+    cancelled: &AtomicBool,
+) -> Result<Vec<PathBuf>, String> {
+    let rendered = match &state.program {
         Some(program) => {
             program.check()?;
-            export(root, Rendered::program(program), path, overwrite, mode).await
+            Rendered::program(program)
         }
-        None => export_master(root, &state.cut, path, overwrite, mode).await,
-    }
+        None => Rendered::validated(&state.cut)?,
+    };
+    versions::export(root, &rendered, path, overwrite, versions, cancelled).await
 }
 
+#[cfg(test)]
 pub async fn export_master(
     root: &Path,
     cut: &CutTimeline,
@@ -312,11 +320,17 @@ pub async fn export_master(
     overwrite: bool,
     mode: SubtitleExport,
 ) -> Result<std::path::PathBuf, String> {
-    crate::edit::validate(cut)?;
-    if crate::nesting::has_children(cut) {
-        return Err("open the nested clips before exporting".into());
-    }
-    export(root, Rendered::cut(cut), path, overwrite, mode).await
+    let rendered = Rendered::validated(cut)?;
+    Ok(versions::export(
+        root,
+        &rendered,
+        path,
+        overwrite,
+        &[SubtitleVersion::primary(mode)],
+        &AtomicBool::new(false),
+    )
+    .await?
+    .remove(0))
 }
 
 /// Media only. Fades around a nested clip travel beside its pieces.
@@ -327,6 +341,14 @@ struct Rendered<'a> {
 }
 
 impl<'a> Rendered<'a> {
+    fn validated(cut: &'a CutTimeline) -> Result<Self, String> {
+        crate::edit::validate(cut)?;
+        if crate::nesting::has_children(cut) {
+            return Err("open the nested clips before exporting".into());
+        }
+        Ok(Self::cut(cut))
+    }
+
     fn cut(cut: &'a CutTimeline) -> Self {
         Self {
             duration_sec: cut.duration_sec(),
@@ -344,21 +366,14 @@ impl<'a> Rendered<'a> {
     }
 }
 
-/// Render next to the requested destination. A failed encode never truncates
-/// a previous master, even when the user explicitly permits replacement.
-async fn export(
+fn destination(
     root: &Path,
-    rendered: Rendered<'_>,
+    cut: &CutTimeline,
     path: &Path,
     overwrite: bool,
     mode: SubtitleExport,
 ) -> Result<std::path::PathBuf, String> {
-    let cut = &*rendered.cut;
-    let extension = if mode == SubtitleExport::Srt {
-        "srt"
-    } else {
-        "mp4"
-    };
+    let extension = mode.extension();
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case(extension))
@@ -370,6 +385,9 @@ async fn export(
     }
     if path.is_symlink() {
         return Err("cannot replace a symbolic link".into());
+    }
+    if path.exists() && !path.is_file() {
+        return Err("choose an output filename".into());
     }
     let parent = path.parent().ok_or("invalid export destination")?;
     let dest = if path.exists() {
@@ -423,66 +441,25 @@ async fn export(
             return Err("output would overwrite project subtitles; choose another filename".into());
         }
     }
-    let tmp = tempfile::Builder::new()
-        .prefix(".mitty-export-")
-        .suffix(&format!(".{extension}"))
-        .tempfile_in(parent)
-        .map_err(|e| e.to_string())?
-        .into_temp_path();
-
-    let mut track = None;
-    if mode != SubtitleExport::None {
-        let mut timed = subtitles::effective(root, cut);
-        let end = rendered.duration_sec;
-        timed.cues.retain_mut(|cue| {
-            cue.start_sec = cue.start_sec.max(0.);
-            cue.end_sec = cue.end_sec.min(end);
-            cue.end_sec > cue.start_sec && !cue.text.trim().is_empty()
-        });
-        timed
-            .cues
-            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        if timed.cues.is_empty() {
-            return Err("no subtitles within this cut to export".into());
-        }
-        track = Some(timed);
-    }
-    match (mode, track) {
-        (SubtitleExport::Srt, Some(track)) => {
-            // SRT is independent of the media decoder and of installed fonts.
-            tokio::fs::write(&tmp, subtitle_render::srt(&track))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        (_, track) => render_master(root, &rendered, &dest, &tmp, track).await?,
-    }
-    if overwrite {
-        tmp.persist(&dest)
-    } else {
-        tmp.persist_noclobber(&dest)
-    }
-    .map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
-async fn render_master(
+async fn prepare_master<'a>(
     root: &Path,
-    rendered: &Rendered<'_>,
-    dest: &Path,
-    tmp: &Path,
-    track: Option<SubtitleTrack>,
-) -> Result<(), String> {
+    rendered: &Rendered<'a>,
+    destinations: &[PathBuf],
+) -> Result<Rendered<'a>, String> {
     let cut = &*rendered.cut;
     let mut render = cut.clone();
     let mut audio = std::collections::HashMap::new();
     for c in &cut.clips {
         let src = crate::project::inside(root, &c.asset_rel_path)?;
-        if crate::cli::canonical(&src)? == dest {
+        if destinations.contains(&crate::cli::canonical(&src)?) {
             return Err("output would overwrite source media".into());
         }
         for layer in &c.composition.layers {
             let source = crate::project::inside(root, &layer.asset_rel_path)?;
-            if crate::cli::canonical(&source)? == dest {
+            if destinations.contains(&crate::cli::canonical(&source)?) {
                 return Err("output would overwrite a layer source".into());
             }
         }
@@ -495,15 +472,14 @@ async fn render_master(
     render
         .clips
         .retain(|c| c.track == "v1" || audio.get(&c.asset_rel_path) == Some(&true));
-    let audible = Rendered {
+    Ok(Rendered {
         duration_sec: match rendered.gains {
             Some(_) => rendered.duration_sec,
             None => render.duration_sec(),
         },
         cut: std::borrow::Cow::Owned(render),
         gains: rendered.gains,
-    };
-    render_ffmpeg(root, &audible, tmp, track).await
+    })
 }
 
 /// Build a transparent, bounded proxy only when an image is used as a layer.
@@ -702,14 +678,15 @@ pub async fn export_cut_ffmpeg(
     output_path: &Path,
     subtitles: Option<SubtitleTrack>,
 ) -> Result<(), String> {
-    render_ffmpeg(project_root, &Rendered::cut(cut), output_path, subtitles).await
+    let tracks = subtitles.into_iter().map(Arc::new).collect();
+    render_ffmpeg(project_root, &Rendered::cut(cut), output_path, tracks).await
 }
 
 async fn render_ffmpeg(
     project_root: &Path,
     rendered: &Rendered<'_>,
     output_path: &Path,
-    subtitles: Option<SubtitleTrack>,
+    subtitles: Vec<Arc<SubtitleTrack>>,
 ) -> Result<(), String> {
     let v_clips = playback_spans(rendered, "v1");
     let a_clips: Vec<_> = rendered
@@ -816,11 +793,12 @@ async fn render_ffmpeg(
             v_concat_labels.join(""),
             v_concat_labels.len()
         );
-        if let Some(track) = subtitles {
-            let file =
-                tokio::task::spawn_blocking(move || subtitle_render::overlay(&track, end_frame))
-                    .await
-                    .map_err(|e| e.to_string())??;
+        if !subtitles.is_empty() {
+            let file = tokio::task::spawn_blocking(move || {
+                subtitle_render::overlay(&subtitles, end_frame)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             cmd.args(["-f", "apng", "-i"]).arg(file.path());
             overlay = Some(file);
             video.push_str(&format!(
@@ -855,6 +833,7 @@ async fn render_ffmpeg(
     cmd.args(["-movflags", "+faststart"]).arg(output_path);
 
     let out = cmd
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| format!("ffmpeg export spawn failed: {e}"))?;

@@ -5,6 +5,51 @@ fn parse(args: &[&str]) -> Cli {
 }
 
 #[test]
+fn subtitle_export_languages_survive_cli_routing_and_default_to_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    project::init(&root).unwrap();
+    let cut = serde_json::from_value(json!({
+        "clips": [{"id":"video","track":"v1","assetId":"take","assetRelPath":"generations/take.mp4",
+                    "startSec":0,"durationSec":2,"inSec":0}],
+        "subtitles": {"cues":[{"id":"cue","text":"Original","startSec":0,"endSec":1}],
+          "translations":{"fr":{"cues":[{"id":"cue","text":"Bonjour","startSec":0,"endSec":1}]}}}
+    }))
+    .unwrap();
+    manifest::save_cut_file(&root.join("episodes/ep-01/acts/act-01/cut.yaml"), &cut).unwrap();
+    let lease = ProjectRuntime::try_lease(&root).unwrap().unwrap();
+    let rt = ProjectRuntime::open(root, None, lease).unwrap();
+    let out = dir.path().join("captions.srt");
+    let mut args = vec![
+        "cut",
+        "export",
+        out.to_str().unwrap(),
+        "-c",
+        "act-01",
+        "--subtitles",
+        "srt",
+    ];
+    let run = |args: &[&str]| {
+        let encoded = serde_json::to_vec(&parse(args)).unwrap();
+        let routed: Cli = serde_json::from_slice(&encoded).unwrap();
+        tauri::async_runtime::block_on(execute(&rt, &routed, false)).map(|data| json!(data))
+    };
+    let original = run(&args).unwrap();
+    assert_eq!(original["path"], json!(canonical(&out).unwrap()));
+    assert!(std::fs::read_to_string(&out)
+        .unwrap()
+        .ends_with("\nOriginal\n\n"));
+    args.extend(["--languages", "fr,und"]);
+    assert!(run(&args).unwrap_err().contains("--force"));
+    args.push("--force");
+    assert_eq!(run(&args).unwrap(), original);
+    assert!(std::fs::read_to_string(&out)
+        .unwrap()
+        .ends_with("\nBonjour\nOriginal\n\n"));
+    assert_eq!(rt.active_exports(), 0);
+}
+
+#[test]
 fn clip_pool_imports_list_edits_and_stack_targets_stay_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");

@@ -14,6 +14,8 @@ export type LayerEdit = { clip: string; id: string } & (
 );
 
 export type Edit =
+  | { op: "subtitleLanguage"; language: string; subtitles: SubtitleTrack | null }
+  | { op: "subtitlePrimaryLanguage"; language: string }
   | { op: "subtitles"; subtitles: SubtitleTrack }
   | { op: "layer"; command: LayerEdit }
   | { op: "append"; asset: string; at?: number; inSec?: number; durationSec?: number }

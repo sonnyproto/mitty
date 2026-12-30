@@ -195,8 +195,8 @@ pub(crate) fn ungroup(
     let at = cut.clips.iter().position(is_block).unwrap_or(0);
     cut.clips.retain(|clip| !is_block(clip));
     cut.clips.splice(at..at, opened);
-    if cut.subtitles.is_none() && child.subtitles.is_some() {
-        cut.subtitles = Some(captions.into());
+    if let Some(child) = child.subtitles.as_deref() {
+        SubtitleTrack::ungroup(cut, child, &captions);
     }
     Ok(())
 }

@@ -64,6 +64,23 @@ pub enum Edit {
         #[arg(value_name = "TRACK_JSON", value_parser = parse_subtitles)]
         subtitles: Box<crate::subtitles::SubtitleTrack>,
     },
+    /// Set one caption language. Use --remove to restore automatic inheritance.
+    #[serde(rename = "subtitleLanguage", alias = "subtitle-language")]
+    SubtitleLanguage {
+        language: String,
+        #[arg(value_name = "TRACK_JSON", value_parser = parse_subtitles, required_unless_present = "remove", conflicts_with = "remove")]
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        subtitles: Option<Box<crate::subtitles::SubtitleTrack>>,
+        #[arg(long)]
+        #[serde(skip)]
+        remove: bool,
+    },
+    /// Label the original captions without copying automatic sidecar cues.
+    #[serde(
+        rename = "subtitlePrimaryLanguage",
+        alias = "subtitle-primary-language"
+    )]
+    SubtitlePrimaryLanguage { language: String },
     /// Add linked V1+A1 for a video or another clip's cut.yaml, or A2 for a voice. Defaults to the track end.
     Append {
         asset: String,
@@ -451,8 +468,17 @@ fn apply_with_durations(
     validate(cut)?;
     match edit {
         Edit::Subtitles { subtitles } => {
-            subtitles.check_duration(cut)?;
-            cut.subtitles = Some((**subtitles).clone().into());
+            crate::subtitles::SubtitleTrack::replace_primary(cut, (**subtitles).clone())?;
+        }
+        Edit::SubtitleLanguage {
+            language,
+            subtitles,
+            ..
+        } => {
+            crate::subtitles::SubtitleTrack::replace_language(cut, language, subtitles.as_deref())?;
+        }
+        Edit::SubtitlePrimaryLanguage { language } => {
+            crate::subtitles::SubtitleTrack::label_primary(cut, language)?;
         }
         Edit::Append {
             asset,

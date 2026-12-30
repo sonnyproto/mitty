@@ -1,3 +1,4 @@
+import type { SubtitleSelection } from "../subtitleTracks";
 import { createContext, useContext } from "react";
 import { projectApi } from "../api";
 import { createIdeasApi } from "../ideas/api";
@@ -16,6 +17,7 @@ export function createProjectScope({ projectRoot: root, projectKey: key }: Proje
   element.append(portalHost);
   return {
     root, key, api, ideasApi: createIdeasApi(api), ...mediaUrls(key), ...createActivity(),
+    subtitleSelections: new Map<string, SubtitleSelection>(),
     element, portalHost, exporting: false, refreshing: false,
   };
 }
